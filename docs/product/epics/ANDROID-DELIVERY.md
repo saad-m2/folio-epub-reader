@@ -489,7 +489,8 @@ Controlled Kotlin/JVM evidence only, using fake transport only; distinct from th
 - **EPUB 3 landscape rotation passed at chapter start.** The owner rotated the phone from portrait while reading chapter Second in continuous mode. Landscape USB readback (rotation 1) confirmed heading Second, the same chapter URL two.xhtml and captured CFI epubcfi(/6/4!/4/2/1:0), and scripts disabled with bridge globals absent in both inspected frames.
 - **EPUB 3 touch scrolling passed in landscape.** The owner swiped up inside the book pane in continuous mode. USB readback showed the active chapter Second move from an offset of -23px at the heading to -582px at paragraph two-tail-2. The captured CFI advanced to epubcfi(/6/4!/4/20[two-tail-2]/1:0) within two.xhtml. The chapter-start TOC indicator changed to FAIL because the top block was now a paragraph; the earlier chapter-start TOC pass remains recorded separately.
 - **EPUB 3 mid-chapter rotation passed.** The owner rotated from landscape to portrait without scrolling again and reported roughly the same passage. USB readback (rotation 0) showed the same paragraph two-tail-2 and captured CFI epubcfi(/6/4!/4/20[two-tail-2]/1:0) in two.xhtml. The on-screen pixel offset changed after reflow; frame scripts remained disabled and bridge globals were absent.
-- **Resume:** Verify opening and navigation of the bundled EPUB 2 separately using on-phone input. A05 stays open.
+- **EPUB 2 open passed.** The owner opened the bundled 3590-byte EPUB 2 fixture. USB readback confirmed publication validation, chapter Chapter 1, four NCX TOC entries, chapter-one location capture, local CSS and image checks, and an inspected frame with scripts disabled and no bridge globals.
+- **Resume:** Verify the EPUB 2 TOC jump to Chapter 2 using on-phone input. A05 stays open.
 
 ### Current work and handoff (2026-12-07)
 
