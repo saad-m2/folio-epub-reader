@@ -485,7 +485,8 @@ Controlled Kotlin/JVM evidence only, using fake transport only; distinct from th
 - **Retry passed after owner enabled Install via USB.** The same APK streamed and installed successfully. Android cold-launched Leaf Isolation Test (MainActivity, total launch time 2452 ms); the diagnostic displayed Ready.
 - **Manual isolation check passed.** Android refused shell tap injection (INJECT_EVENTS). The owner tapped Run isolation check. USB UI readback showed trusted native control and publication DOM access working, bridge globals absent in both synthetic frames, navigation blocked in place, and the resource request blocked with HTTP 403.
 - **Manual EPUB 3 open passed.** The owner opened the bundled 3506-byte EPUB 3 fixture. USB UI readback confirmed publication validation, chapter First, frame scripts disabled, direct bridge absence, local CSS and image checks, and a captured chapter-one location in continuous mode.
-- **Resume:** Verify TOC navigation, touch scrolling, rotation, and the bundled EPUB 2 separately using on-phone taps. A05 stays open.
+- **EPUB 3 chapter navigation passed.** The owner tapped TOC: Second. USB readback confirmed target and captured location two.xhtml, active frame and top heading Second, and the diagnostic PASS result in continuous mode.
+- **Resume:** Verify rotation from chapter Second, touch scrolling, and the bundled EPUB 2 separately using on-phone taps. A05 stays open.
 
 ### Current work and handoff (2026-12-07)
 
