@@ -9,6 +9,8 @@ import android.os.ParcelFileDescriptor;
 import android.provider.DocumentsContract;
 import android.provider.DocumentsProvider;
 
+import org.leafreader.spike.saf.core.SafFixtureIdentity;
+
 import java.io.FileNotFoundException;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
@@ -38,25 +40,25 @@ import java.util.concurrent.atomic.AtomicInteger;
  */
 public final class SafDocumentsProvider extends DocumentsProvider {
 
-    static final String AUTHORITY = "org.leafreader.spike.saf";
+    static final String AUTHORITY = SafFixtureIdentity.AUTHORITY;
 
-    static final String ROOT_ID = "saf-probe-root";
+    static final String ROOT_ID = SafFixtureIdentity.ROOT_ID;
 
-    static final String ROOT_DOCUMENT_ID = "saf-probe-root-dir";
+    static final String ROOT_DOCUMENT_ID = SafFixtureIdentity.ROOT_DOCUMENT_ID;
 
-    static final String DOC_ID_SMALL = "saf-probe-toy-small";
+    static final String DOC_ID_SMALL = SafFixtureIdentity.DOC_ID_SMALL;
 
-    static final String DOC_ID_EXACT = "saf-probe-toy-exact";
+    static final String DOC_ID_EXACT = SafFixtureIdentity.DOC_ID_EXACT;
 
-    static final String DOC_ID_OVER = "saf-probe-toy-over";
+    static final String DOC_ID_OVER = SafFixtureIdentity.DOC_ID_OVER;
 
-    static final String DOCUMENTS_MIME_TYPE = "application/epub+zip";
+    static final String DOCUMENTS_MIME_TYPE = SafFixtureIdentity.DOCUMENTS_MIME_TYPE;
 
-    static final int BUFFER_SIZE = 8192;
+    static final int BUFFER_SIZE = SafFixtureIdentity.BUFFER_SIZE;
 
-    static final long MAX_READ_BYTES = 64L * 1024L;
+    static final long MAX_READ_BYTES = SafFixtureIdentity.MAX_READ_BYTES;
 
-    static final int OVER_CAP_EXTRA_BYTES = 4096;
+    static final int OVER_CAP_EXTRA_BYTES = SafFixtureIdentity.OVER_CAP_EXTRA_BYTES;
 
     private static final int PIPE_WRITER_MAX_THREADS = 2;
 
@@ -65,7 +67,7 @@ public final class SafDocumentsProvider extends DocumentsProvider {
     private static final String ROOT_TITLE = "Saf Probe Toy Collection";
 
     private static final String ROOT_SUMMARY =
-        "Synthetic SAF probe collection (same-UID); no real books are served.";
+        "Synthetic SAF probe collection; no real books are served.";
 
     private static final String[] DEFAULT_ROOT_PROJECTION = {
         DocumentsContract.Root.COLUMN_ROOT_ID,

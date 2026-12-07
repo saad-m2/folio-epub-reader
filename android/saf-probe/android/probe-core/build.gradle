@@ -1,0 +1,18 @@
+apply plugin: 'com.android.library'
+
+android {
+    namespace = "org.leafreader.spike.saf.core"
+    compileSdk = rootProject.ext.compileSdkVersion
+    defaultConfig {
+        minSdkVersion rootProject.ext.minSdkVersion
+        targetSdkVersion rootProject.ext.targetSdkVersion
+    }
+}
+
+repositories {
+    google()
+    mavenCentral()
+}
+
+dependencies {
+}

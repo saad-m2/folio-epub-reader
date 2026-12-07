@@ -14,6 +14,12 @@
         android:textSize="12sp" />
 
     <Button
+        android:id="@+id/btn_probe_direct"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:text="@string/probe_direct" />
+
+    <Button
         android:id="@+id/btn_pick_single"
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
@@ -24,6 +30,12 @@
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
         android:text="@string/pick_multi" />
+
+    <Button
+        android:id="@+id/btn_reopen_persisted"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:text="@string/reopen_persisted" />
 
     <Button
         android:id="@+id/btn_release_grants"

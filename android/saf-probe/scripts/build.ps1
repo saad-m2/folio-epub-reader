@@ -19,7 +19,7 @@ $originalJavaHome = $env:JAVA_HOME
 Push-Location -LiteralPath $project
 try {
     $env:JAVA_HOME = $JavaHome
-    & $gradle --no-daemon --offline :app:assembleDebug
+    & $gradle --no-daemon --offline :app:assembleDebug :consumer:assembleDebug
     if ($LASTEXITCODE -ne 0) {
         throw "Gradle assembleDebug failed with exit code $LASTEXITCODE"
     }
@@ -28,4 +28,4 @@ try {
     Pop-Location
 }
 
-Write-Host "Built debug APK with Gradle 8.14.3 and Android SDK 36 (applicationId org.leafreader.spike.saf)"
+Write-Host "Built debug APKs with Gradle 8.14.3 and Android SDK 36 (applicationId org.leafreader.spike.saf and org.leafreader.spike.saf.consumer)"

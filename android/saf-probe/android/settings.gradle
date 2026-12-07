@@ -1,2 +1,4 @@
 rootProject.name = "saf-probe"
+include ':probe-core'
 include ':app'
+include ':consumer'

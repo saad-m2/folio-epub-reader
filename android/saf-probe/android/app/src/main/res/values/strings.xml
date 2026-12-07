@@ -2,8 +2,4 @@
 <resources>
     <string name="app_name">Saf Probe</string>
     <string name="scope_note">Same-UID diagnostic only (org.leafreader.spike.saf): exercises picker, persistable-grant observation, and read-only pipe. Does not prove cross-UID grant enforcement or recovery.</string>
-    <string name="pick_single">Pick single toy document</string>
-    <string name="pick_multi">Pick multiple toy documents</string>
-    <string name="release_grants">Release diagnostic grants</string>
-    <string name="status_idle">STATUS_IDLE</string>
 </resources>

@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="scope_note">Disposable SAF diagnostic harness.</string>
+    <string name="probe_direct">Probe direct access (known toy URIs)</string>
+    <string name="pick_single">Pick single toy document</string>
+    <string name="pick_multi">Pick multiple toy documents</string>
+    <string name="reopen_persisted">Reopen persisted synthetic grants</string>
+    <string name="release_grants">Release diagnostic grants</string>
+    <string name="status_idle">STATUS_IDLE</string>
+</resources>
