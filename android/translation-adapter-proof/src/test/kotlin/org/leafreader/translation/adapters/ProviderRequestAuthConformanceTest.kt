@@ -175,6 +175,7 @@ class ProviderRequestAuthConformanceTest {
         selectionText: String,
         probePhrase: String,
     ) {
+        VendorEndpointPolicy.validate(actual)
         assertEquals(expected.optString("url"), actual.url, "$caseId request URL")
         assertEquals(expected.optString("method"), actual.method, "$caseId request method")
         assertEquals(RedirectPolicy.DENY, actual.redirectPolicy, "$caseId redirect policy")

@@ -1,11 +1,8 @@
-# Android A15 Host-Independent Protocol Proof — All Five Cloud Providers
+# Android A15 JVM feasibility checkpoint
 
-Status as of 2026-12-07. Independent review accepted the provider-protocol proof. The Android
-spike checkout passed 125 Kotlin/JVM tests covering 64 response cases and 15 request/auth cases for
-Microsoft Translator, ZPK, Lara Translate, Traduck, and DeepL with fake transport. The
-[A15 evidence ledger](../../docs/product/epics/ANDROID-DELIVERY.md#a15-five-provider-kotlin-adapter-proof-2026-12-07)
-tracks verification. HTTPS transport, durable transactional routing and credential storage,
-coordinator wiring, Reader and Settings UI, and live-account checks remain open for `A15` and `EA04`.
+Independent re-review accepted the JVM feasibility checkpoint. It contains the 125 previously
+accepted provider protocol tests and 20 transport tests. See the [A15 evidence ledger](../../docs/product/epics/ANDROID-DELIVERY.md#a15-controlled-https-draft-2026-12-07).
+Production transport, `A15`, `EA04`, and the `A05` host-selection gate remain open.
 
 ## Purpose
 
@@ -15,9 +12,11 @@ formatting, authentication signing, bounded transport policy, unclear-failure di
 response classification can be reviewed and tested on a plain JVM before Android networking,
 credential storage, or app integration exist.
 
-Nothing here performs network I/O. There is no HTTP client, TLS stack, Keystore access, Android
-dependency, or credential. The only vendor interaction is through an injected `ProviderTransport`
-that the tests implement as a controlled fake.
+Nothing here is wired into the Android app. No vendor host, credential, or vendor response is used;
+no Android dependency, Keystore access, or live account exists. Adapter behavior is exercised through
+an injected `ProviderTransport` that the conformance tests implement as a controlled fake. The native
+`HttpsProviderTransport` candidate is exercised only through an injected connection seam plus local
+plain-socket loopback tests; it is not part of any release path.
 
 ## What is implemented
 
@@ -70,6 +69,33 @@ Package `org.leafreader.translation.adapters`:
   status without reading its body, idempotent response-body `close()` cleanup in `finally` with a
   non-masking safe close policy that never swallows JVM `Error`, and privacy-safe normalization
   (network faults become `network` with no retained cause).
+- **Vendor endpoint allowlist** (`VendorEndpointPolicy.kt`) — defense in depth executed before any
+  connection opens: HTTPS-only, exact fixed host, path, query, allowed method, body presence,
+  redirect denial, and strict header syntax/duplication rejection (including `Host`,
+  `Content-Length`, transfer-encoding, connection, proxy, and `Accept-Encoding` overrides). The policy accepts only the listed hosts and default HTTPS port. The fixture suite validates
+  every outbound request in the 15 request/auth cases, including both DeepL hosts.
+- **Native HTTPS transport candidate** (`HttpsProviderTransport.kt`) — an internal
+  `ProviderTransport` candidate built on the JDK `HttpsURLConnection`. Portability to Android
+  remains unverified.
+  - fixed allowlist validation, `instanceFollowRedirects = false`, `useCaches = false`,
+    `Connection: close`, `Accept-Encoding: identity`, and exact fixed-length streaming of the
+    validated body bytes; no custom `SSLSocketFactory`, `HostnameVerifier`, proxy, or trust option
+    exists in the production constructor;
+  - finite connect/read socket timeouts plus an overall budget used to clamp them. DNS and successive
+    connection phases can overrun the budget. The clamped read
+    timeout bounds a single stalled platform read; the overall budget is not a hard wall for a
+    slow-drip peer that keeps every read under its timeout. `withTimeout` + `runInterruptible`
+    interrupt the worker and run cleanup after the blocking call returns, but thread interruption
+    does not reliably unblock native TLS/socket reads (measured below), so this proof does not claim
+    prompt cancellation or a hard wall-clock deadline for genuinely blocked native I/O;
+  - no app-level retry: one opener call per request. `Connection: close` and fixed-length streaming
+    are mitigations, not a guarantee about platform-internal retries;
+  - `Content-Length` preflight (case-insensitive, OWS-tolerant, no numeric conversion for values
+    beyond `Long` range), streamed byte cap with an exact-cap pass and one-byte-over fail, 3xx
+    refusal before reading a body, `status < 200 || status > 599` refusal before opening a body,
+    error-stream reads for 4xx/5xx, and idempotent close/disconnect on every exit path;
+  - failures normalize to `network`/`timeout`/`invalid_output` with no retained cause, message, or
+    suppressed exceptions, so URLs, credentials, and payloads never leak.
 - **Adapters** (`ProviderAdapters.kt`) — `MicrosoftTranslatorAdapter`, `DeepLAdapter`,
   `ZpkAdapter`, `LaraAdapter` (with injectable `Clock`), and `TraduckAdapter` compose the units.
   `checkAvailability` sends only `Guten Tag.` for Microsoft, ZPK, Lara, and Traduck, and no text
@@ -109,9 +135,10 @@ Both fixtures are consumed **in place by path**; this module never copies or for
 
 Request-auth cases assert every outbound request exactly: URL, method, redirect policy, headers,
 parsed JSON body, and whether it carries the selection, the fixed probe phrase, or no text. The
-protocol cases assert the exact transport call count (catching silent retries or extra probes) and
-the normalized result/error/availability. Fake transport faults exercised: `network`, `stall`,
-`stalled-body`, `oversized-stream`, pre-dispatch abort, and mid-request abort (`ZPK-014`).
+protocol cases assert the exact app-level transport call count (catching app-level retries or extra
+probes; platform-internal retries are outside this seam) and the normalized
+result/error/availability. Fake transport faults exercised: `network`, `stall`, `stalled-body`,
+`oversized-stream`, pre-dispatch abort, and mid-request abort (`ZPK-014`).
 
 Local controlled tests (not fixture cases) add desktop-matching boundaries the fixture documents as
 missing: Microsoft `400/404/405/408/413/415/422/500/502/504 → service_error`; a string `"403001"`
@@ -129,18 +156,44 @@ fixed-host and redirect policy across all five providers (including a 3xx status
 `network` without reading its body); JSON escaping of umlauts/quotes/backslashes; strict JSON
 syntax matching the desktop parser; and failure-message privacy.
 
+The 19 `HttpsProviderTransportTest` cases drive the native candidate only through the injected
+`HttpsConnectionOpener` seam plus local loopback handshake checks. They assert the exact fixed
+request line/headers/body framing and fixed-length streaming (including explicit setter-recording
+for every connection property), bodyless GET usage checks, allowlist refusal before any connection
+opens (unknown endpoint and non-HTTPS), redirect refusal with no body stream opened, `Content-Length`
+preflight (plain, OWS-padded, leading zeros, a decimal beyond `Long` range, and a mixed-case header)
+with no body stream opened, the streamed byte cap at the exact pass boundary and one byte over,
+`status < 200 || status > 599` refusal with no body stream opened, a stuck fake read timing out,
+controlled fake-stream cancellation producing a fresh sanitized `CancellationException`, 4xx
+error-stream reads, redacted `network`/`timeout`/`invalid_output` failures with one opener call,
+bounded close/disconnect counts, and adapter-chain composition with `MicrosoftTranslatorAdapter`.
+
+Four loopback tests use real JDK `HttpsURLConnection` connections, three through the candidate
+opener and one through the platform connection wrapper. They run against a local plain-socket listener that accepts, reads the full 5-byte TLS record header,
+and then stalls. No trust override, hostname verifier, proxy, or release-path switch is configured.
+They prove that the opener sends a real TLS handshake record (never plaintext) and fails closed, that
+the clamped socket read timeout bounds a stalled handshake, that coroutine cancellation of the
+stalled handshake waits for the socket read timeout (thread interruption does not unblock it), and
+that `HttpsURLConnection.disconnect()` from another thread does unblock it on this JVM. The last
+result is measured evidence for an open production decision, not a claim that the Android/OkHttp
+transport or a race-free watchdog design is proven.
+
 ## Running the tests
 
 Requirements: JDK 17+ (this slice was verified with Temurin 21.0.13.1+2) and Gradle 8.14.3. No
 network access is needed once the Gradle/Kotlin/dependency caches are warm (`--offline`).
 
-This module deliberately has **no Gradle wrapper of its own**. Reuse the pinned A14 wrapper from the
-repository root via the project path:
+This module deliberately has **no Gradle wrapper of its own**. From the Android spike repository
+root, reuse the pinned A14 wrapper (`android/translation-routing-proof/gradlew.bat`) with `-p`:
 
 ```powershell
 $env:JAVA_HOME = '<path-to-jdk-21>'
 & .\android\translation-routing-proof\gradlew.bat -p .\android\translation-adapter-proof test --offline --rerun-tasks
 ```
+
+Any other Gradle 8.14.3 installation works the same way with `-p <path-to-this-module>`; the
+verification run below used a cached 8.14.3 distribution with the same dependencies through an
+existing `GRADLE_USER_HOME`.
 
 The default fixture paths are repository-relative (`<repo>/tests/fixtures/...`). A checkout without
 those fixtures can point at the original read-only copies instead of copying them; the verification
@@ -159,28 +212,50 @@ when tests run outside Gradle.
 
 ## Verification result
 
-`gradlew … test --offline --rerun-tasks` on 2026-12-07:
+`gradle --offline … test --rerun-tasks` on 2026-12-07 (JDK 21.0.13.1+2, cached Gradle 8.14.3):
 
 | Suite | Tests | Result |
 | --- | --- | --- |
 | `ProviderProtocolConformanceTest` | 70 | passed, 0 failed |
 | `ProviderRequestAuthConformanceTest` | 21 | passed, 0 failed |
 | `AdapterControlledTransportTest` | 34 | passed, 0 failed |
-| **Total** | **125** | **passed, 0 failed, 0 skipped** |
+| `HttpsProviderTransportTest` | 20 | passed, 0 failed |
+| **Total** | **145** | **passed, 0 failed, 0 skipped** |
+
+The first three suites contain the 125 previously accepted tests. Request/auth conformance now
+also runs each generated request through the endpoint policy. The 20 HTTPS tests cover the
+connection seam, invalid request variants, and local JVM handshake behavior.
+
+### Measured JVM I/O behavior
+
+The loopback tests observed a read timeout end a stalled handshake. Cancelling the coroutine
+did not interrupt the blocked handshake, while calling `disconnect()` directly from another
+thread did end the stall on the tested JVM. Production abort still needs a race-free handoff,
+bounded cleanup, and Android runtime verification.
 
 ## Deliberately out of scope / remaining gaps
 
-- **Android transport (`A15` real work):** no HTTPS client, TLS/certificate verification, redirect
-  refusal at the socket layer, proxy behavior, DNS pinning, or real socket/coroutine cancellation.
-  The executor *requires* these properties; the fake transport only models the policy and fault
-  shapes.
-- **Redirect responses:** no fixture case models a 3xx response; the bounded executor refuses
-  any 3xx as `network` without reading its body, but real socket-level refusal and DNS/proxy
-  behavior still require a controlled Android transport test.
+- **Android transport (`A15` real work):** a native `HttpsProviderTransport` candidate now exists,
+  but it is exercised only through the injected connection seam plus local loopback handshake
+  checks. Unrun: a *successful* platform-TLS session against a trusted local certificate, Android's
+  own TLS stack and trust store, certificate-failure classification on Android, proxy/DNS behavior,
+  and socket-level redirect refusal against a real server. The loopback tests prove that a real TLS
+  handshake record is sent, that the failure path never fell back to plaintext, and how this JVM
+  bounds or aborts a stalled handshake; they do not prove Android behavior.
+- **Real-socket cancellation and timeouts:** the fake stream responds to interruption. The JDK
+  loopback handshake required its socket timeout or an explicit disconnect to unblock. Android
+  behavior, a race-free watchdog, and non-blocking cleanup remain unverified.
+- **Implicit retries (app-level only):** the tests prove one app-level opener call and no
+  adapter-level retry for every controlled fault. They cannot prove the JDK/Android implementation
+  never retries a request internally; `Connection: close` and fixed-length POST streaming are the
+  mitigations, and bodyless GET behavior (DeepL `/v2/usage`) is not covered by that mechanism.
+- **Redirect responses:** the seam refuses 3xx without reading the body, but a real redirect from a
+  trusted server, and the interaction with platform redirect settings, still require a controlled
+  Android transport test.
 - **Keystore, durable storage, and app integration:** no Android Keystore credential storage,
   backup exclusion, unreadable-keystore recovery, durable transactional routing store, A14
   coordinator wiring, reader/settings UI, or main-thread delivery guards.
 - **Live vendors (`A20`):** no real payloads, credentials, accounts, quotas, or German-to-English
-  checks. All responses are controlled fakes.
+  checks. All responses are controlled fakes or synthetic payloads.
 - **Acceptance:** this proof is not evidence that `A15` or `EA04` is complete, and it claims no
-  device, staging, or release qualification. Independent review is required.
+  device, staging, or release qualification. `A05` stays open. Independent review is required.
