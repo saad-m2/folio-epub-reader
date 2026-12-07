@@ -478,6 +478,15 @@ Controlled Kotlin/JVM evidence only, using fake transport only; distinct from th
 - **Observed transport behavior.** The injected connection tests exercised the vendor allowlist, redirect refusal, size bounds, error-stream delivery, redacted failure, timeout, cancellation of an interruptible test stream, and adapter composition. Local loopback checks confirmed that the JDK starts with TLS, a socket read timeout ends the stalled handshake, and thread interruption alone did not end it promptly. A separate direct cross-thread disconnect ended the stall on the tested JVM.
 - **Remaining coverage.** The transport and its configuration are internal to the JVM proof. Android runtime, a hard deadline and race-free active abort, trusted TLS session and hostname checks, socket-level redirect refusal, implicit platform retries, and live services remain open. `A15` and `EA04` remain in progress. `A05` stays open.
 
+### A01 physical phone reader test (2026-12-08)
+
+- **Device inventory:** Xiaomi model 2306EPN60G, SoC MT6896, 8 GB RAM class (7,603,000 kB reported by Linux), Android 15 (API 35), HyperOS build OS2.0.217.0.VMFEUXM, Google WebView 158.0.8127.92. ADB USB connection authorized. The tablet and Android 12 baseline remain unrun.
+- **Install attempt:** The Candidate A debug APK (package org.leafreader.spike.isolation, SHA-256 A276FA95FE60182A75137FA18FC020188C1B5069B4271259D6B0B7884A0A933B) was refused by Android with INSTALL_FAILED_USER_RESTRICTED: Install canceled by user. The package check returned no installed APK. No app launch, book access, or reader checks occurred.
+- **Retry passed after owner enabled Install via USB.** The same APK streamed and installed successfully. Android cold-launched Leaf Isolation Test (MainActivity, total launch time 2452 ms); the diagnostic displayed Ready.
+- **Manual isolation check passed.** Android refused shell tap injection (INJECT_EVENTS). The owner tapped Run isolation check. USB UI readback showed trusted native control and publication DOM access working, bridge globals absent in both synthetic frames, navigation blocked in place, and the resource request blocked with HTTP 403.
+- **Manual EPUB 3 open passed.** The owner opened the bundled 3506-byte EPUB 3 fixture. USB UI readback confirmed publication validation, chapter First, frame scripts disabled, direct bridge absence, local CSS and image checks, and a captured chapter-one location in continuous mode.
+- **Resume:** Verify TOC navigation, touch scrolling, rotation, and the bundled EPUB 2 separately using on-phone taps. A05 stays open.
+
 ### Current work and handoff (2026-12-07)
 
 - **Delegation decision.** Use free OpenCode models for builds and substantial fixes. If a builder exhausts quota, give its partial changes and remaining checks to another free builder. Use Antigravity Claude for independent review and verification of the selected slices. Keep reviewer findings and exact verification results with each slice.
@@ -491,7 +500,7 @@ Intended Android 12+ phone and tablet support is a target scope, not a qualifica
 
 | Qualification area | Current evidence | Physical-device / live-environment gap | Why emulators or mocks are insufficient |
 | --- | --- | --- | --- |
-| Target hardware inventory | None recorded (`0` physical phones, `0` physical tablets) | Identify and record exact physical phone(s), tablet(s), RAM tiers (including lowest-memory supported phone), SoCs, and OEM skins | Cannot freeze realistic device headroom (`A03`/`A05`) or claim phone/tablet support without real devices |
+| Target hardware inventory | One [Android 15 phone inventoried](#a01-physical-phone-reader-test-2026-12-08), installation and cold launch passed. No physical tablet recorded. | Identify and record exact physical phone(s), tablet(s), RAM tiers (including lowest-memory supported phone), SoCs, and OEM skins | Cannot freeze realistic device headroom (`A03`/`A05`) or claim phone/tablet support without real devices |
 | Android 12 (API 31) & OEM WebViews | Android 16 (API 36) Google emulator WebView `133.0.6943.137` only | Android 12 baseline and intermediate OS/WebView versions on physical hardware, plus natural bridge-listener failure modes | WebView `addWebMessageListener`, `srcdoc` origin inheritance, and `ContentResolver` edge cases vary by OS/WebView build |
 | Touch selection vs. page-turn gestures | Unrun | Physical thumb/finger long-press selection, handle dragging near curved/narrow edges, swipe vs. scroll disambiguation, and palm rejection (`A04`, `A12`, `A20`) | Mouse-driven emulator taps miss touch slop, magnifier loupe behavior, and OEM selection toolbars |
 | Spoken TalkBack & display scaling | Unrun | Physical-device TalkBack touch exploration/swipes and 200% font/display scaling on phone and tablet (`A04`, `A18`, `A20`) | Accessibility tree assertions do not verify real spoken focus order, WebView iframe traversal, or touch-explore traps |
