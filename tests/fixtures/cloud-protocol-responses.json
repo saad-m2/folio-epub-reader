@@ -1,0 +1,732 @@
+{
+  "schemaVersion": 1,
+  "kind": "leaf.cloud-provider.protocol-response-conformance",
+  "description": "Language-neutral synthetic response and classification matrix for Leaf's five cloud provider adapters. Cases are derived from existing controlled desktop tests. No live provider payloads, credentials, book text, metadata, or coordinator routing are included.",
+  "notes": [
+    "This fixture covers adapter-level response parsing and normalized failure classification only. Coordinator fallback/routing and request/auth formatting stay in their own suites.",
+    "Each case starts a fresh adapter and supplies fixed synthetic German input. A response entry is either HTTP-like (status plus json/raw/bytes) or a transport fault (network, stall, stalled-body, oversized-stream).",
+    "requests is the exact expected number of transport calls, including Lara auth/translate pairs and ZPK/Lara diagnostic probes. It catches silent retries and unexpected extra probes.",
+    "Translation success uses result.text. Translation failure uses an error code. checkAvailability success uses an availability state. A check that throws because of malformed output uses error.",
+    "Only fixed fake configurations in the Vitest consumer drive these cases; no credentials are stored in this file."
+  ],
+  "syntheticTranslateText": "Hallo",
+  "syntheticProbePhrase": "Guten Tag.",
+  "providers": [
+    { "id": "microsoft", "label": "Microsoft Translator" },
+    { "id": "zpk", "label": "ZPK" },
+    { "id": "lara", "label": "Lara Translate" },
+    { "id": "traduck", "label": "Traduck" },
+    { "id": "deepl", "label": "DeepL" }
+  ],
+  "operations": ["translate", "checkAvailability"],
+  "outcomes": {
+    "errorCodes": [
+      "exhausted",
+      "rate_limited",
+      "authentication",
+      "invalid_request",
+      "invalid_output",
+      "network",
+      "timeout",
+      "cancelled",
+      "service_error"
+    ],
+    "availabilityStates": ["available", "exhausted", "unknown"]
+  },
+  "classificationRules": {
+    "exhausted": [
+      "Microsoft: HTTP 403 with numeric JSON error.code 403001 only; any other 403 is authentication.",
+      "DeepL: HTTP 456 for translate or usage; usage character_count >= character_limit; or finite api_key_character_count >= api_key_character_limit, including 0/0.",
+      "Traduck: HTTP 429 only when JSON error.code is exactly quota_exceeded; any other 429 is rate_limited.",
+      "ZPK and Lara: a second unclear fixed-phrase diagnostic failure is inferred exhaustion; explicit auth, throttle, invalid-request/output, network, timeout, or cancellation never becomes exhaustion."
+    ],
+    "rate_limited": [
+      "Microsoft: HTTP 429.",
+      "DeepL: HTTP 429 or 529.",
+      "Traduck: HTTP 429 without quota_exceeded.",
+      "ZPK and Lara: HTTP 429 maps to rate_limited; explicit ZPK RATE_LIMITED, RATE_LIMIT_EXCEEDED, or TOO_MANY_REQUESTS identifiers also map to rate_limited."
+    ],
+    "authentication": [
+      "Microsoft: HTTP 401 or 403 without 403001.",
+      "DeepL, Traduck, and Lara: HTTP 401 or 403.",
+      "ZPK: HTTP 401 or 403, or explicit INVALID_API_KEY, INVALID_APPLICATION_ID, AUTHENTICATION_FAILED, UNAUTHORIZED, or ACCESS_DENIED identifiers."
+    ],
+    "unknown": [
+      "DeepL /v2/usage returns unknown when character_count/character_limit are missing or non-finite, when api_key_character_count/limit are only partially present, or when a provided counter is negative.",
+      "Unknown is an availability state only; translate failures never use unknown and never trigger fallback."
+    ],
+    "service_error": [
+      "Microsoft and DeepL map unclassified non-2xx statuses, including HTTP 408 and 504, to service_error.",
+      "ZPK, Lara, and Traduck explicitly map HTTP 502 and 503 to service_error. Other unclassified non-2xx responses at the ZPK or Lara translation stage, such as HTTP 500, trigger the unclear-failure diagnostic.",
+      "Lara auth-stage unclear failures map to service_error and do not authorize the translation diagnostic or inferred exhaustion."
+    ]
+  },
+  "deliberateMissingCoverage": [
+    "Live-account qualification and real vendor payloads for all five providers remain A20 work; these cases are controlled fakes only.",
+    "Request parameter and auth assertions (Microsoft headers, DeepL key-derived host, ZPK body, Lara HMAC auth, Traduck bearer) remain in tests/cloud-adapters.test.ts and tests/cloud-expanded-adapters.test.ts.",
+    "Coordinator fallback order, current-provider persistence, diagnostic timing, and recovery transitions are outside this fixture. See tests/translation-coordinator.test.ts for desktop routing tests.",
+    "Redirect rejection (redirect: error) is asserted by existing request tests; this matrix does not model a redirect response.",
+    "ZPK, Lara, and Traduck share HTTP 408/504 mapping to timeout and HTTP 400/404/405/413/415/422 mapping to invalid_request. The fixture samples these mappings. Microsoft HTTP 408/504, DeepL usage HTTP 401/403/429/529, and additional Lara translation-stage status combinations lack dedicated cases.",
+    "ZPK and Lara exact vendor exhaustion identifiers are not established. Their exhaustion is owner-approved inference after two unclear failures, not confirmed vendor quota.",
+    "Lara token length/character validation and Lara availability-stage unclear inference are implemented but not represented here.",
+    "Content-Length preflight rejection and stream cancellation bookkeeping are covered by existing transport tests; oversized-stream and stalled-body cases are sampled here.",
+    "No adapter emits resetAt. Manual checks are the only recovery path represented by these cases."
+  ],
+  "cases": [
+    {
+      "id": "MS-001",
+      "title": "Normalizes a successful plain-text translation",
+      "provider": "microsoft",
+      "operation": "translate",
+      "responses": [
+        { "status": 200, "json": [{ "translations": [{ "text": " Hello\r\nworld ", "to": "en" }] }] }
+      ],
+      "expect": { "requests": 1, "result": { "text": "Hello\nworld" } }
+    },
+    {
+      "id": "MS-002",
+      "title": "Classifies 403 with code 403001 as confirmed exhaustion",
+      "provider": "microsoft",
+      "operation": "translate",
+      "responses": [
+        { "status": 403, "json": { "error": { "code": 403001 } } }
+      ],
+      "expect": { "requests": 1, "error": "exhausted" }
+    },
+    {
+      "id": "MS-003",
+      "title": "Classifies another 403 as authentication, not exhaustion",
+      "provider": "microsoft",
+      "operation": "translate",
+      "responses": [
+        { "status": 403, "json": { "error": { "code": 403000, "message": "synthetic" } } }
+      ],
+      "expect": { "requests": 1, "error": "authentication" }
+    },
+    {
+      "id": "MS-004",
+      "title": "Classifies 429 as throttling, not exhaustion",
+      "provider": "microsoft",
+      "operation": "translate",
+      "responses": [
+        { "status": 429, "json": { "error": { "code": 429000 } } }
+      ],
+      "expect": { "requests": 1, "error": "rate_limited" }
+    },
+    {
+      "id": "MS-005",
+      "title": "Classifies an unclassified server failure as service_error",
+      "provider": "microsoft",
+      "operation": "translate",
+      "responses": [
+        { "status": 500, "json": {} }
+      ],
+      "expect": { "requests": 1, "error": "service_error" }
+    },
+    {
+      "id": "MS-006",
+      "title": "Rejects a translation that is not targeted to English",
+      "provider": "microsoft",
+      "operation": "translate",
+      "responses": [
+        { "status": 200, "json": [{ "translations": [{ "to": "fr", "text": "wrong language" }] }] }
+      ],
+      "expect": { "requests": 1, "error": "invalid_output" }
+    },
+    {
+      "id": "MS-007",
+      "title": "Availability probe reports available",
+      "provider": "microsoft",
+      "operation": "checkAvailability",
+      "responses": [
+        { "status": 200, "json": [{ "translations": [{ "text": "Good day.", "to": "en" }] }] }
+      ],
+      "expect": { "requests": 1, "availability": "available" }
+    },
+    {
+      "id": "MS-008",
+      "title": "Availability probe reports confirmed exhaustion",
+      "provider": "microsoft",
+      "operation": "checkAvailability",
+      "responses": [
+        { "status": 403, "json": { "error": { "code": 403001 } } }
+      ],
+      "expect": { "requests": 1, "availability": "exhausted" }
+    },
+    {
+      "id": "MS-009",
+      "title": "Availability probe rejects malformed output",
+      "provider": "microsoft",
+      "operation": "checkAvailability",
+      "responses": [
+        { "status": 200, "json": [] }
+      ],
+      "expect": { "requests": 1, "error": "invalid_output" }
+    },
+    {
+      "id": "MS-010",
+      "title": "Sanitizes a transport exception as network",
+      "provider": "microsoft",
+      "operation": "translate",
+      "responses": [
+        { "transport": "network" }
+      ],
+      "expect": { "requests": 1, "error": "network" }
+    },
+    {
+      "id": "MS-011",
+      "title": "Times out when the transport never settles",
+      "provider": "microsoft",
+      "operation": "translate",
+      "responses": [
+        { "transport": "stall" }
+      ],
+      "timeoutMs": 10,
+      "expect": { "requests": 1, "error": "timeout" }
+    },
+    {
+      "id": "MS-012",
+      "title": "Does not call the transport for a pre-cancelled request",
+      "provider": "microsoft",
+      "operation": "translate",
+      "responses": [
+        { "status": 200, "json": [{ "translations": [{ "text": "unused", "to": "en" }] }] }
+      ],
+      "abort": "before",
+      "expect": { "requests": 0, "error": "cancelled" }
+    },
+    {
+      "id": "MS-013",
+      "title": "Rejects an oversized streamed body without trusting Content-Length",
+      "provider": "microsoft",
+      "operation": "translate",
+      "responses": [
+        { "transport": "oversized-stream" }
+      ],
+      "expect": { "requests": 1, "error": "invalid_output" }
+    },
+    {
+      "id": "DL-001",
+      "title": "Normalizes a successful DeepL translation",
+      "provider": "deepl",
+      "operation": "translate",
+      "responses": [
+        { "status": 200, "json": { "translations": [{ "text": "Hello" }] } }
+      ],
+      "expect": { "requests": 1, "result": { "text": "Hello" } }
+    },
+    {
+      "id": "DL-002",
+      "title": "Classifies HTTP 456 as exhaustion",
+      "provider": "deepl",
+      "operation": "translate",
+      "responses": [
+        { "status": 456, "json": { "message": "synthetic" } }
+      ],
+      "expect": { "requests": 1, "error": "exhausted" }
+    },
+    {
+      "id": "DL-003",
+      "title": "Classifies HTTP 429 as throttling",
+      "provider": "deepl",
+      "operation": "translate",
+      "responses": [
+        { "status": 429, "json": { "message": "synthetic" } }
+      ],
+      "expect": { "requests": 1, "error": "rate_limited" }
+    },
+    {
+      "id": "DL-004",
+      "title": "Classifies HTTP 529 as throttling",
+      "provider": "deepl",
+      "operation": "translate",
+      "responses": [
+        { "status": 529, "json": { "message": "synthetic" } }
+      ],
+      "expect": { "requests": 1, "error": "rate_limited" }
+    },
+    {
+      "id": "DL-005",
+      "title": "Classifies HTTP 403 as authentication",
+      "provider": "deepl",
+      "operation": "translate",
+      "responses": [
+        { "status": 403, "json": { "message": "synthetic" } }
+      ],
+      "expect": { "requests": 1, "error": "authentication" }
+    },
+    {
+      "id": "DL-006",
+      "title": "Classifies other server failures as service_error",
+      "provider": "deepl",
+      "operation": "translate",
+      "responses": [
+        { "status": 500, "json": { "message": "synthetic" } }
+      ],
+      "expect": { "requests": 1, "error": "service_error" }
+    },
+    {
+      "id": "DL-007",
+      "title": "Usage check reports available below both limits",
+      "provider": "deepl",
+      "operation": "checkAvailability",
+      "responses": [
+        { "status": 200, "json": { "character_count": 90, "character_limit": 100 } }
+      ],
+      "expect": { "requests": 1, "availability": "available" }
+    },
+    {
+      "id": "DL-008",
+      "title": "Usage check reports account exhaustion at the account limit",
+      "provider": "deepl",
+      "operation": "checkAvailability",
+      "responses": [
+        { "status": 200, "json": { "character_count": 100, "character_limit": 100 } }
+      ],
+      "expect": { "requests": 1, "availability": "exhausted" }
+    },
+    {
+      "id": "DL-009",
+      "title": "Usage check reports key exhaustion at the key limit",
+      "provider": "deepl",
+      "operation": "checkAvailability",
+      "responses": [
+        { "status": 200, "json": { "character_count": 10, "character_limit": 100, "api_key_character_count": 5, "api_key_character_limit": 5 } }
+      ],
+      "expect": { "requests": 1, "availability": "exhausted" }
+    },
+    {
+      "id": "DL-010",
+      "title": "Usage check stays unknown when only one key-limit field is present",
+      "provider": "deepl",
+      "operation": "checkAvailability",
+      "responses": [
+        { "status": 200, "json": { "character_count": 10, "character_limit": 100, "api_key_character_count": 4 } }
+      ],
+      "expect": { "requests": 1, "availability": "unknown" }
+    },
+    {
+      "id": "DL-011",
+      "title": "Usage check stays unknown when quota fields are missing",
+      "provider": "deepl",
+      "operation": "checkAvailability",
+      "responses": [
+        { "status": 200, "json": {} }
+      ],
+      "expect": { "requests": 1, "availability": "unknown" }
+    },
+    {
+      "id": "DL-012",
+      "title": "Usage check stays unknown for a negative counter",
+      "provider": "deepl",
+      "operation": "checkAvailability",
+      "responses": [
+        { "status": 200, "json": { "character_count": -1, "character_limit": 100 } }
+      ],
+      "expect": { "requests": 1, "availability": "unknown" }
+    },
+    {
+      "id": "DL-013",
+      "title": "Usage check treats HTTP 456 as exhaustion",
+      "provider": "deepl",
+      "operation": "checkAvailability",
+      "responses": [
+        { "status": 456, "json": {} }
+      ],
+      "expect": { "requests": 1, "availability": "exhausted" }
+    },
+    {
+      "id": "DL-014",
+      "title": "Strips controls while preserving tabs, newlines, and literal markup",
+      "provider": "deepl",
+      "operation": "translate",
+      "responses": [
+        { "status": 200, "json": { "translations": [{ "text": "\u0000\u0001Hi\u0008\tthere\r\n<script>plain</script>\u000b\u000c\u000e\u001f\u007f" }] } }
+      ],
+      "expect": { "requests": 1, "result": { "text": "Hi\tthere\n<script>plain</script>" } }
+    },
+    {
+      "id": "DL-015",
+      "title": "Rejects non-JSON provider output",
+      "provider": "deepl",
+      "operation": "translate",
+      "responses": [
+        { "status": 200, "raw": "not json" }
+      ],
+      "expect": { "requests": 1, "error": "invalid_output" }
+    },
+    {
+      "id": "DL-016",
+      "title": "Times out a stalled response body",
+      "provider": "deepl",
+      "operation": "translate",
+      "responses": [
+        { "transport": "stalled-body" }
+      ],
+      "timeoutMs": 10,
+      "expect": { "requests": 1, "error": "timeout" }
+    },
+    {
+      "id": "DL-017",
+      "title": "Usage check accepts the documented finite unconfigured sentinel as available",
+      "provider": "deepl",
+      "operation": "checkAvailability",
+      "responses": [
+        { "status": 200, "json": { "character_count": 10, "character_limit": 1000000000000, "api_key_character_count": 4, "api_key_character_limit": 1000000000000 } }
+      ],
+      "expect": { "requests": 1, "availability": "available" }
+    },
+    {
+      "id": "DL-018",
+      "title": "Usage check stays unknown for a negative key limit",
+      "provider": "deepl",
+      "operation": "checkAvailability",
+      "responses": [
+        { "status": 200, "json": { "character_count": 10, "character_limit": 100, "api_key_character_count": 4, "api_key_character_limit": -1 } }
+      ],
+      "expect": { "requests": 1, "availability": "unknown" }
+    },
+    {
+      "id": "ZPK-001",
+      "title": "Normalizes a successful ZPK translation",
+      "provider": "zpk",
+      "operation": "translate",
+      "responses": [
+        { "status": 200, "json": { "success": true, "results": [{ "translations": { "en": "Good day." } }] } }
+      ],
+      "expect": { "requests": 1, "result": { "text": "Good day." } }
+    },
+    {
+      "id": "ZPK-002",
+      "title": "Preserves an explicit ZPK authentication identifier",
+      "provider": "zpk",
+      "operation": "translate",
+      "responses": [
+        { "status": 200, "json": { "success": false, "errors": [{ "id": "INVALID_API_KEY" }] } }
+      ],
+      "expect": { "requests": 1, "error": "authentication" }
+    },
+    {
+      "id": "ZPK-003",
+      "title": "Preserves an explicit ZPK throttling identifier",
+      "provider": "zpk",
+      "operation": "translate",
+      "responses": [
+        { "status": 200, "json": { "success": false, "errors": [{ "id": "RATE_LIMIT_EXCEEDED" }] } }
+      ],
+      "expect": { "requests": 1, "error": "rate_limited" }
+    },
+    {
+      "id": "ZPK-004",
+      "title": "Preserves an explicit ZPK invalid-request identifier",
+      "provider": "zpk",
+      "operation": "translate",
+      "responses": [
+        { "status": 200, "json": { "success": false, "errors": [{ "id": "MISSING_REQUIRED_PARAMETER" }] } }
+      ],
+      "expect": { "requests": 1, "error": "invalid_request" }
+    },
+    {
+      "id": "ZPK-005",
+      "title": "Classifies HTTP 401 as authentication without a diagnostic",
+      "provider": "zpk",
+      "operation": "translate",
+      "responses": [
+        { "status": 401, "json": {} }
+      ],
+      "expect": { "requests": 1, "error": "authentication" }
+    },
+    {
+      "id": "ZPK-006",
+      "title": "Classifies HTTP 429 as throttling without a diagnostic",
+      "provider": "zpk",
+      "operation": "translate",
+      "responses": [
+        { "status": 429, "json": {} }
+      ],
+      "expect": { "requests": 1, "error": "rate_limited" }
+    },
+    {
+      "id": "ZPK-007",
+      "title": "Classifies HTTP 503 as service_error without a diagnostic",
+      "provider": "zpk",
+      "operation": "translate",
+      "responses": [
+        { "status": 503, "json": {} }
+      ],
+      "expect": { "requests": 1, "error": "service_error" }
+    },
+    {
+      "id": "ZPK-008",
+      "title": "Classifies HTTP 504 as timeout without a diagnostic",
+      "provider": "zpk",
+      "operation": "translate",
+      "responses": [
+        { "status": 504, "json": {} }
+      ],
+      "expect": { "requests": 1, "error": "timeout" }
+    },
+    {
+      "id": "ZPK-009",
+      "title": "Infers exhaustion after the selection and one fixed probe both fail unclearly",
+      "provider": "zpk",
+      "operation": "translate",
+      "responses": [
+        { "status": 200, "json": { "success": false, "errors": [{ "id": "UNDOCUMENTED_ERROR", "message": "synthetic" }] } },
+        { "status": 200, "json": { "success": false, "errors": [{ "id": "UNDOCUMENTED_ERROR", "message": "synthetic" }] } }
+      ],
+      "expect": { "requests": 2, "error": "exhausted" }
+    },
+    {
+      "id": "ZPK-010",
+      "title": "A successful diagnostic preserves the original failure and resubmits no book text",
+      "provider": "zpk",
+      "operation": "translate",
+      "responses": [
+        { "status": 200, "json": { "success": false, "errors": [{ "id": "UNDOCUMENTED_ERROR", "message": "synthetic" }] } },
+        { "status": 200, "json": { "success": true, "results": [{ "translations": { "en": "Good day." } }] } }
+      ],
+      "expect": { "requests": 2, "error": "service_error" }
+    },
+    {
+      "id": "ZPK-011",
+      "title": "An explicit diagnostic authentication failure stops the probe chain",
+      "provider": "zpk",
+      "operation": "translate",
+      "responses": [
+        { "status": 200, "json": { "success": false, "errors": [{ "id": "UNDOCUMENTED_ERROR", "message": "synthetic" }] } },
+        { "status": 401, "json": {} }
+      ],
+      "expect": { "requests": 2, "error": "authentication" }
+    },
+    {
+      "id": "ZPK-012",
+      "title": "Rejects malformed successful ZPK output",
+      "provider": "zpk",
+      "operation": "translate",
+      "responses": [
+        { "status": 200, "json": { "success": true, "results": [] } }
+      ],
+      "expect": { "requests": 1, "error": "invalid_output" }
+    },
+    {
+      "id": "ZPK-013",
+      "title": "Sanitizes a ZPK transport exception as network without probing",
+      "provider": "zpk",
+      "operation": "translate",
+      "responses": [
+        { "transport": "network" }
+      ],
+      "expect": { "requests": 1, "error": "network" }
+    },
+    {
+      "id": "ZPK-014",
+      "title": "Cancellation during an unclear failure prevents the diagnostic",
+      "provider": "zpk",
+      "operation": "translate",
+      "responses": [
+        { "status": 200, "json": { "success": false, "errors": [{ "id": "UNDOCUMENTED_ERROR", "message": "synthetic" }] } }
+      ],
+      "abortDuringRequest": 1,
+      "expect": { "requests": 1, "error": "cancelled" }
+    },
+    {
+      "id": "ZPK-015",
+      "title": "Availability probe reports available",
+      "provider": "zpk",
+      "operation": "checkAvailability",
+      "responses": [
+        { "status": 200, "json": { "success": true, "results": [{ "translations": { "en": "Good day." } }] } }
+      ],
+      "expect": { "requests": 1, "availability": "available" }
+    },
+    {
+      "id": "ZPK-016",
+      "title": "An unclear availability probe is treated as inferred exhaustion",
+      "provider": "zpk",
+      "operation": "checkAvailability",
+      "responses": [
+        { "status": 200, "json": { "success": false, "errors": [{ "id": "UNDOCUMENTED_ERROR", "message": "synthetic" }] } }
+      ],
+      "expect": { "requests": 1, "availability": "exhausted" }
+    },
+    {
+      "id": "ZPK-017",
+      "title": "Preserves an explicit credential error inside a generic HTTP failure",
+      "provider": "zpk",
+      "operation": "translate",
+      "responses": [
+        { "status": 500, "json": { "success": false, "errors": [{ "id": "INVALID_API_KEY" }] } }
+      ],
+      "expect": { "requests": 1, "error": "authentication" }
+    },
+    {
+      "id": "LARA-001",
+      "title": "Reads the final NDJSON translation frame after authentication",
+      "provider": "lara",
+      "operation": "translate",
+      "responses": [
+        { "status": 200, "json": { "token": "fixture-token" } },
+        { "status": 200, "raw": "{\"status\":200,\"data\":{\"translation\":\"partial\"}}\n{\"status\":200,\"data\":{\"translation\":\"Good day.\"}}\n" }
+      ],
+      "expect": { "requests": 2, "result": { "text": "Good day." } }
+    },
+    {
+      "id": "LARA-002",
+      "title": "Does not retry Lara authentication failures",
+      "provider": "lara",
+      "operation": "translate",
+      "responses": [
+        { "status": 401, "json": {} }
+      ],
+      "expect": { "requests": 1, "error": "authentication" }
+    },
+    {
+      "id": "LARA-003",
+      "title": "Does not infer translation exhaustion from an unavailable auth service",
+      "provider": "lara",
+      "operation": "translate",
+      "responses": [
+        { "status": 500, "json": {} }
+      ],
+      "expect": { "requests": 1, "error": "service_error" }
+    },
+    {
+      "id": "LARA-004",
+      "title": "Infers exhaustion after an unclear translation and one unclear fixed probe",
+      "provider": "lara",
+      "operation": "translate",
+      "responses": [
+        { "status": 200, "json": { "token": "fixture-token" } },
+        { "status": 200, "raw": "{\"status\":500,\"data\":{\"type\":\"UnknownError\"}}\n" },
+        { "status": 200, "json": { "token": "fixture-token" } },
+        { "status": 500, "json": {} }
+      ],
+      "expect": { "requests": 4, "error": "exhausted" }
+    },
+    {
+      "id": "LARA-005",
+      "title": "A successful Lara diagnostic preserves the original failure",
+      "provider": "lara",
+      "operation": "translate",
+      "responses": [
+        { "status": 200, "json": { "token": "fixture-token" } },
+        { "status": 200, "raw": "{\"status\":500,\"data\":{\"type\":\"UnknownError\"}}\n" },
+        { "status": 200, "json": { "token": "fixture-token" } },
+        { "status": 200, "json": { "translation": "Good day." } }
+      ],
+      "expect": { "requests": 4, "error": "service_error" }
+    },
+    {
+      "id": "LARA-006",
+      "title": "Lara availability probe authenticates then reports available",
+      "provider": "lara",
+      "operation": "checkAvailability",
+      "responses": [
+        { "status": 200, "json": { "token": "fixture-token" } },
+        { "status": 200, "json": { "translation": "Good day." } }
+      ],
+      "expect": { "requests": 2, "availability": "available" }
+    },
+    {
+      "id": "LARA-007",
+      "title": "Sanitizes a Lara authentication transport exception as network",
+      "provider": "lara",
+      "operation": "translate",
+      "responses": [
+        { "transport": "network" }
+      ],
+      "expect": { "requests": 1, "error": "network" }
+    },
+    {
+      "id": "TR-001",
+      "title": "Normalizes a successful Traduck translation",
+      "provider": "traduck",
+      "operation": "translate",
+      "responses": [
+        { "status": 200, "json": { "translation": "Hello" } }
+      ],
+      "expect": { "requests": 1, "result": { "text": "Hello" } }
+    },
+    {
+      "id": "TR-002",
+      "title": "Classifies 429 quota_exceeded as exhaustion",
+      "provider": "traduck",
+      "operation": "translate",
+      "responses": [
+        { "status": 429, "json": { "error": { "code": "quota_exceeded" } } }
+      ],
+      "expect": { "requests": 1, "error": "exhausted" }
+    },
+    {
+      "id": "TR-003",
+      "title": "Leaves another 429 as throttling, not exhaustion",
+      "provider": "traduck",
+      "operation": "translate",
+      "responses": [
+        { "status": 429, "json": { "error": { "code": "too_many_requests" } } }
+      ],
+      "expect": { "requests": 1, "error": "rate_limited" }
+    },
+    {
+      "id": "TR-004",
+      "title": "Classifies HTTP 401 as authentication",
+      "provider": "traduck",
+      "operation": "translate",
+      "responses": [
+        { "status": 401, "json": {} }
+      ],
+      "expect": { "requests": 1, "error": "authentication" }
+    },
+    {
+      "id": "TR-005",
+      "title": "Classifies HTTP 422 as invalid_request",
+      "provider": "traduck",
+      "operation": "translate",
+      "responses": [
+        { "status": 422, "json": {} }
+      ],
+      "expect": { "requests": 1, "error": "invalid_request" }
+    },
+    {
+      "id": "TR-006",
+      "title": "Classifies HTTP 503 as service_error",
+      "provider": "traduck",
+      "operation": "translate",
+      "responses": [
+        { "status": 503, "json": {} }
+      ],
+      "expect": { "requests": 1, "error": "service_error" }
+    },
+    {
+      "id": "TR-007",
+      "title": "Classifies HTTP 408 as timeout",
+      "provider": "traduck",
+      "operation": "translate",
+      "responses": [
+        { "status": 408, "json": {} }
+      ],
+      "expect": { "requests": 1, "error": "timeout" }
+    },
+    {
+      "id": "TR-008",
+      "title": "Availability probe reports available",
+      "provider": "traduck",
+      "operation": "checkAvailability",
+      "responses": [
+        { "status": 200, "json": { "translation": "Good day." } }
+      ],
+      "expect": { "requests": 1, "availability": "available" }
+    },
+    {
+      "id": "TR-009",
+      "title": "Availability probe classifies quota_exceeded as exhaustion",
+      "provider": "traduck",
+      "operation": "checkAvailability",
+      "responses": [
+        { "status": 429, "json": { "error": { "code": "quota_exceeded" } } }
+      ],
+      "expect": { "requests": 1, "availability": "exhausted" }
+    }
+  ]
+}

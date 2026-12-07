@@ -16,6 +16,18 @@ The general **Reader settings** panel now combines appearance, translation-servi
 
 Scope update, 2026-10-25: the owner removed Amazon Translate after the free-account trial exposed a service restriction. C05 is dropped, not an outstanding provider qualification gate. Migration on the first translation-provider state read removes its saved app-owned credentials and allowance metadata; an AWS current-provider choice becomes an explicit choose-provider state. The 0.3.0 release candidate passed the full Windows release pipeline and 12 packaged fixtures. Real Microsoft/DeepL account, Ollama, and hosted-update checks remain outstanding; prior AWS diagnostics are historical evidence only.
 
+## Android app: initial product scope agreed, feasibility pending
+
+2026-10-29: following the Android research, the owner selected all five desktop cloud translation services for the first Android release: Microsoft Translator, ZPK, Lara Translate, Traduck, and DeepL. Preserve desktop provider configuration, explicit Translate, availability checks and fallback behavior. Local translation is deferred; keep the provider boundary extensible for smaller on-device models later, without adding a local runtime or model controls now. Desktop Ollama is unchanged.
+
+2026-10-30 product clarification and review: target personal use on Android 12 and newer phones and tablets, with desktop-equivalent reading/EPUB support and a new Android frontend. Include Add books, Open with Leaf and Share to Leaf; confirmed original deletion removes the Android entry and all progress. Preserve the passage through rotation/resizing/appearance changes, follow Android's orientation behavior and omit an in-app orientation lock. Provide independently switchable swipe/edge-tap page turns, an expandable translation bottom sheet, and optional keep-awake, full-screen, volume-button and brightness controls, including **Use system brightness**. See the [Android product requirements](ANDROID-REQUIREMENTS.md) for the complete decisions and Android-specific exceptions to desktop behavior.
+
+2026-12-05: the owner selected the [Play Books and ReadEra design](../design/README.md#android). Keep Leaf’s green palette and a reader that closely resembles the desktop reader. Control placement, defaults, translation interruption behavior and the personal APK update flow remain open.
+
+The [Android architecture proposal](../architecture/ANDROID-PROPOSAL.md) and [spike plan](../architecture/ANDROID-SPIKE.md) start with Capacitor/epub.js isolation and define the checks for alternatives. A [synthetic bridge diagnostic](../../android/candidate-a/README.md) is the first slice of the feasibility work. Host choice, reader reuse, archive handling and the test device matrix remain open. The first personal APK release requires all five cloud translation services. Google Play and public distribution are outside the current scope.
+
+Bluetooth-only transfer is requested for later, not for the initial release: settings, book progress and optional cloud-provider credentials, without transferring EPUBs or using Wi-Fi sync. Device combinations, initiation, conflicts and credential-transfer behavior need separate scope and feasibility work. On-device inference remains separately deferred.
+
 ## Additional formats: scope needed
 
 Import and publication opening currently support EPUB only. The user requested more formats but has not selected the actual formats or their order. PDF, TXT, FB2, MOBI, and AZW3 were discussion examples, not an approved support list.

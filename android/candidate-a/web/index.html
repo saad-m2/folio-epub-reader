@@ -1,0 +1,42 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self' blob: 'unsafe-inline'; img-src 'self' blob: data:; font-src 'self' blob: data:; connect-src 'self'; frame-src 'self' blob:; object-src 'none'; base-uri 'none'; form-action 'none'">
+    <link rel="icon" href="data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNkYAAAAAYAAjCB0C8AAAAASUVORK5CYII=">
+    <title>Leaf isolation test</title>
+    <style>
+      body { font-family: sans-serif; margin: 12px; }
+      section { margin-top: 16px; padding-top: 12px; border-top: 1px solid #ccc; }
+      .controls { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 8px; }
+      pre { white-space: pre-wrap; word-break: break-word; font-size: 12px; }
+      .synthetic-frame { width: 100%; height: 48px; border: 1px solid #ccc; }
+      #reader-host { width: 100%; height: 260px; border: 1px solid #666; overflow: auto; }
+    </style>
+    <script defer src="probe.js"></script>
+    <script type="module" src="generated/reader-checkpoint.js"></script>
+  </head>
+  <body>
+    <h1>Leaf isolation test</h1>
+    <button id="run" type="button" disabled>Run isolation check</button>
+    <pre id="result" role="status">Ready</pre>
+    <iframe class="synthetic-frame" data-synthetic-probe="true" title="Synthetic EPUB chapter" sandbox="allow-same-origin" srcdoc="<p id='marker'>Leaf test passage</p>"></iframe>
+    <iframe class="synthetic-frame" data-synthetic-probe="true" title="Synthetic chapter loaded from the app origin" sandbox="allow-same-origin" src="fixture.html"></iframe>
+
+    <section aria-labelledby="reader-checkpoint-heading">
+      <h2 id="reader-checkpoint-heading">Real-EPUB reader checkpoint</h2>
+      <div class="controls">
+        <button id="open-epub" type="button">Open bundled EPUB</button>
+        <button id="open-epub2" type="button">Open bundled EPUB 2</button>
+        <button id="toggle-mode" type="button" disabled>Switch mode (paginated)</button>
+        <button id="toggle-appearance" type="button" disabled>Apply appearance</button>
+        <button id="select-sample" type="button" disabled>Select sample passage</button>
+        <button id="close-epub" type="button" disabled>Close EPUB</button>
+      </div>
+      <div id="toc-controls" class="controls" aria-label="TOC navigation"></div>
+      <div id="reader-host" aria-label="Bundled EPUB reader surface"></div>
+      <pre id="reader-status" role="status">Ready</pre>
+    </section>
+  </body>
+</html>

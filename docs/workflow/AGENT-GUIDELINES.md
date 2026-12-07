@@ -73,13 +73,14 @@ Use repository documentation as the source of truth for product requirements, ar
 
 ## Model and delegation policy
 
-Use currently available free OpenCode models for routine implementation, exploration, testing, and documentation. Choose workers according to the task rather than maintaining fixed specialist roles.
+- **Build with a free worker.** Use an available free OpenCode model suited to routine implementation, exploration, testing, and documentation. Give it a focused scope and the checks it should run. When independent review identifies substantial changes, return the findings to the builder and have it rerun the affected checks.
+- **Replace a builder that hits quota.** Give another suitable free OpenCode model the same task and partial work. Include the relevant files, decisions, reviewer findings, checks already run, and the next step. If no suitable free OpenCode builder is available, use an available Antigravity subscription model with enough capability for the task. Prefer a lighter model for routine builds and fixes, and reserve stronger models for independent review or difficult work. If neither source has a suitable builder, record the blocker and preserve the work for resumption.
+- **Keep independent review focused.** Use an independent reviewer for changes that warrant it. When the owner authorizes a stronger review model, such as Antigravity Claude, spend its quota on review and verification of selected slices. Ask for actionable findings, an explicit verdict, and evidence from the exact code or build tested. Send substantial fixes back to a builder and re-review the affected scope.
+- **Escalate difficult work deliberately.** Reserve the configured mid-tier Codex instance with medium reasoning for difficult or high-impact work when authorized, such as subtle correctness issues, risky changes, focused debugging that free workers could not resolve, or complex integration. Split large tasks into manageable OpenCode work first.
 
-Reserve an additional Codex instance, using the configured mid-tier model with medium reasoning, for difficult or high-impact work: subtle correctness problems, risky changes, difficult debugging after focused free-model attempts have failed, or complex integration. Split large tasks into manageable OpenCode work first; size alone does not require Codex escalation.
+Check model availability and settings before delegation. Choose models through the runtime controls and keep exact model IDs in runtime configuration.
 
-Choose workers dynamically using the available runtime controls; this repository does not pin worker models in a project OpenCode configuration. Keep exact model identifiers in runtime configuration rather than in these guidelines. Check availability before delegation. If a free model is unavailable, try another suitable free model; do not silently switch routine work to paid usage. If no suitable free worker is accessible, report that limitation rather than claiming delegated work ran. The policy does not itself provide model-selection controls, automatic model discovery, or fallback, and a configured model is not proof that it is available in the current session.
-
-The coordinating agent reviews delegated work and verifies the integrated result. Use delegation when it adds value; do not spawn workers solely to satisfy a role list.
+The coordinating agent reviews delegated work and verifies the integrated result. Record the decision and why it was made, where the current changes live, the commands and results, open findings, and the next concrete step in the relevant workstream documentation. Mark incomplete checks explicitly so a new chat or replacement worker can resume from the repo. Use delegation when it adds value.
 
 ## Setup and commands
 
@@ -99,6 +100,10 @@ Run from the repository root:
 | Candidate installer | `pnpm package:candidate` | Generates corpus, builds, and runs Forge |
 | Packaged runtime corpus | `pnpm test:packaged` | Requires the packaged executable; runner creates an isolated temporary profile |
 | Full release build and evidence | `pnpm package:release` | Builds installer, inventories licenses/dependencies, verifies package, and runs packaged corpus checks |
+
+## Milestone checkpoints
+
+Commit and push each verified milestone to its GitHub development branch. Before pushing, review the staged source and documentation, exclude generated evidence and private data, and verify the remote branch points to the intended commit. Record the checks and open gates in the relevant evidence ledger. Follow the release workflow and owner approval gates for merges and release publication.
 
 ## Choose checks for the change
 

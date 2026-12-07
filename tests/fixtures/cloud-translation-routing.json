@@ -1,0 +1,614 @@
+{
+  "schemaVersion": 1,
+  "kind": "leaf.cloud-translation.routing-conformance",
+  "description": "Language-neutral routing matrix extracted from Leaf's desktop cloud-translation coordinator. Synthetic selection text only; no CFI, book metadata, credentials, or live provider responses.",
+  "notes": [
+    "Provider outcomes are expressed at the CloudTranslationAdapter boundary. Vendor HTTP status/body mapping stays in adapter tests.",
+    "ambiguous means the adapter performs its one fixed diagnostic probe after an unclear ZPK/Lara failure: diagnostic unclear => adapter reports exhausted; diagnostic success => adapter reports the original service_error; explicit diagnostic failure => that failure.",
+    "Each case starts from the declared current, configured, and availability state, then runs steps in order. Validity is per request: invalidation in one step does not leak into the next.",
+    "current null means no cloud provider is selected; the desktop default Ollama state is outside this cloud-routing matrix.",
+    "expect.silent lists configured providers that must receive no adapter operation; all other declared adapter outcomes must be consumed."
+  ],
+  "providerOrder": ["microsoft", "zpk", "lara", "traduck", "deepl"],
+  "providers": [
+    { "id": "microsoft", "label": "Microsoft Translator" },
+    { "id": "zpk", "label": "ZPK" },
+    { "id": "lara", "label": "Lara Translate" },
+    { "id": "traduck", "label": "Traduck" },
+    { "id": "deepl", "label": "DeepL" }
+  ],
+  "diagnosticPhrase": "Guten Tag.",
+  "cases": [
+    {
+      "id": "RT-001",
+      "title": "Initial current unset rejects translation without a provider attempt",
+      "setup": {
+        "current": null,
+        "configured": ["microsoft", "deepl"],
+        "availability": {}
+      },
+      "adapterScript": {},
+      "steps": [
+        {
+          "action": { "type": "translate", "text": "Hallo Welt." },
+          "expect": { "error": "not_configured" }
+        }
+      ],
+      "expect": {
+        "attempts": [],
+        "diagnostics": [],
+        "current": null,
+        "availability": { "microsoft": "unknown", "deepl": "unknown" },
+        "silent": ["microsoft", "deepl"]
+      }
+    },
+    {
+      "id": "RT-002",
+      "title": "Eligible current provider translates once without fallback",
+      "setup": {
+        "current": "microsoft",
+        "configured": ["microsoft", "deepl"],
+        "availability": {}
+      },
+      "adapterScript": {
+        "microsoft": { "translate": [{ "outcome": "success", "text": "Synthetic English: Good day." }] }
+      },
+      "steps": [
+        {
+          "action": { "type": "translate", "text": "Hallo Welt." },
+          "expect": { "result": { "provider": "microsoft", "text": "Synthetic English: Good day." } }
+        }
+      ],
+      "expect": {
+        "attempts": [{ "provider": "microsoft", "currentBeforeAttempt": "microsoft" }],
+        "diagnostics": [],
+        "current": "microsoft",
+        "availability": { "microsoft": "available", "deepl": "unknown" },
+        "silent": ["deepl"]
+      }
+    },
+    {
+      "id": "RT-003",
+      "title": "Persisted exhaustion skips the current provider without sending text",
+      "setup": {
+        "current": "microsoft",
+        "configured": ["microsoft", "deepl"],
+        "availability": { "microsoft": "exhausted" }
+      },
+      "adapterScript": {
+        "deepl": { "translate": [{ "outcome": "success", "text": "Synthetic English: Good day." }] }
+      },
+      "steps": [
+        {
+          "action": { "type": "translate", "text": "Hallo Welt." },
+          "expect": { "result": { "provider": "deepl", "text": "Synthetic English: Good day." } }
+        }
+      ],
+      "expect": {
+        "attempts": [{ "provider": "deepl", "currentBeforeAttempt": "deepl" }],
+        "diagnostics": [],
+        "current": "deepl",
+        "availability": { "microsoft": "exhausted", "deepl": "available" }
+      }
+    },
+    {
+      "id": "RT-004",
+      "title": "Fixed fallback order saves each next current before its attempt",
+      "setup": {
+        "current": "microsoft",
+        "configured": ["microsoft", "zpk", "lara", "traduck", "deepl"],
+        "availability": {}
+      },
+      "adapterScript": {
+        "microsoft": { "translate": [{ "outcome": "exhausted" }] },
+        "zpk": { "translate": [{ "outcome": "exhausted" }] },
+        "lara": { "translate": [{ "outcome": "exhausted" }] },
+        "traduck": { "translate": [{ "outcome": "exhausted" }] },
+        "deepl": { "translate": [{ "outcome": "success", "text": "Synthetic English: Good day." }] }
+      },
+      "steps": [
+        {
+          "action": { "type": "translate", "text": "Hallo Welt." },
+          "expect": { "result": { "provider": "deepl", "text": "Synthetic English: Good day." } }
+        }
+      ],
+      "expect": {
+        "attempts": [
+          { "provider": "microsoft", "currentBeforeAttempt": "microsoft" },
+          { "provider": "zpk", "currentBeforeAttempt": "zpk" },
+          { "provider": "lara", "currentBeforeAttempt": "lara" },
+          { "provider": "traduck", "currentBeforeAttempt": "traduck" },
+          { "provider": "deepl", "currentBeforeAttempt": "deepl" }
+        ],
+        "diagnostics": [],
+        "current": "deepl",
+        "availability": {
+          "microsoft": "exhausted",
+          "zpk": "exhausted",
+          "lara": "exhausted",
+          "traduck": "exhausted",
+          "deepl": "available"
+        }
+      }
+    },
+    {
+      "id": "RT-005",
+      "title": "Explicit network failure stops without fallback or exhaustion",
+      "setup": {
+        "current": "microsoft",
+        "configured": ["microsoft", "deepl"],
+        "availability": {}
+      },
+      "adapterScript": {
+        "microsoft": { "translate": [{ "outcome": "network" }] }
+      },
+      "steps": [
+        {
+          "action": { "type": "translate", "text": "Hallo Welt." },
+          "expect": { "error": "network" }
+        }
+      ],
+      "expect": {
+        "attempts": [{ "provider": "microsoft", "currentBeforeAttempt": "microsoft" }],
+        "diagnostics": [],
+        "current": "microsoft",
+        "availability": { "microsoft": "unknown", "deepl": "unknown" },
+        "silent": ["deepl"]
+      }
+    },
+    {
+      "id": "RT-006",
+      "title": "ZPK ambiguous diagnostic infers exhaustion and falls back once",
+      "setup": {
+        "current": "zpk",
+        "configured": ["zpk", "traduck"],
+        "availability": {}
+      },
+      "adapterScript": {
+        "zpk": { "translate": [{ "outcome": "ambiguous", "diagnostic": "unclear" }] },
+        "traduck": { "translate": [{ "outcome": "success", "text": "Synthetic English: Good day." }] }
+      },
+      "steps": [
+        {
+          "action": { "type": "translate", "text": "Hallo Welt." },
+          "expect": { "result": { "provider": "traduck", "text": "Synthetic English: Good day." } }
+        }
+      ],
+      "expect": {
+        "attempts": [
+          { "provider": "zpk", "currentBeforeAttempt": "zpk" },
+          { "provider": "traduck", "currentBeforeAttempt": "traduck" }
+        ],
+        "diagnostics": [{ "provider": "zpk", "phrase": "Guten Tag." }],
+        "current": "traduck",
+        "availability": { "zpk": "exhausted", "traduck": "available" }
+      }
+    },
+    {
+      "id": "RT-007",
+      "title": "Lara successful diagnostic preserves the original failure and does not fall back",
+      "setup": {
+        "current": "lara",
+        "configured": ["lara", "deepl"],
+        "availability": {}
+      },
+      "adapterScript": {
+        "lara": { "translate": [{ "outcome": "ambiguous", "diagnostic": "success" }] }
+      },
+      "steps": [
+        {
+          "action": { "type": "translate", "text": "Hallo Welt." },
+          "expect": { "error": "service_error", "availability": { "lara": "unknown" } }
+        }
+      ],
+      "expect": {
+        "attempts": [{ "provider": "lara", "currentBeforeAttempt": "lara" }],
+        "diagnostics": [{ "provider": "lara", "phrase": "Guten Tag." }],
+        "current": "lara",
+        "availability": { "lara": "unknown", "deepl": "unknown" },
+        "silent": ["deepl"]
+      }
+    },
+    {
+      "id": "RT-008",
+      "title": "Manual recovery clears exhaustion without changing the current provider",
+      "setup": {
+        "current": "microsoft",
+        "configured": ["microsoft", "deepl"],
+        "availability": { "deepl": "exhausted" }
+      },
+      "adapterScript": {
+        "deepl": { "checkAvailability": [{ "state": "available" }] },
+        "microsoft": { "translate": [{ "outcome": "success", "text": "Synthetic English: Good day." }] }
+      },
+      "steps": [
+        {
+          "action": { "type": "checkAvailability", "provider": "deepl" },
+          "expect": { "state": "available" }
+        },
+        {
+          "action": { "type": "translate", "text": "Hallo Welt." },
+          "expect": { "result": { "provider": "microsoft", "text": "Synthetic English: Good day." } }
+        }
+      ],
+      "expect": {
+        "attempts": [{ "provider": "microsoft", "currentBeforeAttempt": "microsoft" }],
+        "diagnostics": [],
+        "current": "microsoft",
+        "availability": { "microsoft": "available", "deepl": "available" }
+      }
+    },
+    {
+      "id": "RT-009",
+      "title": "Selection invalidation discards a stale result without fallback",
+      "setup": {
+        "current": "microsoft",
+        "configured": ["microsoft", "deepl"],
+        "availability": {}
+      },
+      "adapterScript": {
+        "microsoft": { "translate": [{ "outcome": "success", "text": "Synthetic English: stale result." }] }
+      },
+      "steps": [
+        {
+          "action": {
+            "type": "translate",
+            "text": "Hallo Welt.",
+            "invalidateSelectionDuringAttempt": "microsoft"
+          },
+          "expect": { "error": "cancelled", "availability": { "microsoft": "unknown" } }
+        }
+      ],
+      "expect": {
+        "attempts": [{ "provider": "microsoft", "currentBeforeAttempt": "microsoft" }],
+        "diagnostics": [],
+        "current": "microsoft",
+        "availability": { "microsoft": "unknown", "deepl": "unknown" },
+        "silent": ["deepl"]
+      }
+    },
+    {
+      "id": "RT-010",
+      "title": "Fallback switch remains current after a non-exhaustion failure stops the chain",
+      "setup": {
+        "current": "microsoft",
+        "configured": ["microsoft", "deepl"],
+        "availability": {}
+      },
+      "adapterScript": {
+        "microsoft": { "translate": [{ "outcome": "exhausted" }] },
+        "deepl": { "translate": [{ "outcome": "network" }] }
+      },
+      "steps": [
+        {
+          "action": { "type": "translate", "text": "Hallo Welt." },
+          "expect": { "error": "network" }
+        }
+      ],
+      "expect": {
+        "attempts": [
+          { "provider": "microsoft", "currentBeforeAttempt": "microsoft" },
+          { "provider": "deepl", "currentBeforeAttempt": "deepl" }
+        ],
+        "diagnostics": [],
+        "current": "deepl",
+        "availability": { "microsoft": "exhausted", "deepl": "unknown" }
+      }
+    },
+    {
+      "id": "RT-011",
+      "title": "Direct authentication failure stops without fallback or exhaustion",
+      "setup": {
+        "current": "microsoft",
+        "configured": ["microsoft", "deepl"],
+        "availability": {}
+      },
+      "adapterScript": {
+        "microsoft": { "translate": [{ "outcome": "authentication" }] }
+      },
+      "steps": [
+        {
+          "action": { "type": "translate", "text": "Hallo Welt." },
+          "expect": { "error": "authentication", "availability": { "microsoft": "unknown", "deepl": "unknown" } }
+        }
+      ],
+      "expect": {
+        "attempts": [{ "provider": "microsoft", "currentBeforeAttempt": "microsoft" }],
+        "diagnostics": [],
+        "current": "microsoft",
+        "availability": { "microsoft": "unknown", "deepl": "unknown" },
+        "silent": ["deepl"]
+      }
+    },
+    {
+      "id": "RT-012",
+      "title": "Explicit diagnostic authentication failure stops without fallback or exhaustion",
+      "setup": {
+        "current": "zpk",
+        "configured": ["zpk", "traduck"],
+        "availability": {}
+      },
+      "adapterScript": {
+        "zpk": { "translate": [{ "outcome": "ambiguous", "diagnostic": "authentication" }] }
+      },
+      "steps": [
+        {
+          "action": { "type": "translate", "text": "Hallo Welt." },
+          "expect": { "error": "authentication", "availability": { "zpk": "unknown", "traduck": "unknown" } }
+        }
+      ],
+      "expect": {
+        "attempts": [{ "provider": "zpk", "currentBeforeAttempt": "zpk" }],
+        "diagnostics": [{ "provider": "zpk", "phrase": "Guten Tag." }],
+        "current": "zpk",
+        "availability": { "zpk": "unknown", "traduck": "unknown" },
+        "silent": ["traduck"]
+      }
+    },
+    {
+      "id": "RT-013",
+      "title": "All configured providers exhausted persist exhaustion and a repeat translate makes no adapter calls",
+      "setup": {
+        "current": "microsoft",
+        "configured": ["microsoft", "zpk", "lara", "traduck", "deepl"],
+        "availability": {}
+      },
+      "adapterScript": {
+        "microsoft": { "translate": [{ "outcome": "exhausted" }] },
+        "zpk": { "translate": [{ "outcome": "exhausted" }] },
+        "lara": { "translate": [{ "outcome": "exhausted" }] },
+        "traduck": { "translate": [{ "outcome": "exhausted" }] },
+        "deepl": { "translate": [{ "outcome": "exhausted" }] }
+      },
+      "steps": [
+        {
+          "action": { "type": "translate", "text": "Hallo Welt." },
+          "expect": {
+            "error": "exhausted",
+            "availability": {
+              "microsoft": "exhausted",
+              "zpk": "exhausted",
+              "lara": "exhausted",
+              "traduck": "exhausted",
+              "deepl": "exhausted"
+            }
+          }
+        },
+        {
+          "action": { "type": "translate", "text": "Hallo Welt." },
+          "expect": {
+            "error": "exhausted",
+            "availability": {
+              "microsoft": "exhausted",
+              "zpk": "exhausted",
+              "lara": "exhausted",
+              "traduck": "exhausted",
+              "deepl": "exhausted"
+            }
+          }
+        }
+      ],
+      "expect": {
+        "attempts": [
+          { "provider": "microsoft", "currentBeforeAttempt": "microsoft" },
+          { "provider": "zpk", "currentBeforeAttempt": "zpk" },
+          { "provider": "lara", "currentBeforeAttempt": "lara" },
+          { "provider": "traduck", "currentBeforeAttempt": "traduck" },
+          { "provider": "deepl", "currentBeforeAttempt": "deepl" }
+        ],
+        "diagnostics": [],
+        "current": "deepl",
+        "availability": {
+          "microsoft": "exhausted",
+          "zpk": "exhausted",
+          "lara": "exhausted",
+          "traduck": "exhausted",
+          "deepl": "exhausted"
+        }
+      }
+    },
+    {
+      "id": "RT-014",
+      "title": "Fallback restarts the fixed order from a later current provider",
+      "setup": {
+        "current": "deepl",
+        "configured": ["microsoft", "deepl"],
+        "availability": {}
+      },
+      "adapterScript": {
+        "deepl": { "translate": [{ "outcome": "exhausted" }] },
+        "microsoft": { "translate": [{ "outcome": "success", "text": "Synthetic English: Good day." }] }
+      },
+      "steps": [
+        {
+          "action": { "type": "translate", "text": "Hallo Welt." },
+          "expect": { "result": { "provider": "microsoft", "text": "Synthetic English: Good day." } }
+        }
+      ],
+      "expect": {
+        "attempts": [
+          { "provider": "deepl", "currentBeforeAttempt": "deepl" },
+          { "provider": "microsoft", "currentBeforeAttempt": "microsoft" }
+        ],
+        "diagnostics": [],
+        "current": "microsoft",
+        "availability": { "deepl": "exhausted", "microsoft": "available" }
+      }
+    },
+    {
+      "id": "RT-015",
+      "title": "Fallback skips unconfigured and exhausted candidates",
+      "setup": {
+        "current": "lara",
+        "configured": ["microsoft", "lara", "traduck", "deepl"],
+        "availability": { "microsoft": "exhausted" }
+      },
+      "adapterScript": {
+        "lara": { "translate": [{ "outcome": "exhausted" }] },
+        "traduck": { "translate": [{ "outcome": "success", "text": "Synthetic English: Good day." }] }
+      },
+      "steps": [
+        {
+          "action": { "type": "translate", "text": "Hallo Welt." },
+          "expect": { "result": { "provider": "traduck", "text": "Synthetic English: Good day." } }
+        }
+      ],
+      "expect": {
+        "attempts": [
+          { "provider": "lara", "currentBeforeAttempt": "lara" },
+          { "provider": "traduck", "currentBeforeAttempt": "traduck" }
+        ],
+        "diagnostics": [],
+        "current": "traduck",
+        "availability": { "microsoft": "exhausted", "lara": "exhausted", "traduck": "available", "deepl": "unknown" },
+        "silent": ["deepl"]
+      }
+    },
+    {
+      "id": "RT-016",
+      "title": "Cancelled exhaustion neither persists exhaustion nor switches provider",
+      "setup": {
+        "current": "microsoft",
+        "configured": ["microsoft", "deepl"],
+        "availability": {}
+      },
+      "adapterScript": {
+        "microsoft": { "translate": [{ "outcome": "exhausted" }] }
+      },
+      "steps": [
+        {
+          "action": {
+            "type": "translate",
+            "text": "Hallo Welt.",
+            "invalidateSelectionDuringAttempt": "microsoft"
+          },
+          "expect": { "error": "cancelled", "availability": { "microsoft": "unknown", "deepl": "unknown" } }
+        }
+      ],
+      "expect": {
+        "attempts": [{ "provider": "microsoft", "currentBeforeAttempt": "microsoft" }],
+        "diagnostics": [],
+        "current": "microsoft",
+        "availability": { "microsoft": "unknown", "deepl": "unknown" },
+        "silent": ["deepl"]
+      }
+    },
+    {
+      "id": "RT-017",
+      "title": "Cancellation before the unclear-response diagnostic sends no diagnostic",
+      "setup": {
+        "current": "zpk",
+        "configured": ["zpk", "traduck"],
+        "availability": {}
+      },
+      "adapterScript": {
+        "zpk": { "translate": [{ "outcome": "ambiguous", "diagnostic": "unclear" }] }
+      },
+      "steps": [
+        {
+          "action": {
+            "type": "translate",
+            "text": "Hallo Welt.",
+            "invalidateBeforeDiagnostic": "zpk"
+          },
+          "expect": { "error": "cancelled", "availability": { "zpk": "unknown", "traduck": "unknown" } }
+        }
+      ],
+      "expect": {
+        "attempts": [{ "provider": "zpk", "currentBeforeAttempt": "zpk" }],
+        "diagnostics": [],
+        "current": "zpk",
+        "availability": { "zpk": "unknown", "traduck": "unknown" },
+        "silent": ["traduck"]
+      }
+    },
+    {
+      "id": "RT-018",
+      "title": "Validity is evaluated per request, so a cancelled request does not poison the next",
+      "setup": {
+        "current": "microsoft",
+        "configured": ["microsoft", "deepl"],
+        "availability": {}
+      },
+      "adapterScript": {
+        "microsoft": {
+          "translate": [
+            { "outcome": "success", "text": "Synthetic English: stale result." },
+            { "outcome": "success", "text": "Synthetic English: Good day." }
+          ]
+        }
+      },
+      "steps": [
+        {
+          "action": {
+            "type": "translate",
+            "text": "Hallo Welt.",
+            "invalidateSelectionDuringAttempt": "microsoft"
+          },
+          "expect": { "error": "cancelled", "availability": { "microsoft": "unknown" } }
+        },
+        {
+          "action": { "type": "translate", "text": "Hallo Welt." },
+          "expect": { "result": { "provider": "microsoft", "text": "Synthetic English: Good day." } }
+        }
+      ],
+      "expect": {
+        "attempts": [
+          { "provider": "microsoft", "currentBeforeAttempt": "microsoft" },
+          { "provider": "microsoft", "currentBeforeAttempt": "microsoft" }
+        ],
+        "diagnostics": [],
+        "current": "microsoft",
+        "availability": { "microsoft": "available", "deepl": "unknown" },
+        "silent": ["deepl"]
+      }
+    },
+    {
+      "id": "RT-019",
+      "title": "Manual unknown and explicit error preserve exhaustion, and recovery restores fallback eligibility",
+      "setup": {
+        "current": "microsoft",
+        "configured": ["microsoft", "deepl"],
+        "availability": { "microsoft": "exhausted", "deepl": "exhausted" }
+      },
+      "adapterScript": {
+        "deepl": {
+          "checkAvailability": [
+            { "state": "unknown" },
+            "authentication",
+            { "state": "available" }
+          ],
+          "translate": [{ "outcome": "success", "text": "Synthetic English: Good day." }]
+        }
+      },
+      "steps": [
+        {
+          "action": { "type": "checkAvailability", "provider": "deepl" },
+          "expect": { "state": "exhausted", "availability": { "deepl": "exhausted" } }
+        },
+        {
+          "action": { "type": "checkAvailability", "provider": "deepl" },
+          "expect": { "error": "authentication", "availability": { "deepl": "exhausted" } }
+        },
+        {
+          "action": { "type": "checkAvailability", "provider": "deepl" },
+          "expect": { "state": "available", "availability": { "deepl": "available" } }
+        },
+        {
+          "action": { "type": "translate", "text": "Hallo Welt." },
+          "expect": {
+            "result": { "provider": "deepl", "text": "Synthetic English: Good day." },
+            "availability": { "microsoft": "exhausted", "deepl": "available" }
+          }
+        }
+      ],
+      "expect": {
+        "attempts": [{ "provider": "deepl", "currentBeforeAttempt": "deepl" }],
+        "diagnostics": [],
+        "current": "deepl",
+        "availability": { "microsoft": "exhausted", "deepl": "available" },
+        "silent": ["microsoft"]
+      }
+    }
+  ]
+}

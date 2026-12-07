@@ -9,6 +9,10 @@ Start here when working on Leaf. Read the topic needed for the task, then inspec
 | Follow development working rules | [Agent guidelines](workflow/AGENT-GUIDELINES.md) | Setup, delegation, commands, and verification |
 | Understand the app or change product behavior | [Product definition](product/PRODUCT.md) | [App routes and operations](../src/renderer/app.tsx), [shared contracts](../src/shared/contracts.ts) |
 | Pick up a requested future feature | [Roadmap](product/ROADMAP.md) | Follow the areas listed for that request |
+| Define Android behavior or scope | [Android product requirements](product/ANDROID-REQUIREMENTS.md) | Owner decisions, user flows and open product/design details; not implemented |
+| Evaluate or start Android development | [Android workspace](../android/README.md), [Android architecture proposal](architecture/ANDROID-PROPOSAL.md) | Technical alternatives, reuse boundaries, delivery planning and prototype gates; not implemented |
+| Follow Android delivery work | [Android delivery backlog](product/epics/ANDROID-DELIVERY.md) | Epics, stories, acceptance criteria, review gates and test evidence |
+| Run the Android architecture spike | [Android spike plan](architecture/ANDROID-SPIKE.md) | Isolation-first experiments, source access, bounded resources, mobile reading, evidence and selection criteria |
 | Implement a small feature through owner testing and release | [Small-feature workflow](workflow/SMALL-FEATURE-WORKFLOW.md) | Feature-specific source, [release workflow](../.github/workflows/ci-release.yml) |
 | Change architecture, import, or publication security | [Architecture overview](architecture/OVERVIEW.md), [trusted-local decision](architecture/decisions/TRUSTED-LOCAL-EPUB.md) | [Main](../src/main/index.ts), [sessions](../src/main/publications.ts), [validation](../src/renderer/publication-validation.ts), [preload](../src/preload/index.ts) |
 | Change library, replacement, or persistence | [Architecture overview](architecture/OVERVIEW.md), product sections 7 and 8.3 | [Library repository](../src/main/library.ts), [library UI](../src/renderer/library-view.tsx), [location resolver](../src/renderer/reader-location.ts) |
@@ -29,7 +33,7 @@ Start here when working on Leaf. Read the topic needed for the task, then inspec
 - `release/`: user installation/update information, release history, qualification limits, and reusable evidence template.
 - `historical/`: archived architecture proposals, initial epic/story plans, implementation reviews, and renderer experiments.
 
-For intended behavior, use the current product definition and explicit new user instructions. For what is implemented, inspect source, tests, and the current architecture guide. Record a mismatch rather than assuming an old proposal or a passing historical test count establishes present behavior. Dependency versions belong to `package.json` and `pnpm-lock.yaml`. Historical records explain decisions; they do not override current guidance.
+For intended behavior, use the current product definition, the Android product requirements for the planned Android app, and explicit new user instructions. For what is implemented, inspect source, tests, and the current architecture guide. Record a mismatch rather than assuming an old proposal or a passing historical test count establishes present behavior. Dependency versions belong to `package.json` and `pnpm-lock.yaml`. Historical records explain decisions; they do not override current guidance.
 
 ## Documentation outside this folder
 

@@ -1,0 +1,18 @@
+{
+  "compilerOptions": {
+    "target": "ES2022",
+    "useDefineForClassFields": true,
+    "lib": ["ES2022", "DOM", "DOM.Iterable"],
+    "module": "ESNext",
+    "moduleResolution": "bundler",
+    "strict": true,
+    "noEmit": true,
+    "skipLibCheck": true,
+    "typeRoots": ["../../node_modules/@types"]
+  },
+  "include": [
+    "src/**/*.ts",
+    "../../src/renderer/epubjs.d.ts",
+    "../../src/renderer/reader-api.d.ts"
+  ]
+}

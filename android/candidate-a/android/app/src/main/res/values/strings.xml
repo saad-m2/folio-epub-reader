@@ -1,0 +1,8 @@
+<?xml version='1.0' encoding='utf-8'?>
+<resources>
+    <string name="app_name">Leaf Isolation Test</string>
+    <string name="title_activity_main">Leaf Isolation Test</string>
+    <string name="package_name">org.leafreader.spike.isolation</string>
+    <string name="custom_url_scheme">org.leafreader.spike.isolation</string>
+    <string name="bridge_unavailable">The reader could not start securely.</string>
+</resources>

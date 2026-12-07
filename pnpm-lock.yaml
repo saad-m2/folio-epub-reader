@@ -175,7 +175,7 @@ overrides:
   fast-uri: 3.1.9
 
 patchedDependencies:
-  epubjs@0.3.93: 20ae940e4f7b1b5a77dd00ee43eb06e78b95964728eac658c5a793aba7a448ce
+  epubjs@0.3.93: 1df8ad626619a127a907185cf25505129473f48685d9f02931f906a60a8c0f6b
 
 importers:
 
@@ -186,7 +186,7 @@ importers:
         version: 9.72.5(@types/react-dom@18.3.7(@types/react@18.3.20))(@types/react@18.3.20)(react-dom@18.3.1(react@18.3.1))(react@18.3.1)(scheduler@0.27.0)
       epubjs:
         specifier: 0.3.93
-        version: 0.3.93(patch_hash=20ae940e4f7b1b5a77dd00ee43eb06e78b95964728eac658c5a793aba7a448ce)
+        version: 0.3.93(patch_hash=1df8ad626619a127a907185cf25505129473f48685d9f02931f906a60a8c0f6b)
       jszip:
         specifier: 3.10.1
         version: 3.10.1
@@ -5404,7 +5404,7 @@ snapshots:
 
   environment@1.1.0: {}
 
-  epubjs@0.3.93(patch_hash=20ae940e4f7b1b5a77dd00ee43eb06e78b95964728eac658c5a793aba7a448ce):
+  epubjs@0.3.93(patch_hash=1df8ad626619a127a907185cf25505129473f48685d9f02931f906a60a8c0f6b):
     dependencies:
       '@types/localforage': 0.0.34
       '@xmldom/xmldom': 0.9.12

@@ -1,0 +1,68 @@
+apply plugin: "com.android.application"
+
+def resolveProofDir = {
+    def configured = findProperty("credentialKeystoreProofDir")
+    if (configured != null && !configured.toString().trim().isEmpty()) {
+        return file(configured.toString().trim())
+    }
+    def envDir = System.getenv("LEAF_CREDENTIAL_KEYSTORE_PROOF_DIR")
+    if (envDir != null && !envDir.trim().isEmpty()) {
+        return file(envDir.trim())
+    }
+    // Documented sibling path when co-located under android/
+    return new File(rootProject.projectDir.parentFile, "credential-keystore-proof")
+}
+
+File proofDir = resolveProofDir().canonicalFile
+File proofCoreSrc = new File(proofDir, "src/main/java")
+File proofAndroidSrc = new File(proofDir, "src-android")
+
+if (!new File(proofCoreSrc, "org/leafreader/credential/crypto/CredentialCipher.java").isFile()
+        || !new File(proofAndroidSrc, "org/leafreader/credential/keystore/AndroidKeystoreCredentialKeyResolver.java").isFile()) {
+    throw new GradleException(
+            "Unable to locate read-only credential-keystore-proof sources under: " + proofDir
+                    + ". Pass -PcredentialKeystoreProofDir=<path/to/android/credential-keystore-proof> "
+                    + "or set LEAF_CREDENTIAL_KEYSTORE_PROOF_DIR."
+    )
+}
+
+android {
+    namespace = "org.leafreader.diagnostic.keystore.debug"
+    compileSdk = 36
+    buildToolsVersion = "35.0.0"
+
+    defaultConfig {
+        applicationId = "org.leafreader.diagnostic.keystore.debug"
+        minSdk = 31
+        targetSdk = 36
+        versionCode = 1
+        versionName = "0.1.0-diagnostic"
+    }
+
+    compileOptions {
+        sourceCompatibility = JavaVersion.VERSION_17
+        targetCompatibility = JavaVersion.VERSION_17
+    }
+
+    sourceSets {
+        main {
+            // Read-only reuse of the accepted A14 Java core and Android Keystore adapter.
+            java.srcDirs += [proofCoreSrc, proofAndroidSrc]
+        }
+    }
+
+    buildTypes {
+        debug {
+            minifyEnabled = false
+        }
+    }
+
+    lint {
+        abortOnError = false
+        checkReleaseBuilds = false
+    }
+}
+
+tasks.withType(JavaCompile).configureEach {
+    options.compilerArgs += ["-Xlint:all", "-Werror"]
+}

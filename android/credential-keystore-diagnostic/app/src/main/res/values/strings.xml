@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">A14 Keystore Diagnostic</string>
+    <string name="subtitle">Disposable A14 AndroidKeyStore runtime check (synthetic in-memory toy values only)</string>
+    <string name="btn_run_diagnostics">Run Diagnostics</string>
+    <string name="btn_cleanup_alias">Cleanup Alias</string>
+    <string name="btn_clear_output">Clear Output</string>
+    <string name="status_ready">STATUS: READY</string>
+    <string name="results_ready">Tap Run Diagnostics to execute A14 AndroidKeyStore checks with a fresh run-scoped synthetic alias.</string>
+</resources>

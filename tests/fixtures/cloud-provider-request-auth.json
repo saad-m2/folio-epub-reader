@@ -1,0 +1,620 @@
+{
+  "schemaVersion": 1,
+  "kind": "leaf.cloud-provider.request-auth-conformance",
+  "description": "Language-neutral request-format and authentication matrix for Leaf's five cloud translation adapters. It uses synthetic canary text and synthetic non-secret credentials only. It contains no live provider calls, real credentials, book text, vendor response classification, or coordinator routing.",
+  "notes": [
+    "Each case drives one real adapter operation through injected fake fetch. responses are minimal synthetic triggers only; vendor response parsing, failure classification, and recovery outcomes belong to the separate protocol-response and coordinator fixtures.",
+    "expect.requests lists every outbound HTTP request in order, including Lara auth/translate pairs and the one fixed ZPK/Lara unclear-failure diagnostic. The consumer asserts the exact call count so silent SDK retries and unexpected probes fail.",
+    "url, method, redirect, and headers are asserted exactly. Request bodies are parsed and compared as JSON values, so object property order is not significant.",
+    "textKind records the intended request content: selection is the synthetic selected German text, probe is the fixed Guten Tag. phrase, and none means the request carries no user or probe text. Manual availability checks and automatic unclear-failure diagnostics must use only the fixed probe; DeepL usage is text-free.",
+    "Lara v2 authentication signs the compact auth body bytes. The fixed X-Lara-Date, Content-MD5, and authorization values use fixedClock and the synthetic fake keys below. A conforming adapter must reproduce those header values exactly, while the parsed body remains the property-order-independent assertion.",
+    "syntheticConfigurations are test-only placeholders and must never be replaced with live credentials. The fixed clock makes Lara signing deterministic without a host clock dependency."
+  ],
+  "fixedClock": "2026-01-15T12:34:56.000Z",
+  "syntheticSelectionText": "Hallo, dies ist ein synthetischer Prüftext.",
+  "syntheticProbePhrase": "Guten Tag.",
+  "redirectPolicy": "error",
+  "providers": [
+    { "id": "microsoft", "label": "Microsoft Translator" },
+    { "id": "zpk", "label": "ZPK" },
+    { "id": "lara", "label": "Lara Translate" },
+    { "id": "traduck", "label": "Traduck" },
+    { "id": "deepl", "label": "DeepL" }
+  ],
+  "operations": ["translate", "checkAvailability"],
+  "syntheticConfigurations": {
+    "microsoftRegion": {
+      "provider": "microsoft",
+      "apiKey": "fixture-ms-key",
+      "region": "westeurope"
+    },
+    "microsoftNoRegion": {
+      "provider": "microsoft",
+      "apiKey": "fixture-ms-key"
+    },
+    "zpk": {
+      "provider": "zpk",
+      "applicationId": "fixture-app-id",
+      "apiKey": "fixture-zpk-key"
+    },
+    "lara": {
+      "provider": "lara",
+      "accessKeyId": "fixture-access-id",
+      "accessKeySecret": "fixture-access-secret"
+    },
+    "traduck": {
+      "provider": "traduck",
+      "apiKey": "fixture-traduck-key"
+    },
+    "deeplFree": {
+      "provider": "deepl",
+      "apiKey": "fixture-free-key:fx"
+    },
+    "deeplPaid": {
+      "provider": "deepl",
+      "apiKey": "fixture-paid-key"
+    }
+  },
+  "cases": [
+    {
+      "id": "MS-REQ-001",
+      "title": "Posts one plain-text selection to the fixed Microsoft endpoint with a region header",
+      "provider": "microsoft",
+      "operation": "translate",
+      "configuration": "microsoftRegion",
+      "input": "selection",
+      "responses": [
+        { "status": 200, "json": [{ "translations": [{ "text": "Synthetic English: Good day.", "to": "en" }] }] }
+      ],
+      "expect": {
+        "requests": [
+          {
+            "url": "https://api.cognitive.microsofttranslator.com/translate?api-version=3.0&from=de&to=en&textType=plain",
+            "method": "POST",
+            "redirect": "error",
+            "textKind": "selection",
+            "headers": {
+              "content-type": "application/json",
+              "Ocp-Apim-Subscription-Key": "fixture-ms-key",
+              "Ocp-Apim-Subscription-Region": "westeurope"
+            },
+            "body": [{ "Text": "Hallo, dies ist ein synthetischer Prüftext." }]
+          }
+        ]
+      }
+    },
+    {
+      "id": "MS-REQ-002",
+      "title": "Omits the Microsoft region header when no region is configured",
+      "provider": "microsoft",
+      "operation": "translate",
+      "configuration": "microsoftNoRegion",
+      "input": "selection",
+      "responses": [
+        { "status": 200, "json": [{ "translations": [{ "text": "Synthetic English: Good day.", "to": "en" }] }] }
+      ],
+      "expect": {
+        "requests": [
+          {
+            "url": "https://api.cognitive.microsofttranslator.com/translate?api-version=3.0&from=de&to=en&textType=plain",
+            "method": "POST",
+            "redirect": "error",
+            "textKind": "selection",
+            "headers": {
+              "content-type": "application/json",
+              "Ocp-Apim-Subscription-Key": "fixture-ms-key"
+            },
+            "body": [{ "Text": "Hallo, dies ist ein synthetischer Prüftext." }]
+          }
+        ]
+      }
+    },
+    {
+      "id": "MS-REQ-003",
+      "title": "Microsoft manual availability check sends only the fixed probe phrase",
+      "provider": "microsoft",
+      "operation": "checkAvailability",
+      "configuration": "microsoftRegion",
+      "responses": [
+        { "status": 200, "json": [{ "translations": [{ "text": "Synthetic English: Good day.", "to": "en" }] }] }
+      ],
+      "expect": {
+        "requests": [
+          {
+            "url": "https://api.cognitive.microsofttranslator.com/translate?api-version=3.0&from=de&to=en&textType=plain",
+            "method": "POST",
+            "redirect": "error",
+            "textKind": "probe",
+            "headers": {
+              "content-type": "application/json",
+              "Ocp-Apim-Subscription-Key": "fixture-ms-key",
+              "Ocp-Apim-Subscription-Region": "westeurope"
+            },
+            "body": [{ "Text": "Guten Tag." }]
+          }
+        ]
+      }
+    },
+    {
+      "id": "DL-REQ-001",
+      "title": "Free DeepL key selects api-free.deepl.com and sends exact translation flags",
+      "provider": "deepl",
+      "operation": "translate",
+      "configuration": "deeplFree",
+      "input": "selection",
+      "responses": [
+        { "status": 200, "json": { "translations": [{ "text": "Synthetic English: Good day." }] } }
+      ],
+      "expect": {
+        "requests": [
+          {
+            "url": "https://api-free.deepl.com/v2/translate",
+            "method": "POST",
+            "redirect": "error",
+            "textKind": "selection",
+            "headers": {
+              "content-type": "application/json",
+              "authorization": "DeepL-Auth-Key fixture-free-key:fx"
+            },
+            "body": {
+              "text": ["Hallo, dies ist ein synthetischer Prüftext."],
+              "source_lang": "DE",
+              "target_lang": "EN",
+              "preserve_formatting": true
+            }
+          }
+        ]
+      }
+    },
+    {
+      "id": "DL-REQ-002",
+      "title": "Standard DeepL key selects api.deepl.com",
+      "provider": "deepl",
+      "operation": "translate",
+      "configuration": "deeplPaid",
+      "input": "selection",
+      "responses": [
+        { "status": 200, "json": { "translations": [{ "text": "Synthetic English: Good day." }] } }
+      ],
+      "expect": {
+        "requests": [
+          {
+            "url": "https://api.deepl.com/v2/translate",
+            "method": "POST",
+            "redirect": "error",
+            "textKind": "selection",
+            "headers": {
+              "content-type": "application/json",
+              "authorization": "DeepL-Auth-Key fixture-paid-key"
+            },
+            "body": {
+              "text": ["Hallo, dies ist ein synthetischer Prüftext."],
+              "source_lang": "DE",
+              "target_lang": "EN",
+              "preserve_formatting": true
+            }
+          }
+        ]
+      }
+    },
+    {
+      "id": "DL-REQ-003",
+      "title": "Free DeepL manual check uses the text-free usage endpoint",
+      "provider": "deepl",
+      "operation": "checkAvailability",
+      "configuration": "deeplFree",
+      "responses": [
+        { "status": 200, "json": { "character_count": 10, "character_limit": 100 } }
+      ],
+      "expect": {
+        "requests": [
+          {
+            "url": "https://api-free.deepl.com/v2/usage",
+            "method": "GET",
+            "redirect": "error",
+            "textKind": "none",
+            "headers": {
+              "content-type": "application/json",
+              "authorization": "DeepL-Auth-Key fixture-free-key:fx"
+            }
+          }
+        ]
+      }
+    },
+    {
+      "id": "DL-REQ-004",
+      "title": "Standard DeepL manual check keeps the key-derived host on the usage endpoint",
+      "provider": "deepl",
+      "operation": "checkAvailability",
+      "configuration": "deeplPaid",
+      "responses": [
+        { "status": 200, "json": { "character_count": 10, "character_limit": 100 } }
+      ],
+      "expect": {
+        "requests": [
+          {
+            "url": "https://api.deepl.com/v2/usage",
+            "method": "GET",
+            "redirect": "error",
+            "textKind": "none",
+            "headers": {
+              "content-type": "application/json",
+              "authorization": "DeepL-Auth-Key fixture-paid-key"
+            }
+          }
+        ]
+      }
+    },
+    {
+      "id": "ZPK-REQ-001",
+      "title": "ZPK sends application credentials and one German-to-English text item",
+      "provider": "zpk",
+      "operation": "translate",
+      "configuration": "zpk",
+      "input": "selection",
+      "responses": [
+        { "status": 200, "json": { "success": true, "results": [{ "translations": { "en": "Synthetic English: Good day." } }] } }
+      ],
+      "expect": {
+        "requests": [
+          {
+            "url": "https://zpk.systems/api/translate/text",
+            "method": "POST",
+            "redirect": "error",
+            "textKind": "selection",
+            "headers": {
+              "content-type": "application/json"
+            },
+            "body": {
+              "application_id": "fixture-app-id",
+              "api_key": "fixture-zpk-key",
+              "texts": [
+                {
+                  "text": "Hallo, dies ist ein synthetischer Prüftext.",
+                  "source_language": "de",
+                  "target_languages": ["en"]
+                }
+              ]
+            }
+          }
+        ]
+      }
+    },
+    {
+      "id": "ZPK-REQ-002",
+      "title": "ZPK manual availability check sends only the fixed probe phrase",
+      "provider": "zpk",
+      "operation": "checkAvailability",
+      "configuration": "zpk",
+      "responses": [
+        { "status": 200, "json": { "success": true, "results": [{ "translations": { "en": "Synthetic English: Good day." } }] } }
+      ],
+      "expect": {
+        "requests": [
+          {
+            "url": "https://zpk.systems/api/translate/text",
+            "method": "POST",
+            "redirect": "error",
+            "textKind": "probe",
+            "headers": {
+              "content-type": "application/json"
+            },
+            "body": {
+              "application_id": "fixture-app-id",
+              "api_key": "fixture-zpk-key",
+              "texts": [
+                {
+                  "text": "Guten Tag.",
+                  "source_language": "de",
+                  "target_languages": ["en"]
+                }
+              ]
+            }
+          }
+        ]
+      }
+    },
+    {
+      "id": "ZPK-REQ-003",
+      "title": "ZPK unclear failure sends one fixed diagnostic without resubmitting the selection",
+      "provider": "zpk",
+      "operation": "translate",
+      "configuration": "zpk",
+      "input": "selection",
+      "responses": [
+        { "status": 200, "json": { "success": false, "errors": [{ "id": "UNDOCUMENTED_ERROR" }] } },
+        { "status": 200, "json": { "success": true, "results": [{ "translations": { "en": "Synthetic English: Good day." } }] } }
+      ],
+      "expect": {
+        "rejects": "service_error",
+        "requests": [
+          {
+            "url": "https://zpk.systems/api/translate/text",
+            "method": "POST",
+            "redirect": "error",
+            "textKind": "selection",
+            "headers": {
+              "content-type": "application/json"
+            },
+            "body": {
+              "application_id": "fixture-app-id",
+              "api_key": "fixture-zpk-key",
+              "texts": [
+                {
+                  "text": "Hallo, dies ist ein synthetischer Prüftext.",
+                  "source_language": "de",
+                  "target_languages": ["en"]
+                }
+              ]
+            }
+          },
+          {
+            "url": "https://zpk.systems/api/translate/text",
+            "method": "POST",
+            "redirect": "error",
+            "textKind": "probe",
+            "headers": {
+              "content-type": "application/json"
+            },
+            "body": {
+              "application_id": "fixture-app-id",
+              "api_key": "fixture-zpk-key",
+              "texts": [
+                {
+                  "text": "Guten Tag.",
+                  "source_language": "de",
+                  "target_languages": ["en"]
+                }
+              ]
+            }
+          }
+        ]
+      }
+    },
+    {
+      "id": "LARA-REQ-001",
+      "title": "Lara v2 signs auth with fixed fake keys and sends no-trace plain-text translation",
+      "provider": "lara",
+      "operation": "translate",
+      "configuration": "lara",
+      "input": "selection",
+      "responses": [
+        { "status": 200, "json": { "token": "fixture-token" } },
+        { "status": 200, "raw": "{\"status\":200,\"data\":{\"translation\":\"Synthetic English: Good day.\"}}\n" }
+      ],
+      "expect": {
+        "requests": [
+          {
+            "url": "https://api.laratranslate.com/v2/auth",
+            "method": "POST",
+            "redirect": "error",
+            "textKind": "none",
+            "headers": {
+              "content-type": "application/json",
+              "X-Lara-Date": "Thu, 15 Jan 2026 12:34:56 GMT",
+              "Content-MD5": "l/z2rEgvhEM34I/HYo2F3w==",
+              "authorization": "Lara:9vXO5wp7LN33YDbEdkFRdr3/gWL/e1iyJbN/KcSTE+M="
+            },
+            "body": { "id": "fixture-access-id" }
+          },
+          {
+            "url": "https://api.laratranslate.com/v2/translate",
+            "method": "POST",
+            "redirect": "error",
+            "textKind": "selection",
+            "headers": {
+              "content-type": "application/json",
+              "authorization": "Bearer fixture-token",
+              "X-Lara-Date": "Thu, 15 Jan 2026 12:34:56 GMT",
+              "X-No-Trace": "true"
+            },
+            "body": {
+              "q": "Hallo, dies ist ein synthetischer Prüftext.",
+              "source": "de-DE",
+              "target": "en-US",
+              "content_type": "text/plain",
+              "style": "faithful",
+              "reasoning": false,
+              "use_cache": false
+            }
+          }
+        ]
+      }
+    },
+    {
+      "id": "LARA-REQ-002",
+      "title": "Lara manual availability check authenticates then sends only the fixed probe phrase",
+      "provider": "lara",
+      "operation": "checkAvailability",
+      "configuration": "lara",
+      "responses": [
+        { "status": 200, "json": { "token": "fixture-token" } },
+        { "status": 200, "raw": "{\"status\":200,\"data\":{\"translation\":\"Synthetic English: Good day.\"}}\n" }
+      ],
+      "expect": {
+        "requests": [
+          {
+            "url": "https://api.laratranslate.com/v2/auth",
+            "method": "POST",
+            "redirect": "error",
+            "textKind": "none",
+            "headers": {
+              "content-type": "application/json",
+              "X-Lara-Date": "Thu, 15 Jan 2026 12:34:56 GMT",
+              "Content-MD5": "l/z2rEgvhEM34I/HYo2F3w==",
+              "authorization": "Lara:9vXO5wp7LN33YDbEdkFRdr3/gWL/e1iyJbN/KcSTE+M="
+            },
+            "body": { "id": "fixture-access-id" }
+          },
+          {
+            "url": "https://api.laratranslate.com/v2/translate",
+            "method": "POST",
+            "redirect": "error",
+            "textKind": "probe",
+            "headers": {
+              "content-type": "application/json",
+              "authorization": "Bearer fixture-token",
+              "X-Lara-Date": "Thu, 15 Jan 2026 12:34:56 GMT",
+              "X-No-Trace": "true"
+            },
+            "body": {
+              "q": "Guten Tag.",
+              "source": "de-DE",
+              "target": "en-US",
+              "content_type": "text/plain",
+              "style": "faithful",
+              "reasoning": false,
+              "use_cache": false
+            }
+          }
+        ]
+      }
+    },
+    {
+      "id": "LARA-REQ-003",
+      "title": "Lara unclear translation re-authenticates and sends one fixed diagnostic probe",
+      "provider": "lara",
+      "operation": "translate",
+      "configuration": "lara",
+      "input": "selection",
+      "responses": [
+        { "status": 200, "json": { "token": "fixture-token" } },
+        { "status": 200, "raw": "{\"status\":500,\"data\":{\"type\":\"UnknownError\"}}\n" },
+        { "status": 200, "json": { "token": "fixture-token" } },
+        { "status": 200, "raw": "{\"status\":200,\"data\":{\"translation\":\"Synthetic English: Good day.\"}}\n" }
+      ],
+      "expect": {
+        "rejects": "service_error",
+        "requests": [
+          {
+            "url": "https://api.laratranslate.com/v2/auth",
+            "method": "POST",
+            "redirect": "error",
+            "textKind": "none",
+            "headers": {
+              "content-type": "application/json",
+              "X-Lara-Date": "Thu, 15 Jan 2026 12:34:56 GMT",
+              "Content-MD5": "l/z2rEgvhEM34I/HYo2F3w==",
+              "authorization": "Lara:9vXO5wp7LN33YDbEdkFRdr3/gWL/e1iyJbN/KcSTE+M="
+            },
+            "body": { "id": "fixture-access-id" }
+          },
+          {
+            "url": "https://api.laratranslate.com/v2/translate",
+            "method": "POST",
+            "redirect": "error",
+            "textKind": "selection",
+            "headers": {
+              "content-type": "application/json",
+              "authorization": "Bearer fixture-token",
+              "X-Lara-Date": "Thu, 15 Jan 2026 12:34:56 GMT",
+              "X-No-Trace": "true"
+            },
+            "body": {
+              "q": "Hallo, dies ist ein synthetischer Prüftext.",
+              "source": "de-DE",
+              "target": "en-US",
+              "content_type": "text/plain",
+              "style": "faithful",
+              "reasoning": false,
+              "use_cache": false
+            }
+          },
+          {
+            "url": "https://api.laratranslate.com/v2/auth",
+            "method": "POST",
+            "redirect": "error",
+            "textKind": "none",
+            "headers": {
+              "content-type": "application/json",
+              "X-Lara-Date": "Thu, 15 Jan 2026 12:34:56 GMT",
+              "Content-MD5": "l/z2rEgvhEM34I/HYo2F3w==",
+              "authorization": "Lara:9vXO5wp7LN33YDbEdkFRdr3/gWL/e1iyJbN/KcSTE+M="
+            },
+            "body": { "id": "fixture-access-id" }
+          },
+          {
+            "url": "https://api.laratranslate.com/v2/translate",
+            "method": "POST",
+            "redirect": "error",
+            "textKind": "probe",
+            "headers": {
+              "content-type": "application/json",
+              "authorization": "Bearer fixture-token",
+              "X-Lara-Date": "Thu, 15 Jan 2026 12:34:56 GMT",
+              "X-No-Trace": "true"
+            },
+            "body": {
+              "q": "Guten Tag.",
+              "source": "de-DE",
+              "target": "en-US",
+              "content_type": "text/plain",
+              "style": "faithful",
+              "reasoning": false,
+              "use_cache": false
+            }
+          }
+        ]
+      }
+    },
+    {
+      "id": "TR-REQ-001",
+      "title": "Traduck uses bearer auth and a German-to-English plain text body",
+      "provider": "traduck",
+      "operation": "translate",
+      "configuration": "traduck",
+      "input": "selection",
+      "responses": [
+        { "status": 200, "json": { "translation": "Synthetic English: Good day." } }
+      ],
+      "expect": {
+        "requests": [
+          {
+            "url": "https://traduck.com/api/v1/translate",
+            "method": "POST",
+            "redirect": "error",
+            "textKind": "selection",
+            "headers": {
+              "content-type": "application/json",
+              "authorization": "Bearer fixture-traduck-key"
+            },
+            "body": {
+              "text": "Hallo, dies ist ein synthetischer Prüftext.",
+              "source_lang": "de",
+              "target_lang": "en"
+            }
+          }
+        ]
+      }
+    },
+    {
+      "id": "TR-REQ-002",
+      "title": "Traduck manual availability check sends only the fixed probe phrase",
+      "provider": "traduck",
+      "operation": "checkAvailability",
+      "configuration": "traduck",
+      "responses": [
+        { "status": 200, "json": { "translation": "Synthetic English: Good day." } }
+      ],
+      "expect": {
+        "requests": [
+          {
+            "url": "https://traduck.com/api/v1/translate",
+            "method": "POST",
+            "redirect": "error",
+            "textKind": "probe",
+            "headers": {
+              "content-type": "application/json",
+              "authorization": "Bearer fixture-traduck-key"
+            },
+            "body": {
+              "text": "Guten Tag.",
+              "source_lang": "de",
+              "target_lang": "en"
+            }
+          }
+        ]
+      }
+    }
+  ]
+}

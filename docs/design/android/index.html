@@ -1,0 +1,1596 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
+  <title>Leaf — Android design concept (Play Books / ReadEra inspiration)</title>
+  <style>
+    :root {
+      color-scheme: dark;
+      --bg: #181b1a;
+      --side: #141716;
+      --panel: #1f2321;
+      --panel-2: #242927;
+      --hover: #292f2b;
+      --line: #303632;
+      --line-soft: #3a413c;
+      --text: #edf0e9;
+      --muted: #a0aaa1;
+      --muted-2: #89948a;
+      --sage: #bfd3ab;
+      --sage-soft: #2a3329;
+      --sage-glow: rgba(191, 211, 171, 0.12);
+      --ink: #1c291b;
+      --danger: #e7a798;
+      --paper: #f3efe6;
+      --paper-text: #2a2a26;
+      --radius: 10px;
+      --radius-lg: 16px;
+      --shadow: 0 10px 30px rgba(0,0,0,.28);
+      --font-ui: "Segoe UI", "Roboto", "Noto Sans", Arial, sans-serif;
+      --font-serif: Georgia, "Times New Roman", serif;
+      --transition: 180ms cubic-bezier(.2,.8,.2,1);
+      --nav-h: 72px;
+      --safe-bottom: env(safe-area-inset-bottom, 0px);
+    }
+    * { box-sizing: border-box; }
+    html, body { margin: 0; min-height: 100%; background: var(--bg); color: var(--text); font-family: var(--font-ui); font-size: 14px; line-height: 1.4; }
+    button, input, select { font: inherit; color: inherit; }
+    button { background: none; border: 0; padding: 0; cursor: pointer; -webkit-tap-highlight-color: transparent; }
+    button:disabled { opacity: .55; cursor: default; }
+    button:focus-visible, a:focus-visible, input:focus-visible, [role="button"]:focus-visible, [tabindex]:focus-visible {
+      outline: 2px solid var(--sage);
+      outline-offset: 3px;
+    }
+    img, svg { display: block; }
+    .sr-only { position: absolute !important; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip: rect(1px,1px,1px,1px); white-space: nowrap; border: 0; }
+
+    /* Icons */
+    .ico { width: 22px; height: 22px; fill: none; stroke: currentColor; stroke-width: 1.6; stroke-linecap: round; stroke-linejoin: round; flex-shrink: 0; }
+    .ico-fill { fill: currentColor; stroke: none; }
+
+    /* App shell */
+    .app {
+      min-height: 100vh;
+      display: grid;
+      grid-template-columns: 1fr;
+      grid-template-rows: 1fr auto;
+      background: var(--bg);
+    }
+    .side-rail {
+      display: none;
+      background: var(--side);
+      border-right: 1px solid var(--line);
+      padding: 24px 16px 20px;
+      flex-direction: column;
+      gap: 10px;
+      min-width: 220px;
+    }
+    .brand {
+      display: flex; align-items: center; gap: 10px;
+      padding: 6px 10px 22px;
+      font-family: var(--font-serif); font-size: 30px; letter-spacing: -1px;
+      color: var(--text);
+    }
+    .brand-mark { width: 30px; height: 30px; color: var(--sage); }
+    .rail-label { font-size: 10px; letter-spacing: 1.7px; color: var(--muted-2); padding: 0 12px; margin: 10px 0 4px; text-transform: uppercase; }
+    .rail-nav { display: grid; gap: 6px; }
+    .nav-item {
+      display: flex; align-items: center; gap: 12px;
+      min-height: 48px; padding: 10px 12px; border-radius: 8px;
+      color: var(--muted); font-size: 14px; text-align: left; width: 100%;
+      transition: background var(--transition), color var(--transition);
+    }
+    .nav-item:hover { background: var(--hover); color: var(--text); }
+    .nav-item.active { background: var(--sage-soft); color: var(--sage); }
+    .nav-item .nav-badge { margin-left: auto; font-size: 11px; color: var(--muted-2); }
+    .nav-item.active .nav-badge { color: #a9bc98; }
+    .rail-spacer { flex: 1; }
+    .rail-note {
+      margin-top: 14px; padding: 14px; border: 1px solid var(--line); border-radius: 10px;
+      background: #191d1b; color: var(--muted); font-size: 12px; line-height: 1.6;
+    }
+    .rail-note strong { color: var(--text); font-weight: 600; display: block; margin-bottom: 4px; font-size: 12px; }
+
+    .main {
+      min-width: 0;
+      overflow: auto;
+      padding-bottom: calc(var(--nav-h) + var(--safe-bottom));
+      background: var(--bg);
+    }
+    .view { display: none; min-height: 100%; }
+    .view.active { display: block; }
+
+    /* Bottom nav (phone) */
+    .bottom-nav {
+      position: sticky; bottom: 0; z-index: 30;
+      display: grid; grid-template-columns: repeat(4, 1fr);
+      gap: 4px;
+      padding: 8px 10px calc(8px + var(--safe-bottom));
+      background: rgba(20, 23, 22, 0.96);
+      border-top: 1px solid var(--line);
+      backdrop-filter: blur(10px);
+      -webkit-backdrop-filter: blur(10px);
+    }
+    .bottom-nav .nav-item {
+      flex-direction: column; justify-content: center; gap: 4px;
+      min-height: 56px; padding: 8px 4px; border-radius: 10px;
+      font-size: 11px; letter-spacing: .1px;
+    }
+    .bottom-nav .nav-item .ico { width: 22px; height: 22px; }
+    .bottom-nav .nav-label { white-space: nowrap; }
+
+    /* Top bar */
+    .topbar {
+      position: sticky; top: 0; z-index: 20;
+      display: flex; align-items: center; justify-content: space-between; gap: 16px;
+      min-height: 68px; padding: 14px 20px;
+      background: rgba(24, 27, 26, 0.92);
+      border-bottom: 1px solid var(--line);
+      backdrop-filter: blur(10px);
+      -webkit-backdrop-filter: blur(10px);
+    }
+    .topbar-left { display: flex; align-items: center; gap: 14px; min-width: 0; }
+    .page-title-wrap { min-width: 0; }
+    .eyebrow { font-size: 10px; letter-spacing: 1.6px; color: var(--muted-2); text-transform: uppercase; margin-bottom: 4px; }
+    .page-title {
+      margin: 0; font-family: var(--font-serif); font-size: 30px; line-height: 1.1;
+      font-weight: 400; letter-spacing: -.5px; color: var(--text);
+      white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+    }
+    .topbar-actions { display: flex; align-items: center; gap: 8px; }
+    .icon-btn {
+      width: 44px; height: 44px; display: inline-flex; align-items: center; justify-content: center;
+      border-radius: 10px; color: var(--muted); border: 1px solid transparent;
+      transition: background var(--transition), color var(--transition), border-color var(--transition);
+    }
+    .icon-btn:hover { background: var(--hover); color: var(--text); }
+    .icon-btn.active { color: var(--sage); background: var(--sage-soft); border-color: #3a4638; }
+    .btn-primary {
+      display: inline-flex; align-items: center; gap: 10px;
+      min-height: 44px; padding: 10px 18px; border-radius: 8px;
+      background: var(--sage); color: var(--ink); font-weight: 600; font-size: 14px;
+      border: 1px solid var(--sage); transition: filter var(--transition), transform var(--transition);
+    }
+    .btn-primary:hover { filter: brightness(1.03); background: var(--sage); }
+    .btn-primary:active { transform: translateY(1px); }
+    .btn-secondary {
+      display: inline-flex; align-items: center; gap: 10px;
+      min-height: 44px; padding: 10px 16px; border-radius: 8px;
+      background: transparent; color: var(--text); font-size: 14px;
+      border: 1px solid var(--line-soft);
+    }
+    .btn-secondary:hover { background: var(--hover); }
+    .btn-ghost {
+      display: inline-flex; align-items: center; gap: 8px;
+      min-height: 44px; padding: 10px 12px; border-radius: 8px;
+      color: var(--muted); font-size: 13px;
+    }
+    .btn-ghost:hover { background: var(--hover); color: var(--text); }
+
+    /* Content layout */
+    .content { padding: 20px; max-width: 1320px; margin: 0 auto; }
+    .section { margin-bottom: 28px; }
+    .section-head {
+      display: flex; align-items: flex-end; justify-content: space-between; gap: 16px;
+      margin-bottom: 14px;
+    }
+    .section-title {
+      margin: 0; font-family: var(--font-serif); font-size: 24px; font-weight: 400; letter-spacing: -.3px;
+    }
+    .section-sub { margin: 5px 0 0; color: var(--muted); font-size: 13px; line-height: 1.6; }
+    .link-btn { color: var(--sage); font-size: 13px; padding: 8px 0; min-height: 44px; display: inline-flex; align-items: center; gap: 6px; }
+
+    /* Continue reading hero */
+    .continue-card {
+      display: grid;
+      grid-template-columns: 112px 1fr;
+      gap: 18px;
+      padding: 16px;
+      background: linear-gradient(180deg, #232826 0%, #1f2321 100%);
+      border: 1px solid var(--line);
+      border-radius: 16px;
+      box-shadow: 0 1px 0 rgba(255,255,255,.02);
+      align-items: center;
+    }
+    .continue-cover {
+      width: 112px; aspect-ratio: 0.68; border-radius: 6px; overflow: hidden;
+      border: 1px solid rgba(255,255,255,.08); box-shadow: 0 8px 18px rgba(0,0,0,.28);
+      background: #333;
+    }
+    .continue-cover svg { width: 100%; height: 100%; display: block; }
+    .continue-kicker { font-size: 10px; letter-spacing: 1.5px; text-transform: uppercase; color: var(--sage); margin-bottom: 8px; }
+    .continue-title { font-family: var(--font-serif); font-size: 28px; line-height: 1.15; margin: 0 0 6px; font-weight: 400; letter-spacing: -.3px; }
+    .continue-author { color: var(--muted); font-size: 14px; margin: 0 0 14px; }
+    .progress-row { display: flex; align-items: center; gap: 12px; margin-bottom: 16px; }
+    .progress-track { flex: 1; height: 4px; background: #333a36; border-radius: 999px; overflow: hidden; min-width: 80px; }
+    .progress-fill { height: 100%; background: var(--sage); border-radius: 999px; }
+    .progress-label { font-size: 12px; color: var(--muted); white-space: nowrap; }
+    .continue-actions { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; }
+
+    /* Filter chips */
+    .chips { display: flex; gap: 8px; overflow-x: auto; padding-bottom: 4px; margin-bottom: 18px; scrollbar-width: none; }
+    .chips::-webkit-scrollbar { display: none; }
+    .chip {
+      min-height: 40px; padding: 8px 14px; border-radius: 999px;
+      border: 1px solid var(--line); background: transparent; color: var(--muted);
+      font-size: 13px; white-space: nowrap; transition: all var(--transition);
+    }
+    .chip:hover { background: var(--hover); color: var(--text); }
+    .chip.active { background: var(--sage-soft); color: var(--sage); border-color: #455041; }
+    .chip .chip-count { margin-left: 6px; color: var(--muted-2); font-size: 11px; }
+    .chip.active .chip-count { color: #a9bc98; }
+
+    /* Book grid */
+    .book-grid {
+      display: grid;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: 18px 16px;
+    }
+    .book-card {
+      display: flex; flex-direction: column; align-items: flex-start; text-align: left;
+      min-width: 0; border-radius: 10px; padding: 0; background: transparent;
+    }
+    .book-cover-wrap {
+      width: 100%; aspect-ratio: 0.68; border-radius: 8px; overflow: hidden;
+      background: #2b2f2d; border: 1px solid rgba(255,255,255,.06);
+      box-shadow: 0 6px 16px rgba(0,0,0,.22);
+      margin-bottom: 10px; position: relative;
+      transition: transform var(--transition), box-shadow var(--transition);
+    }
+    .book-card:hover .book-cover-wrap, .book-card:focus-visible .book-cover-wrap {
+      transform: translateY(-2px); box-shadow: 0 10px 22px rgba(0,0,0,.3);
+    }
+    .book-cover-wrap svg { width: 100%; height: 100%; display: block; }
+    .book-card .more-dot {
+      position: absolute; top: 8px; right: 8px; width: 32px; height: 32px;
+      border-radius: 8px; background: rgba(20,23,22,.72); color: #f0f2ec;
+      display: flex; align-items: center; justify-content: center;
+      border: 1px solid rgba(255,255,255,.08); backdrop-filter: blur(4px);
+    }
+    .book-title {
+      font-size: 15px; line-height: 1.35; color: var(--text); font-weight: 600;
+      margin: 0 0 3px; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden;
+    }
+    .book-author {
+      font-size: 13px; line-height: 1.4; color: var(--muted);
+      margin: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; width: 100%;
+    }
+    .book-meta {
+      margin-top: 6px; font-size: 11px; color: var(--muted-2);
+      display: flex; align-items: center; gap: 8px;
+    }
+    .mini-bar { width: 52px; height: 3px; background: #343a37; border-radius: 999px; overflow: hidden; }
+    .mini-bar > span { display: block; height: 100%; background: var(--sage); }
+
+    /* Add book FAB on phone */
+    .fab-add {
+      position: fixed; right: 18px; bottom: calc(var(--nav-h) + 18px + var(--safe-bottom));
+      width: 56px; height: 56px; border-radius: 16px;
+      background: var(--sage); color: var(--ink);
+      display: inline-flex; align-items: center; justify-content: center;
+      box-shadow: 0 10px 24px rgba(0,0,0,.35); z-index: 25;
+      border: 1px solid #cfe0bf;
+    }
+    .fab-add:hover { filter: brightness(1.03); background: var(--sage); }
+    .fab-add .ico { width: 24px; height: 24px; stroke-width: 1.8; }
+
+    /* Settings */
+    .settings-layout { padding: 20px; max-width: 980px; margin: 0 auto; }
+    .settings-group {
+      background: var(--panel); border: 1px solid var(--line); border-radius: 14px;
+      padding: 6px 0; margin-bottom: 18px; overflow: hidden;
+    }
+    .settings-group-title {
+      padding: 14px 18px 8px; font-size: 10px; letter-spacing: 1.5px; text-transform: uppercase; color: var(--muted-2);
+    }
+    .setting-row {
+      display: flex; align-items: flex-start; justify-content: space-between; gap: 16px;
+      padding: 14px 18px; min-height: 56px;
+    }
+    .setting-row + .setting-row { border-top: 1px solid #2a2f2d; }
+    .setting-row.clickable { cursor: pointer; width: 100%; text-align: left; }
+    .setting-row.clickable:hover { background: #232725; }
+    .setting-text { min-width: 0; }
+    .setting-name { font-size: 14px; color: var(--text); margin: 0 0 4px; }
+    .setting-desc { font-size: 13px; color: var(--muted); margin: 0; line-height: 1.6; }
+    .setting-value { font-size: 13px; color: var(--sage); white-space: nowrap; padding-top: 2px; display: flex; align-items: center; gap: 8px; }
+    .setting-value.muted { color: var(--muted); }
+    .pill {
+      display: inline-flex; align-items: center; min-height: 28px; padding: 4px 10px;
+      border-radius: 999px; background: #2a3329; color: var(--sage); font-size: 11px; border: 1px solid #3a4638;
+    }
+    .pill.neutral { background: #2a2e2c; color: var(--muted); border-color: #3a3f3d; }
+
+    /* Reader */
+    .reader-shell {
+      min-height: 100%;
+      display: flex; flex-direction: column;
+      background: #1a1d1b;
+    }
+    .reader-top {
+      display: flex; align-items: center; justify-content: space-between; gap: 10px;
+      min-height: 64px; padding: 10px 14px;
+      background: rgba(24,27,26,.96); border-bottom: 1px solid var(--line);
+      position: sticky; top: 0; z-index: 15;
+    }
+    .reader-top-left { display: flex; align-items: center; gap: 8px; min-width: 0; }
+    .reader-book-title {
+      font-size: 14px; color: var(--text); font-weight: 600;
+      white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+    }
+    .reader-book-chapter {
+      font-size: 12px; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+    }
+    .reader-top-actions { display: flex; align-items: center; gap: 4px; }
+    .reader-main {
+      flex: 1;
+      display: flex;
+      justify-content: center;
+      padding: 18px 16px 10px;
+      overflow: auto;
+    }
+    .reader-paper {
+      width: min(100%, 760px);
+      background: #f3efe6;
+      color: #2a2a26;
+      border-radius: 4px;
+      box-shadow: 0 8px 28px rgba(0,0,0,.28);
+      padding: 34px 28px 40px;
+      min-height: calc(100vh - 210px);
+      transition: background var(--transition), color var(--transition), max-width var(--transition);
+      position: relative;
+    }
+    .reader-paper.theme-dark { background: #1f2321; color: #e3e7df; box-shadow: 0 8px 28px rgba(0,0,0,.35); border: 1px solid #343a37; }
+    .reader-paper.theme-sepia { background: #efe6d2; color: #3e3428; }
+    .reader-paper.theme-light { background: #f7f6f2; color: #2a2a26; }
+    .reader-paper .chapter-kicker {
+      text-align: center; font-size: 11px; letter-spacing: 2px; text-transform: uppercase;
+      color: #7a7a72; margin-bottom: 10px;
+    }
+    .reader-paper.theme-dark .chapter-kicker { color: #9aa39a; }
+    .reader-paper h2 {
+      font-family: var(--font-serif); font-size: 34px; line-height: 1.15; font-weight: 400;
+      text-align: center; margin: 0 0 28px; letter-spacing: -.3px;
+    }
+    .reader-paper .reader-text {
+      font-family: Georgia, "Times New Roman", serif;
+      font-size: 18px;
+      line-height: 1.8;
+      max-width: 100%;
+    }
+    .reader-paper .reader-text p { margin: 0 0 1.1em; }
+    .reader-paper .reader-text p:last-child { margin-bottom: 0; }
+    .reader-text.size-s { font-size: 16px; }
+    .reader-text.size-m { font-size: 18px; }
+    .reader-text.size-l { font-size: 20px; }
+    .reader-text.size-xl { font-size: 22px; }
+    .reader-text.lh-tight { line-height: 1.6; }
+    .reader-text.lh-normal { line-height: 1.8; }
+    .reader-text.lh-loose { line-height: 2.0; }
+    .reader-paper.margin-narrow { padding-left: 20px; padding-right: 20px; }
+    .reader-paper.margin-normal { padding-left: 28px; padding-right: 28px; }
+    .reader-paper.margin-wide { padding-left: 44px; padding-right: 44px; }
+
+    .reader-bottom {
+      position: sticky; bottom: 0; z-index: 15;
+      background: rgba(24,27,26,.96); border-top: 1px solid var(--line);
+      padding: 10px 14px calc(10px + var(--safe-bottom));
+      backdrop-filter: blur(10px);
+    }
+    .reader-progress {
+      display: flex; align-items: center; gap: 12px;
+      padding: 4px 4px 10px;
+    }
+    .reader-progress .track {
+      flex: 1; height: 4px; background: #353b38; border-radius: 999px; position: relative; overflow: hidden;
+    }
+    .reader-progress .fill { position: absolute; left: 0; top: 0; bottom: 0; background: var(--sage); border-radius: 999px; }
+    .reader-progress .pct { font-size: 12px; color: var(--muted); min-width: 42px; text-align: right; }
+    .reader-actions {
+      display: grid; grid-template-columns: repeat(5, 1fr); gap: 6px;
+    }
+    .reader-action {
+      min-height: 52px; border-radius: 10px; color: var(--muted);
+      display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 4px;
+      font-size: 11px;
+    }
+    .reader-action:hover { background: var(--hover); color: var(--text); }
+    .reader-action.active { color: var(--sage); background: #252b27; }
+    .reader-action .ico { width: 20px; height: 20px; }
+
+    /* Sheets / modal */
+    .overlay {
+      position: fixed; inset: 0; background: rgba(10,12,11,.48);
+      display: none; align-items: flex-end; justify-content: center;
+      z-index: 50; padding: 16px;
+    }
+    .overlay.open { display: flex; }
+    .sheet {
+      width: min(100%, 680px);
+      max-height: min(82vh, 760px);
+      overflow: auto;
+      background: #1f2321;
+      border: 1px solid var(--line);
+      border-radius: 20px 20px 12px 12px;
+      box-shadow: var(--shadow);
+      padding: 10px 18px 20px;
+    }
+    .sheet-handle { width: 42px; height: 4px; border-radius: 999px; background: #4a524d; margin: 6px auto 14px; }
+    .sheet-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 16px; margin-bottom: 16px; }
+    .sheet-title { margin: 0; font-family: var(--font-serif); font-size: 24px; font-weight: 400; }
+    .sheet-sub { margin: 5px 0 0; color: var(--muted); font-size: 13px; line-height: 1.6; }
+    .sheet-section { margin-bottom: 20px; }
+    .sheet-label { font-size: 11px; letter-spacing: 1.2px; text-transform: uppercase; color: var(--muted-2); margin: 0 0 10px; display: block; }
+    .option-row { display: flex; gap: 8px; flex-wrap: wrap; }
+    .option-btn {
+      min-height: 44px; padding: 10px 14px; border-radius: 10px;
+      border: 1px solid var(--line); color: var(--muted); background: #1a1e1c; font-size: 13px;
+    }
+    .option-btn:hover { background: var(--hover); color: var(--text); }
+    .option-btn.active { background: var(--sage-soft); color: var(--sage); border-color: #465243; }
+    .slider-row { display: flex; align-items: center; gap: 14px; }
+    .slider-row input[type="range"] { flex: 1; accent-color: #bfd3ab; min-width: 0; }
+    .slider-value { font-size: 13px; color: var(--muted); min-width: 44px; text-align: right; }
+    .range-wrap { flex: 1; display: flex; align-items: center; gap: 10px; color: var(--muted); font-size: 12px; }
+
+    /* TOC list */
+    .toc-list { list-style: none; margin: 0; padding: 0; }
+    .toc-item {
+      width: 100%; text-align: left; min-height: 48px; padding: 12px 10px;
+      border-radius: 8px; display: flex; align-items: baseline; gap: 12px;
+      color: var(--text); border-bottom: 1px solid #2a2f2d;
+    }
+    .toc-item:hover { background: #252927; }
+    .toc-item:last-child { border-bottom: 0; }
+    .toc-num { font-size: 12px; color: var(--muted-2); min-width: 18px; }
+    .toc-name { flex: 1; font-size: 14px; line-height: 1.5; }
+    .toc-page { font-size: 12px; color: var(--muted-2); }
+    .toc-item.current { background: #262d27; }
+    .toc-item.current .toc-name { color: var(--sage); }
+    .toc-item.current .toc-num { color: #a9bc98; }
+
+    /* Dialog (add book) */
+    .dialog {
+      width: min(100%, 560px);
+      background: #1f2321; border: 1px solid var(--line); border-radius: 18px;
+      box-shadow: var(--shadow); padding: 22px; margin: auto;
+    }
+    .dialog-title { margin: 0; font-family: var(--font-serif); font-size: 26px; font-weight: 400; }
+    .dialog-body { margin: 10px 0 0; color: var(--muted); font-size: 14px; line-height: 1.7; }
+    .dialog-actions { display: flex; justify-content: flex-end; gap: 10px; margin-top: 22px; flex-wrap: wrap; }
+    .file-pick {
+      margin-top: 18px; padding: 16px; border: 1px dashed #465046; border-radius: 12px; background: #1a1e1c;
+    }
+    .file-pick-row { display: flex; align-items: center; justify-content: space-between; gap: 14px; flex-wrap: wrap; }
+    .file-name { font-size: 14px; color: var(--text); }
+    .file-hint { font-size: 13px; color: var(--muted); margin-top: 6px; line-height: 1.6; }
+    .import-state {
+      margin-top: 16px; padding: 12px 14px; border-radius: 10px; background: #232725; border: 1px solid #323836;
+      color: var(--muted); font-size: 13px; line-height: 1.6; display: none;
+    }
+    .import-state.show { display: block; }
+    .import-state.success { color: #d7e6c9; border-color: #3f4a3d; background: #242b24; }
+    .import-state .state-title { color: var(--text); font-weight: 600; margin-bottom: 2px; }
+
+    /* Toast */
+    .toast {
+      position: fixed; left: 50%; bottom: calc(88px + var(--safe-bottom)); transform: translateX(-50%) translateY(10px);
+      background: #2a2f2d; color: var(--text); border: 1px solid #444b47; border-radius: 10px;
+      padding: 12px 16px; font-size: 13px; box-shadow: var(--shadow); z-index: 60;
+      opacity: 0; pointer-events: none; transition: all 180ms ease; max-width: min(560px, calc(100vw - 32px));
+    }
+    .toast.show { opacity: 1; transform: translateX(-50%) translateY(0); }
+
+    /* Small utility */
+    .desktop-only { display: none !important; }
+    .mobile-only { display: inline-flex; }
+    .muted { color: var(--muted); }
+
+    /* Responsive: tablet/desktop */
+    @media (min-width: 760px) {
+      .app {
+        grid-template-columns: 240px 1fr;
+        grid-template-rows: 1fr;
+      }
+      .side-rail { display: flex; position: sticky; top: 0; height: 100vh; }
+      .bottom-nav { display: none; }
+      .main { padding-bottom: 0; }
+      .fab-add { display: none; }
+      .desktop-only { display: inline-flex !important; }
+      .mobile-only { display: none !important; }
+      .content { padding: 28px 32px 40px; }
+      .topbar { padding: 16px 32px; min-height: 76px; }
+      .page-title { font-size: 34px; }
+      .book-grid { grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 22px 20px; }
+      .continue-card { grid-template-columns: 140px 1fr; gap: 24px; padding: 20px; }
+      .continue-cover { width: 140px; }
+      .reader-paper { padding: 44px 54px 52px; }
+      .reader-paper.margin-narrow { padding-left: 34px; padding-right: 34px; }
+      .reader-paper.margin-normal { padding-left: 54px; padding-right: 54px; }
+      .reader-paper.margin-wide { padding-left: 82px; padding-right: 82px; }
+      .overlay { align-items: center; padding: 24px; }
+      .sheet { border-radius: 20px; }
+      .reader-main { padding: 28px 28px 16px; }
+    }
+    @media (min-width: 1120px) {
+      .book-grid { grid-template-columns: repeat(5, minmax(0, 1fr)); }
+      .home-layout { display: grid; grid-template-columns: minmax(0, 1.6fr) minmax(0, 1fr); gap: 24px; align-items: start; }
+      .home-layout .section { margin-bottom: 0; }
+    }
+    @media (max-width: 420px) {
+      .continue-card { grid-template-columns: 96px 1fr; gap: 14px; padding: 14px; }
+      .continue-cover { width: 96px; }
+      .continue-title { font-size: 24px; }
+      .page-title { font-size: 28px; }
+      .reader-paper { padding: 28px 20px 34px; }
+      .reader-paper h2 { font-size: 30px; }
+    }
+  </style>
+</head>
+<body>
+  <!-- SVG symbol defs -->
+  <svg width="0" height="0" style="position:absolute;visibility:hidden" aria-hidden="true">
+    <defs>
+      <symbol id="i-home" viewBox="0 0 24 24"><path d="M3 10.5 12 3l9 7.5"/><path d="M5.5 9.8V21h13V9.8"/></symbol>
+      <symbol id="i-library" viewBox="0 0 24 24"><path d="M4 5.5h10a2 2 0 0 1 2 2V21H6a2 2 0 0 1-2-2V5.5Z"/><path d="M16 7.5h2a2 2 0 0 1 2 2V21H8"/><path d="M8 8h4"/></symbol>
+      <symbol id="i-reader" viewBox="0 0 24 24"><path d="M4 6.5A2.5 2.5 0 0 1 6.5 4H20v15H6.5A2.5 2.5 0 0 0 4 21z"/><path d="M4 6.5v14A2.5 2.5 0 0 1 6.5 18H20"/></symbol>
+      <symbol id="i-settings" viewBox="0 0 24 24"><path d="M12 8.5a3.5 3.5 0 1 0 0 7 3.5 3.5 0 0 0 0-7Z"/><path d="M19 12a7 7 0 0 0-.1-1l2.1-1.6-1.8-3.1-2.5 1a7 7 0 0 0-1.7-1l-.4-2.7h-3.6l-.4 2.7c-.6.2-1.2.6-1.7 1l-2.5-1-1.8 3.1L5.1 11a7 7 0 0 0 0 2l-2.1 1.6 1.8 3.1 2.5-1c.5.4 1.1.8 1.7 1l.4 2.7h3.6l.4-2.7c.6-.2 1.2-.6 1.7-1l2.5 1 1.8-3.1L18.9 13c.1-.3.1-.7.1-1Z"/></symbol>
+      <symbol id="i-plus" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></symbol>
+      <symbol id="i-back" viewBox="0 0 24 24"><path d="m15 18-6-6 6-6"/></symbol>
+      <symbol id="i-list" viewBox="0 0 24 24"><path d="M4 7h2M4 12h2M4 17h2M9 7h11M9 12h11M9 17h11"/></symbol>
+      <symbol id="i-aa" viewBox="0 0 24 24"><path d="M5 18 9 6h1l4 12"/><path d="M6.2 14h5.6"/><path d="M14 18l2.8-7h.9L20.5 18"/><path d="M15 15h4.4"/></symbol>
+      <symbol id="i-more" viewBox="0 0 24 24"><circle cx="6" cy="12" r="1.2" fill="currentColor" stroke="none"/><circle cx="12" cy="12" r="1.2" fill="currentColor" stroke="none"/><circle cx="18" cy="12" r="1.2" fill="currentColor" stroke="none"/></symbol>
+      <symbol id="i-close" viewBox="0 0 24 24"><path d="M6 6l12 12M18 6 6 18"/></symbol>
+      <symbol id="i-check" viewBox="0 0 24 24"><path d="m5 12 4.2 4.2L19 6.5"/></symbol>
+      <symbol id="i-chevron" viewBox="0 0 24 24"><path d="m9 6 6 6-6 6"/></symbol>
+      <symbol id="i-leaf" viewBox="0 0 24 24"><path d="M20 4c-7.5.5-13 3-16 9 2.5.7 4.6.5 6.5-.5-1.4 2.2-3.4 3.8-6.5 4.8 1.5 1.8 3.6 2.7 6.3 2.7 6.2 0 9.7-4.2 9.7-11V4Z"/></symbol>
+      <symbol id="i-upload" viewBox="0 0 24 24"><path d="M12 15V4"/><path d="m7 9 5-5 5 5"/><path d="M5 19h14"/></symbol>
+      <symbol id="i-info" viewBox="0 0 24 24"><circle cx="12" cy="12" r="8.5"/><path d="M12 10.5V16"/><circle cx="12" cy="7.5" r=".7" fill="currentColor" stroke="none"/></symbol>
+      <symbol id="i-moon" viewBox="0 0 24 24"><path d="M14.5 3.5a7.5 7.5 0 1 0 6 11.2A7 7 0 0 1 14.5 3.5Z"/></symbol>
+    </defs>
+  </svg>
+
+  <div class="app" id="app">
+    <!-- Side rail (tablet/desktop) -->
+    <aside class="side-rail" aria-label="Main navigation">
+      <div class="brand" aria-label="Leaf">
+        <svg class="brand-mark ico" aria-hidden="true"><use href="#i-leaf"/></svg>
+        <span>Leaf</span>
+      </div>
+      <div class="rail-label">Library</div>
+      <nav class="rail-nav" aria-label="Primary">
+        <button class="nav-item active" data-nav="home" data-target="home-view">
+          <svg class="ico" aria-hidden="true"><use href="#i-home"/></svg>
+          <span>Home</span>
+        </button>
+        <button class="nav-item" data-nav="library" data-target="library-view">
+          <svg class="ico" aria-hidden="true"><use href="#i-library"/></svg>
+          <span>Library</span>
+          <span class="nav-badge" id="rail-count">6</span>
+        </button>
+        <button class="nav-item" data-nav="reader" data-target="reader-view">
+          <svg class="ico" aria-hidden="true"><use href="#i-reader"/></svg>
+          <span>Reader</span>
+        </button>
+      </nav>
+      <div class="rail-spacer"></div>
+      <div class="rail-label">App</div>
+      <nav class="rail-nav" aria-label="Secondary">
+        <button class="nav-item" data-nav="settings" data-target="settings-view">
+          <svg class="ico" aria-hidden="true"><use href="#i-settings"/></svg>
+          <span>Settings</span>
+        </button>
+      </nav>
+      <div class="rail-note">
+        <strong>On this device</strong>
+        Your books stay where you opened them. Leaf keeps reading local and calm.
+      </div>
+    </aside>
+
+    <!-- Main content -->
+    <main class="main" id="main">
+      <!-- HOME VIEW -->
+      <section class="view active" id="home-view" aria-label="Home">
+        <header class="topbar">
+          <div class="topbar-left">
+            <div class="page-title-wrap">
+              <div class="eyebrow">Leaf</div>
+              <h1 class="page-title">Home</h1>
+            </div>
+          </div>
+          <div class="topbar-actions">
+            <button class="icon-btn mobile-only" data-open-add aria-label="Add a book">
+              <svg class="ico" aria-hidden="true"><use href="#i-plus"/></svg>
+            </button>
+            <button class="btn-primary desktop-only" data-open-add>
+              <svg class="ico" aria-hidden="true"><use href="#i-plus"/></svg>
+              <span>Add book</span>
+            </button>
+          </div>
+        </header>
+
+        <div class="content">
+          <div class="home-layout">
+            <div class="section">
+              <div class="section-head">
+                <div>
+                  <h2 class="section-title">Continue reading</h2>
+                  <p class="section-sub">Pick up where you left off. Leaf keeps your place on this device.</p>
+                </div>
+              </div>
+
+              <article class="continue-card" aria-label="Continue reading The Left Hand of Darkness">
+                <div class="continue-cover" aria-hidden="true">
+                  <svg viewBox="0 0 160 236" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="Cover: The Left Hand of Darkness">
+                    <defs>
+                      <linearGradient id="g1" x1="0" y1="0" x2="1" y2="1">
+                        <stop offset="0%" stop-color="#3f5a5a"/>
+                        <stop offset="100%" stop-color="#1f2e2d"/>
+                      </linearGradient>
+                    </defs>
+                    <rect width="160" height="236" fill="url(#g1)"/>
+                    <circle cx="118" cy="72" r="28" fill="none" stroke="#d7e2d0" stroke-width="1.2" opacity=".7"/>
+                    <circle cx="102" cy="72" r="28" fill="none" stroke="#d7e2d0" stroke-width="1.2" opacity=".45"/>
+                    <path d="M18 170c30-28 58-28 90-8s38 20 34 44H18z" fill="#9fb3a1" opacity=".18"/>
+                    <text x="18" y="156" font-family="Georgia,serif" font-size="22" fill="#edf0e9">The Left</text>
+                    <text x="18" y="180" font-family="Georgia,serif" font-size="22" fill="#edf0e9">Hand of</text>
+                    <text x="18" y="204" font-family="Georgia,serif" font-size="22" fill="#edf0e9">Darkness</text>
+                    <text x="18" y="224" font-family="Arial,sans-serif" font-size="8.5" fill="#c9d6c4" letter-spacing="1.5">URSULA K. LE GUIN</text>
+                  </svg>
+                </div>
+                <div class="continue-body">
+                  <div class="continue-kicker">Reading now</div>
+                  <h3 class="continue-title">The Left Hand of Darkness</h3>
+                  <p class="continue-author">Ursula K. Le Guin</p>
+                  <div class="progress-row">
+                    <div class="progress-track" aria-hidden="true"><div class="progress-fill" style="width:42%"></div></div>
+                    <span class="progress-label">42% · Chapter 7</span>
+                  </div>
+                  <div class="continue-actions">
+                    <button class="btn-primary" id="continue-reading-btn">
+                      <svg class="ico" aria-hidden="true"><use href="#i-reader"/></svg>
+                      <span>Continue</span>
+                    </button>
+                    <button class="btn-ghost" id="open-from-continue-details">
+                      <span>View in library</span>
+                      <svg class="ico" aria-hidden="true" style="width:16px;height:16px"><use href="#i-chevron"/></svg>
+                    </button>
+                  </div>
+                </div>
+              </article>
+            </div>
+
+            <div class="section">
+              <div class="section-head">
+                <div>
+                  <h2 class="section-title">A quiet library</h2>
+                  <p class="section-sub">A small shelf, ready for touch. Your files stay in place.</p>
+                </div>
+              </div>
+              <div class="settings-group" style="margin-bottom:0;">
+                <button class="setting-row clickable" data-open-add>
+                  <div class="setting-text">
+                    <p class="setting-name">Add a book</p>
+                    <p class="setting-desc">Open an EPUB from your device. Leaf references the original file.</p>
+                  </div>
+                  <div class="setting-value"><svg class="ico" aria-hidden="true"><use href="#i-plus"/></svg></div>
+                </button>
+                <div class="setting-row">
+                  <div class="setting-text">
+                    <p class="setting-name">Reading layout</p>
+                    <p class="setting-desc">Phone shows one calm column. Tablet gives the page more room.</p>
+                  </div>
+                  <div class="setting-value muted">Responsive</div>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <div class="section" style="margin-top:30px;">
+            <div class="section-head">
+              <div>
+                <h2 class="section-title">Recent books</h2>
+                <p class="section-sub">Covers lead the way; details stay close by.</p>
+              </div>
+              <button class="link-btn" data-nav="library" data-target="library-view">
+                <span>See library</span>
+                <svg class="ico" aria-hidden="true" style="width:16px;height:16px"><use href="#i-chevron"/></svg>
+              </button>
+            </div>
+            <div class="book-grid" id="home-recent-grid">
+              <!-- Filled by JS -->
+            </div>
+          </div>
+        </div>
+      </section>            <section class="view" id="library-view" aria-label="Library">
+        <header class="topbar">
+          <div class="topbar-left">
+            <div class="page-title-wrap">
+              <div class="eyebrow">Your collection</div>
+              <h1 class="page-title">Library</h1>
+            </div>
+          </div>
+          <div class="topbar-actions">
+            <button class="btn-primary desktop-only" data-open-add>
+              <svg class="ico" aria-hidden="true"><use href="#i-plus"/></svg>
+              <span>Add book</span>
+            </button>
+          </div>
+        </header>
+
+        <div class="content">
+          <div class="section-head" style="margin-bottom:10px;">
+            <div>
+              <p class="section-sub" id="library-count-label">6 books on this device. Sorted by recent.</p>
+            </div>
+            <div class="setting-value muted" style="gap:6px;">
+              <span>Recent</span>
+            </div>
+          </div>
+
+          <div class="chips" aria-label="Library filters">
+            <button class="chip active" data-filter="all">All <span class="chip-count">6</span></button>
+            <button class="chip" data-filter="reading">Reading <span class="chip-count">2</span></button>
+            <button class="chip" data-filter="to-read">To read <span class="chip-count">2</span></button>
+            <button class="chip" data-filter="finished">Finished <span class="chip-count">2</span></button>
+          </div>
+
+          <div class="book-grid" id="library-grid">
+            <!-- Filled by JS -->
+          </div>
+        </div>
+      </section>
+
+      <!-- READER VIEW -->
+      <section class="view" id="reader-view" aria-label="Reader">
+        <div class="reader-shell">
+          <div class="reader-top">
+            <div class="reader-top-left">
+              <button class="icon-btn" id="reader-back" aria-label="Back to library">
+                <svg class="ico" aria-hidden="true"><use href="#i-back"/></svg>
+              </button>
+              <div style="min-width:0;">
+                <div class="reader-book-title" id="reader-book-title">The Left Hand of Darkness</div>
+                <div class="reader-book-chapter" id="reader-chapter-label">Chapter 7 · The Question of Sex</div>
+              </div>
+            </div>
+            <div class="reader-top-actions">
+              <button class="icon-btn" id="reader-toc-top" aria-label="Open contents">
+                <svg class="ico" aria-hidden="true"><use href="#i-list"/></svg>
+              </button>
+            </div>
+          </div>
+
+          <div class="reader-main" id="reader-main">
+            <article class="reader-paper theme-sepia margin-normal" id="reader-paper" aria-label="Reading page">
+              <div class="chapter-kicker">Chapter 7</div>
+              <h2 id="reader-heading">The Question of Sex</h2>
+              <div class="reader-text size-m lh-normal" id="reader-text">
+                <p>The king was pregnant. He sat in a high chair, his feet bare on the pelt of a snow-tiger, wearing nothing but a loose robe of heavy white silk. His face was pale and quiet, remote as a winter morning.</p>
+                <p>There was no sound but the soft hiss of the fire and, now and then, the crack of ice shifting on the roof. Outside, the city of Ehrenrang lay under a hard, clear light. The air had that peculiar stillness which belongs to deep cold, when even breath seems to hesitate before it leaves the body.</p>
+                <p>I had come a long way to stand in that room. Every mile of it had taught me the same lesson: on Winter, you do not hurry. You listen, you watch, and you let the world tell you what kind of stranger you are.</p>
+                <p class="muted" style="font-size:0.9em; margin-top:1.6em; font-family: var(--font-ui);">Sample excerpt for design review. Not the full book text.</p>
+              </div>
+            </article>
+          </div>
+
+          <div class="reader-bottom" aria-label="Reader controls">
+            <div class="reader-progress">
+              <span style="font-size:12px;color:var(--muted);min-width:72px;" id="reader-page-label">Page 84 of 200</span>
+              <div class="track" aria-hidden="true"><div class="fill" id="reader-progress-fill" style="width:42%"></div></div>
+              <span class="pct" id="reader-percent">42%</span>
+            </div>
+            <div class="reader-actions">
+              <button class="reader-action" id="reader-prev" aria-label="Previous page">
+                <svg class="ico" aria-hidden="true"><use href="#i-back"/></svg>
+                <span>Back</span>
+              </button>
+              <button class="reader-action" id="reader-toc-btn" aria-label="Contents" aria-haspopup="dialog">
+                <svg class="ico" aria-hidden="true"><use href="#i-list"/></svg>
+                <span>Contents</span>
+              </button>
+              <button class="reader-action" id="reader-appearance-btn" aria-label="Appearance" aria-haspopup="dialog">
+                <svg class="ico" aria-hidden="true"><use href="#i-aa"/></svg>
+                <span>Appearance</span>
+              </button>
+              <button class="reader-action" id="reader-theme-toggle" aria-label="Toggle reading theme">
+                <svg class="ico" aria-hidden="true"><use href="#i-moon"/></svg>
+                <span>Theme</span>
+              </button>
+              <button class="reader-action" id="reader-next" aria-label="Next page">
+                <svg class="ico" aria-hidden="true" style="transform:scaleX(-1)"><use href="#i-back"/></svg>
+                <span>Next</span>
+              </button>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- SETTINGS VIEW -->
+      <section class="view" id="settings-view" aria-label="Settings">
+        <header class="topbar">
+          <div class="topbar-left">
+            <div class="page-title-wrap">
+              <div class="eyebrow">App</div>
+              <h1 class="page-title">Settings</h1>
+            </div>
+          </div>
+        </header>
+        <div class="settings-layout">
+          <div class="settings-group">
+            <div class="settings-group-title">Reading</div>
+            <button class="setting-row clickable" id="settings-open-appearance">
+              <div class="setting-text">
+                <p class="setting-name">Appearance</p>
+                <p class="setting-desc">Theme, text size, and spacing for the reading page.</p>
+              </div>
+              <div class="setting-value"><span id="settings-appearance-summary">Sepia · Medium</span><svg class="ico" aria-hidden="true" style="width:16px;height:16px"><use href="#i-chevron"/></svg></div>
+            </button>
+            <div class="setting-row">
+              <div class="setting-text">
+                <p class="setting-name">Reading layout</p>
+                <p class="setting-desc">A single calm column on phones. More room on tablets, with the same Leaf feel.</p>
+              </div>
+              <div class="setting-value muted">Automatic</div>
+            </div>
+          </div>
+
+          <div class="settings-group">
+            <div class="settings-group-title">Library</div>
+            <button class="setting-row clickable" data-open-add>
+              <div class="setting-text">
+                <p class="setting-name">Add books</p>
+                <p class="setting-desc">Choose EPUB files from your device. Original files stay where they are.</p>
+              </div>
+              <div class="setting-value"><svg class="ico" aria-hidden="true" style="width:16px;height:16px"><use href="#i-chevron"/></svg></div>
+            </button>
+            <div class="setting-row">
+              <div class="setting-text">
+                <p class="setting-name">Storage</p>
+                <p class="setting-desc">Leaf references books in place and keeps reading data on this device.</p>
+              </div>
+              <div class="setting-value muted">Local</div>
+            </div>
+          </div>
+
+          <div class="settings-group">
+            <div class="settings-group-title">Translation</div>
+            <div class="setting-row">
+              <div class="setting-text">
+                <p class="setting-name" id="translation-service-label">Translation service</p>
+                <p class="setting-desc">Translate selected German text into English when you choose Translate.</p>
+              </div>
+              <div class="setting-value">
+                <select aria-labelledby="translation-service-label" style="background:var(--panel-2);border:1px solid var(--line);border-radius:8px;max-width:100%;min-height:44px">
+                  <option value="">Not configured</option>
+                  <option>Microsoft Translator</option>
+                  <option>ZPK</option>
+                  <option>Lara Translate</option>
+                  <option>Traduck</option>
+                  <option>DeepL</option>
+                </select>
+              </div>
+            </div>
+          </div>
+
+          <div class="settings-group">
+            <div class="settings-group-title">About</div>
+            <div class="setting-row">
+              <div class="setting-text">
+                <p class="setting-name">Leaf for Android</p>
+                <p class="setting-desc">Design concept for owner comparison. This mockup uses sample content and local-only interactions.</p>
+              </div>
+              <div class="setting-value muted">Concept</div>
+            </div>
+            <div class="setting-row">
+              <div class="setting-text">
+                <p class="setting-name">Design direction</p>
+                <p class="setting-desc">Quiet, book-led, charcoal and sage. Inspired by familiar Android reader patterns, not a copy of them.</p>
+              </div>
+              <div class="setting-value"><span class="pill">Leaf</span></div>
+            </div>
+          </div>
+        </div>
+      </section>
+    </main>
+
+    <!-- Bottom nav (phone) -->
+    <nav class="bottom-nav" aria-label="Primary navigation">
+      <button class="nav-item active" data-nav="home" data-target="home-view" aria-label="Home">
+        <svg class="ico" aria-hidden="true"><use href="#i-home"/></svg>
+        <span class="nav-label">Home</span>
+      </button>
+      <button class="nav-item" data-nav="library" data-target="library-view" aria-label="Library">
+        <svg class="ico" aria-hidden="true"><use href="#i-library"/></svg>
+        <span class="nav-label">Library</span>
+      </button>
+      <button class="nav-item" data-nav="reader" data-target="reader-view" aria-label="Reader">
+        <svg class="ico" aria-hidden="true"><use href="#i-reader"/></svg>
+        <span class="nav-label">Reader</span>
+      </button>
+      <button class="nav-item" data-nav="settings" data-target="settings-view" aria-label="Settings">
+        <svg class="ico" aria-hidden="true"><use href="#i-settings"/></svg>
+        <span class="nav-label">Settings</span>
+      </button>
+    </nav>
+  </div>
+
+  <!-- Add book dialog -->
+  <div class="overlay" id="add-overlay" role="dialog" aria-modal="true" aria-hidden="true" aria-labelledby="add-title">
+    <div class="dialog">
+      <div class="sheet-head">
+        <div>
+          <p class="eyebrow">Library</p>
+          <h2 class="dialog-title" id="add-title">Add a book</h2>
+          <p class="dialog-body">Choose an EPUB file from your device. Leaf will reference the original file and keep it where it is.</p>
+        </div>
+        <button class="icon-btn" id="add-close" aria-label="Close dialog">
+          <svg class="ico" aria-hidden="true"><use href="#i-close"/></svg>
+        </button>
+      </div>
+
+      <div class="file-pick">
+        <div class="file-pick-row">
+          <div>
+            <div class="file-name" id="picked-file-name">No file selected</div>
+            <div class="file-hint" id="picked-file-hint">EPUB files are supported in this concept.</div>
+          </div>
+          <button class="btn-secondary" id="simulate-pick">
+            <svg class="ico" aria-hidden="true"><use href="#i-upload"/></svg>
+            <span>Choose file</span>
+          </button>
+        </div>
+        <div class="import-state" id="import-state" aria-live="polite"></div>
+      </div>
+
+      <div class="dialog-actions">
+        <button class="btn-ghost" id="add-cancel">Cancel</button>
+        <button class="btn-primary" id="add-confirm" disabled>Add to library</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- TOC sheet -->
+  <div class="overlay" id="toc-overlay" role="dialog" aria-modal="true" aria-hidden="true" aria-labelledby="toc-title">
+    <div class="sheet">
+      <div class="sheet-handle" aria-hidden="true"></div>
+      <div class="sheet-head">
+        <div>
+          <p class="eyebrow">Contents</p>
+          <h2 class="sheet-title" id="toc-title">The Left Hand of Darkness</h2>
+          <p class="sheet-sub">Jump to a chapter. Your current place is highlighted.</p>
+        </div>
+        <button class="icon-btn" id="toc-close" aria-label="Close contents">
+          <svg class="ico" aria-hidden="true"><use href="#i-close"/></svg>
+        </button>
+      </div>
+      <ul class="toc-list" id="toc-list">
+        <!-- JS -->
+      </ul>
+    </div>
+  </div>
+
+  <!-- Appearance sheet -->
+  <div class="overlay" id="appearance-overlay" role="dialog" aria-modal="true" aria-hidden="true" aria-labelledby="appearance-title">
+    <div class="sheet">
+      <div class="sheet-handle" aria-hidden="true"></div>
+      <div class="sheet-head">
+        <div>
+          <p class="eyebrow">Reading</p>
+          <h2 class="sheet-title" id="appearance-title">Appearance</h2>
+          <p class="sheet-sub">Adjust the page for comfort. Changes apply to the reader preview.</p>
+        </div>
+        <button class="icon-btn" id="appearance-close" aria-label="Close appearance">
+          <svg class="ico" aria-hidden="true"><use href="#i-close"/></svg>
+        </button>
+      </div>
+
+      <div class="sheet-section">
+        <span class="sheet-label">Theme</span>
+        <div class="option-row" id="theme-options">
+          <button class="option-btn" data-theme="light">Light</button>
+          <button class="option-btn active" data-theme="sepia">Sepia</button>
+          <button class="option-btn" data-theme="dark">Dark</button>
+        </div>
+      </div>
+
+      <div class="sheet-section">
+        <span class="sheet-label">Text size</span>
+        <div class="slider-row">
+          <div class="range-wrap">
+            <span style="font-size:12px;">A</span>
+            <input type="range" id="font-size-range" min="1" max="4" step="1" value="2" aria-label="Text size">
+            <span style="font-size:18px;">A</span>
+          </div>
+          <span class="slider-value" id="font-size-label">Medium</span>
+        </div>
+      </div>
+
+      <div class="sheet-section">
+        <span class="sheet-label">Line spacing</span>
+        <div class="option-row" id="line-options">
+          <button class="option-btn" data-lh="tight">Tight</button>
+          <button class="option-btn active" data-lh="normal">Normal</button>
+          <button class="option-btn" data-lh="loose">Loose</button>
+        </div>
+      </div>
+
+      <div class="sheet-section" style="margin-bottom:6px;">
+        <span class="sheet-label">Margins</span>
+        <div class="option-row" id="margin-options">
+          <button class="option-btn" data-margin="narrow">Narrow</button>
+          <button class="option-btn active" data-margin="normal">Normal</button>
+          <button class="option-btn" data-margin="wide">Wide</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <div class="toast" id="toast" role="status" aria-live="polite" aria-atomic="true"></div>
+
+  <script>
+    (function () {
+      'use strict';
+
+      // --- Sample data ---
+      const books = [
+        {
+          id: 'left-hand',
+          title: 'The Left Hand of Darkness',
+          author: 'Ursula K. Le Guin',
+          status: 'reading',
+          progress: 42,
+          chapter: 'Chapter 7 · The Question of Sex',
+          cover: coverLeftHand(),
+          recent: 0
+        },
+        {
+          id: 'kafka',
+          title: 'Die Verwandlung',
+          author: 'Franz Kafka',
+          status: 'reading',
+          progress: 18,
+          chapter: 'I',
+          cover: coverKafka(),
+          recent: 1
+        },
+        {
+          id: 'pride',
+          title: 'Pride and Prejudice',
+          author: 'Jane Austen',
+          status: 'finished',
+          progress: 100,
+          chapter: 'Finished',
+          cover: coverPride(),
+          recent: 2
+        },
+        {
+          id: 'dune',
+          title: 'Dune',
+          author: 'Frank Herbert',
+          status: 'to-read',
+          progress: 0,
+          chapter: 'Not started',
+          cover: coverDune(),
+          recent: 3
+        },
+        {
+          id: 'night',
+          title: 'The Night Circus',
+          author: 'Erin Morgenstern',
+          status: 'to-read',
+          progress: 0,
+          chapter: 'Not started',
+          cover: coverNight(),
+          recent: 4
+        },
+        {
+          id: 'sapiens',
+          title: 'Sapiens',
+          author: 'Yuval Noah Harari',
+          status: 'finished',
+          progress: 100,
+          chapter: 'Finished',
+          cover: coverSapiens(),
+          recent: 5
+        }
+      ];
+
+      const chapters = [
+        { n: 1, name: 'A Parade in Erhenrang', page: 1 },
+        { n: 2, name: 'The Place Inside the Blizzard', page: 14 },
+        { n: 3, name: 'The Mad King', page: 28 },
+        { n: 4, name: 'The Nineteenth Day', page: 41 },
+        { n: 5, name: 'The Domestication of Hunch', page: 55 },
+        { n: 6, name: 'One Way into Orgoreyn', page: 68 },
+        { n: 7, name: 'The Question of Sex', page: 84 },
+        { n: 8, name: 'Another Way into Orgoreyn', page: 102 },
+        { n: 9, name: 'Estraven the Traitor', page: 121 },
+        { n: 10, name: 'Conversations in Mishnory', page: 138 }
+      ];
+
+      // --- State ---
+      let currentView = 'home-view';
+      let currentFilter = 'all';
+      let currentBookId = 'left-hand';
+      let currentChapterIndex = 6; // chapter 7
+      let readerTheme = 'sepia';
+      let readerFontSize = 'm';
+      let readerLH = 'normal';
+      let readerMargin = 'normal';
+      let pendingAdd = null;
+
+      // --- Elements ---
+      const views = Array.from(document.querySelectorAll('.view'));
+      const navItems = Array.from(document.querySelectorAll('[data-nav]'));
+      const toastEl = document.getElementById('toast');
+      const libraryGrid = document.getElementById('library-grid');
+      const homeRecentGrid = document.getElementById('home-recent-grid');
+      const libraryCountLabel = document.getElementById('library-count-label');
+
+      // --- Navigation ---
+      function showView(targetId, navName) {
+        currentView = targetId;
+        views.forEach(v => v.classList.toggle('active', v.id === targetId));
+        const name = navName || targetId.replace('-view','');
+        navItems.forEach(btn => {
+          const isMatch = btn.dataset.nav === name || btn.dataset.target === targetId;
+          btn.classList.toggle('active', isMatch);
+        });
+        document.getElementById('main').scrollTop = 0;
+        window.scrollTo({ top: 0, behavior: 'instant' });
+        // keep bottom nav / rail in sync for reader opened via buttons
+        if (targetId === 'reader-view') syncNav('reader');
+        if (targetId === 'home-view') syncNav('home');
+        if (targetId === 'library-view') syncNav('library');
+        if (targetId === 'settings-view') syncNav('settings');
+      }
+
+      function syncNav(name) {
+        navItems.forEach(btn => btn.classList.toggle('active', btn.dataset.nav === name));
+      }
+
+      navItems.forEach(btn => {
+        btn.addEventListener('click', () => {
+          const target = btn.dataset.target;
+          if (target) showView(target, btn.dataset.nav);
+        });
+      });
+
+      // --- Render books ---
+      function statusLabel(status) {
+        if (status === 'reading') return 'Reading';
+        if (status === 'to-read') return 'To read';
+        if (status === 'finished') return 'Finished';
+        return '';
+      }
+
+      function bookCardMarkup(book) {
+        const progress = book.progress || 0;
+        const meta = book.status === 'reading'
+          ? '<div class="book-meta"><div class="mini-bar" aria-hidden="true"><span style="width:' + progress + '%"></span></div><span>' + progress + '%</span></div>'
+          : '<div class="book-meta"><span>' + statusLabel(book.status) + '</span></div>';
+        return '' +
+          '<button class="book-card" data-open-book="' + book.id + '" aria-label="Open ' + escapeHtml(book.title) + ' by ' + escapeHtml(book.author) + '">' +
+            '<div class="book-cover-wrap">' +
+              book.cover +
+              '<span class="more-dot" aria-hidden="true"><svg class="ico" style="width:16px;height:16px"><use href="#i-more"/></svg></span>' +
+            '</div>' +
+            '<p class="book-title">' + escapeHtml(book.title) + '</p>' +
+            '<p class="book-author">' + escapeHtml(book.author) + '</p>' +
+            meta +
+          '</button>';
+      }
+
+      function renderLibrary() {
+        const filtered = books.filter(b => currentFilter === 'all' ? true : b.status === currentFilter);
+        libraryGrid.innerHTML = filtered.map(bookCardMarkup).join('');
+        const total = books.length;
+        libraryCountLabel.textContent = total + ' books on this device. Sorted by recent.';
+        bindBookOpenHandlers(libraryGrid);
+      }
+
+      function renderHomeRecent() {
+        const recent = books.slice().sort((a,b) => a.recent - b.recent).slice(0, 4);
+        homeRecentGrid.innerHTML = recent.map(bookCardMarkup).join('');
+        bindBookOpenHandlers(homeRecentGrid);
+      }
+
+      function bindBookOpenHandlers(container) {
+        container.querySelectorAll('[data-open-book]').forEach(btn => {
+          btn.addEventListener('click', () => openBook(btn.getAttribute('data-open-book')));
+        });
+      }
+
+      // --- Filters ---
+      document.querySelectorAll('[data-filter]').forEach(chip => {
+        chip.addEventListener('click', () => {
+          currentFilter = chip.getAttribute('data-filter');
+          document.querySelectorAll('[data-filter]').forEach(c => c.classList.toggle('active', c === chip));
+          renderLibrary();
+        });
+      });
+
+      // --- Reader ---
+      function openBook(bookId) {
+        const book = books.find(b => b.id === bookId) || books[0];
+        currentBookId = book.id;
+        document.getElementById('reader-book-title').textContent = book.title;
+        // pick chapter 7 for left-hand, chapter 1 otherwise
+        if (book.id === 'left-hand') {
+          setChapter(6);
+        } else {
+          setChapter(0, book);
+        }
+        showView('reader-view', 'reader');
+        showToast('Opened “' + book.title + '”.');
+      }
+
+      function setChapter(index, book) {
+        const b = book || books.find(x => x.id === currentBookId) || books[0];
+        const max = chapters.length - 1;
+        currentChapterIndex = Math.max(0, Math.min(max, index));
+        const ch = chapters[currentChapterIndex];
+        const chapterLabel = 'Chapter ' + ch.n + ' · ' + ch.name;
+        document.getElementById('reader-chapter-label').textContent = chapterLabel;
+        document.getElementById('reader-heading').textContent = ch.name;
+        document.querySelector('.chapter-kicker').textContent = 'Chapter ' + ch.n;
+        // progress simulation
+        const pct = Math.round(((currentChapterIndex + 1) / chapters.length) * 100);
+        document.getElementById('reader-percent').textContent = pct + '%';
+        document.getElementById('reader-progress-fill').style.width = pct + '%';
+        const page = 10 + currentChapterIndex * 18;
+        document.getElementById('reader-page-label').textContent = 'Page ' + page + ' of 200';
+
+        // sample body for the selected book/chapter
+        const text = document.getElementById('reader-text');
+        if (b.id === 'kafka') {
+          text.innerHTML =
+            '<p>Als Gregor Samsa eines Morgens aus unruhigen Träumen erwachte, fand er sich in seinem Bett zu einem ungeheueren Ungeziefer verwandelt.</p>' +
+            '<p>Er lag auf seinem panzerartig harten Rücken und sah, wenn er den Kopf ein wenig hob, seinen gewölbten, braunen, von bogenförmigen Versteifungen geteilten Bauch.</p>' +
+            '<p class="muted" style="font-size:0.9em; margin-top:1.6em; font-family: var(--font-ui);">Public-domain opening excerpt (German) for design review.</p>';
+        } else if (b.id === 'pride') {
+          text.innerHTML =
+            '<p>It is a truth universally acknowledged, that a single man in possession of a good fortune, must be in want of a wife.</p>' +
+            '<p>However little known the feelings or views of such a man may be on his first entering a neighbourhood, this truth is so well fixed in the minds of the surrounding families, that he is considered the rightful property of some one or other of their daughters.</p>' +
+            '<p class="muted" style="font-size:0.9em; margin-top:1.6em; font-family: var(--font-ui);">Sample excerpt for design review.</p>';
+        } else {
+          const paras = chapterParagraphs(currentChapterIndex);
+          text.innerHTML = paras.map(p => '<p>' + escapeHtml(p) + '</p>').join('') +
+            '<p class="muted" style="font-size:0.9em; margin-top:1.6em; font-family: var(--font-ui);">Sample excerpt for design review. Not the full book text.</p>';
+        }
+        renderTOC();
+      }
+
+      function chapterParagraphs(index) {
+        const sets = [
+          ['It was a joyful scene in the city, bright with banners and the movement of a crowd that had come to see the king. I stood among them, a stranger in both face and purpose.', 'The cold was not cruel that day. It was simply present, the way a wall is present: solid, undeniable, shaping every choice.'],
+          ['The blizzard made a country of its own. Inside it there was no road, no sky, only the white insistence of wind.', 'We learned to speak in short sentences, and to trust silence when words would have wasted heat.'],
+          ['The king listened with the patience of someone who had never needed to hurry. That, I learned, was its own kind of power.', 'A question asked too directly can close a door. On Winter, I had to learn the shape of doors.'],
+          ['By the nineteenth day the route had become familiar enough to feel like a habit. Habit is dangerous in a place that changes its mind overnight.', 'Still, there was comfort in the rhythm of walking, resting, and walking again.'],
+          ['Hunch was not a pet, not exactly. But he understood the sled, the weather, and the mood of the team better than I did.', 'I envied that certainty.'],
+          ['Orgoreyn appeared first as a rumor of roofs, then as a line against the snow, then as a city with its own gravity.', 'I felt the journey rearrange itself behind me, becoming a story I would someday tell.'],
+          ['The king was pregnant. He sat in a high chair, his feet bare on the pelt of a snow-tiger, wearing nothing but a loose robe of heavy white silk. His face was pale and quiet, remote as a winter morning.', 'There was no sound but the soft hiss of the fire and, now and then, the crack of ice shifting on the roof. Outside, the city of Ehrenrang lay under a hard, clear light.', 'I had come a long way to stand in that room. Every mile of it had taught me the same lesson: on Winter, you do not hurry. You listen, you watch, and you let the world tell you what kind of stranger you are.'],
+          ['There are more ways into a city than its gates. Some are made of paper, some of courtesy, some of need.', 'I took the way that was open to me, and tried not to imagine the others closing.'],
+          ['A traitor is a convenient name. It says more about the speaker than the person it describes.', 'I kept the thought to myself, where it could do less harm.'],
+          ['In Mishnory, conversation was a kind of weather. It changed slowly, and you felt the pressure before you saw the cloud.', 'I answered carefully, and listened for what was not being said.']
+        ];
+        return sets[index] || sets[0];
+      }
+
+      document.getElementById('continue-reading-btn').addEventListener('click', () => openBook('left-hand'));
+      document.getElementById('open-from-continue-details').addEventListener('click', () => {
+        showView('library-view', 'library');
+        showToast('Showing your library.');
+      });
+      document.getElementById('reader-back').addEventListener('click', () => showView('library-view', 'library'));
+
+      document.getElementById('reader-prev').addEventListener('click', () => {
+        setChapter(currentChapterIndex - 1);
+      });
+      document.getElementById('reader-next').addEventListener('click', () => {
+        setChapter(currentChapterIndex + 1);
+      });
+
+      // keyboard support in reader
+      document.addEventListener('keydown', (e) => {
+        if (isOverlayOpen()) {
+          if (e.key === 'Escape') {
+            closeAllOverlays();
+            e.preventDefault();
+          }
+          return;
+        }
+        if (currentView === 'reader-view') {
+          if (e.key === 'ArrowLeft' || e.key === 'PageUp') { setChapter(currentChapterIndex - 1); e.preventDefault(); }
+          if (e.key === 'ArrowRight' || e.key === 'PageDown' || e.key === ' ') {
+            const tag = (document.activeElement && document.activeElement.tagName) || '';
+            if (tag !== 'INPUT' && tag !== 'TEXTAREA' && tag !== 'BUTTON' && !document.activeElement.closest('.option-btn')) {
+              setChapter(currentChapterIndex + 1); e.preventDefault();
+            }
+          }
+          if (e.key === 'Escape') { showView('library-view', 'library'); }
+        }
+      });
+
+      // --- TOC ---
+      function renderTOC() {
+        const list = document.getElementById('toc-list');
+        list.innerHTML = chapters.map((ch, i) => {
+          const current = i === currentChapterIndex;
+          return '<li>' +
+            '<button class="toc-item' + (current ? ' current' : '') + '" data-chapter-index="' + i + '" aria-current="' + (current ? 'true' : 'false') + '">' +
+              '<span class="toc-num">' + ch.n + '</span>' +
+              '<span class="toc-name">' + escapeHtml(ch.name) + '</span>' +
+              '<span class="toc-page">' + ch.page + '</span>' +
+            '</button>' +
+          '</li>';
+        }).join('');
+        list.querySelectorAll('[data-chapter-index]').forEach(btn => {
+          btn.addEventListener('click', () => {
+            setChapter(Number(btn.getAttribute('data-chapter-index')));
+            closeOverlay('toc-overlay');
+            showToast('Moved to chapter ' + (currentChapterIndex + 1) + '.');
+          });
+        });
+      }
+
+      // --- Overlays ---
+      function openOverlay(id) {
+        const el = document.getElementById(id);
+        if (!el) return;
+        closeAllOverlays(id);
+        el.classList.add('open');
+        el.setAttribute('aria-hidden', 'false');
+        // focus first focusable
+        requestAnimationFrame(() => {
+          const focusable = getFocusable(el);
+          if (focusable[0]) focusable[0].focus();
+        });
+      }
+      function closeOverlay(id) {
+        const el = document.getElementById(id);
+        if (!el) return;
+        el.classList.remove('open');
+        el.setAttribute('aria-hidden', 'true');
+      }
+      function closeAllOverlays(exceptId) {
+        ['add-overlay','toc-overlay','appearance-overlay'].forEach(id => {
+          if (id !== exceptId) closeOverlay(id);
+        });
+      }
+      function isOverlayOpen() {
+        return !!document.querySelector('.overlay.open');
+      }
+      function getFocusable(root) {
+        return Array.from(root.querySelectorAll('button, [href], input, select, textarea, [tabindex]:not([tabindex="-1"])'))
+          .filter(el => !el.disabled && el.offsetParent !== null);
+      }
+
+      // close on backdrop click
+      document.querySelectorAll('.overlay').forEach(overlay => {
+        overlay.addEventListener('click', (e) => {
+          if (e.target === overlay) closeOverlay(overlay.id);
+        });
+      });
+      // trap focus
+      document.addEventListener('keydown', (e) => {
+        if (e.key !== 'Tab') return;
+        const open = document.querySelector('.overlay.open');
+        if (!open) return;
+        const focusable = getFocusable(open);
+        if (focusable.length === 0) return;
+        const first = focusable[0];
+        const last = focusable[focusable.length - 1];
+        if (e.shiftKey && document.activeElement === first) { last.focus(); e.preventDefault(); }
+        else if (!e.shiftKey && document.activeElement === last) { first.focus(); e.preventDefault(); }
+      });
+
+      // TOC wiring
+      document.getElementById('reader-toc-btn').addEventListener('click', () => openOverlay('toc-overlay'));
+      document.getElementById('reader-toc-top').addEventListener('click', () => openOverlay('toc-overlay'));
+      document.getElementById('toc-close').addEventListener('click', () => closeOverlay('toc-overlay'));
+
+      // Appearance wiring
+      function openAppearance() { openOverlay('appearance-overlay'); }
+      document.getElementById('reader-appearance-btn').addEventListener('click', openAppearance);
+      document.getElementById('settings-open-appearance').addEventListener('click', () => {
+        openAppearance();
+      });
+      document.getElementById('appearance-close').addEventListener('click', () => closeOverlay('appearance-overlay'));
+
+      // Theme options
+      document.querySelectorAll('[data-theme]').forEach(btn => {
+        btn.addEventListener('click', () => {
+          readerTheme = btn.getAttribute('data-theme');
+          applyReaderAppearance();
+          syncAppearanceControls();
+        });
+      });
+      // quick toggle in bottom bar
+      document.getElementById('reader-theme-toggle').addEventListener('click', () => {
+        const order = ['sepia', 'light', 'dark'];
+        const idx = order.indexOf(readerTheme);
+        readerTheme = order[(idx + 1) % order.length];
+        applyReaderAppearance();
+        syncAppearanceControls();
+        showToast('Theme: ' + capitalize(readerTheme) + '.');
+      });
+
+      // font size
+      const fontSizeRange = document.getElementById('font-size-range');
+      fontSizeRange.addEventListener('input', () => {
+        const map = { '1': 's', '2': 'm', '3': 'l', '4': 'xl' };
+        readerFontSize = map[fontSizeRange.value] || 'm';
+        applyReaderAppearance();
+        syncAppearanceControls();
+      });
+
+      // line height
+      document.querySelectorAll('[data-lh]').forEach(btn => {
+        btn.addEventListener('click', () => {
+          readerLH = btn.getAttribute('data-lh');
+          applyReaderAppearance();
+          syncAppearanceControls();
+        });
+      });
+      // margins
+      document.querySelectorAll('[data-margin]').forEach(btn => {
+        btn.addEventListener('click', () => {
+          readerMargin = btn.getAttribute('data-margin');
+          applyReaderAppearance();
+          syncAppearanceControls();
+        });
+      });
+
+      function applyReaderAppearance() {
+        const paper = document.getElementById('reader-paper');
+        paper.className = 'reader-paper theme-' + readerTheme + ' margin-' + readerMargin;
+        const text = document.getElementById('reader-text');
+        text.className = 'reader-text size-' + readerFontSize + ' lh-' + readerLH;
+        const labelMap = { s: 'Small', m: 'Medium', l: 'Large', xl: 'Extra large' };
+        document.getElementById('settings-appearance-summary').textContent = capitalize(readerTheme) + ' · ' + (labelMap[readerFontSize] || 'Medium');
+      }
+
+      function syncAppearanceControls() {
+        document.querySelectorAll('[data-theme]').forEach(btn => btn.classList.toggle('active', btn.getAttribute('data-theme') === readerTheme));
+        document.querySelectorAll('[data-lh]').forEach(btn => btn.classList.toggle('active', btn.getAttribute('data-lh') === readerLH));
+        document.querySelectorAll('[data-margin]').forEach(btn => btn.classList.toggle('active', btn.getAttribute('data-margin') === readerMargin));
+        const sizeToVal = { s: '1', m: '2', l: '3', xl: '4' };
+        fontSizeRange.value = sizeToVal[readerFontSize] || '2';
+        const labelMap = { s: 'Small', m: 'Medium', l: 'Large', xl: 'Extra large' };
+        document.getElementById('font-size-label').textContent = labelMap[readerFontSize] || 'Medium';
+      }
+
+      // --- Add book flow ---
+      const addOverlay = document.getElementById('add-overlay');
+      const pickedName = document.getElementById('picked-file-name');
+      const pickedHint = document.getElementById('picked-file-hint');
+      const importState = document.getElementById('import-state');
+      const addConfirm = document.getElementById('add-confirm');
+
+      function openAddDialog() {
+        pendingAdd = null;
+        pickedName.textContent = 'No file selected';
+        pickedHint.textContent = 'EPUB files are supported in this concept.';
+        importState.className = 'import-state';
+        importState.innerHTML = '';
+        addConfirm.disabled = true;
+        addConfirm.textContent = 'Add to library';
+        openOverlay('add-overlay');
+      }
+      function closeAddDialog() {
+        closeOverlay('add-overlay');
+      }
+
+      document.querySelectorAll('[data-open-add]').forEach(btn => btn.addEventListener('click', openAddDialog));
+      document.getElementById('add-close').addEventListener('click', closeAddDialog);
+      document.getElementById('add-cancel').addEventListener('click', closeAddDialog);
+
+      const sampleFiles = [
+        { title: 'The Hobbit', author: 'J. R. R. Tolkien', file: 'the-hobbit.epub', cover: coverHobbit() },
+        { title: 'Frankenstein', author: 'Mary Shelley', file: 'frankenstein.epub', cover: coverFrankenstein() }
+      ];
+      let samplePickIndex = 0;
+
+      document.getElementById('simulate-pick').addEventListener('click', () => {
+        pendingAdd = sampleFiles[samplePickIndex % sampleFiles.length];
+        samplePickIndex++;
+        pickedName.textContent = pendingAdd.file;
+        pickedHint.textContent = 'Ready to add “‘' + pendingAdd.title + '’” by ' + pendingAdd.author + '.';
+        importState.className = 'import-state show';
+        importState.innerHTML = '<div class="state-title">File selected</div><div>The original file stays in place. Leaf will add it to your library.</div>';
+        addConfirm.disabled = false;
+      });
+
+      addConfirm.addEventListener('click', () => {
+        if (!pendingAdd) return;
+        const exists = books.some(b => b.title.toLowerCase() === pendingAdd.title.toLowerCase());
+        if (exists) {
+          importState.className = 'import-state show';
+          importState.innerHTML = '<div class="state-title">Already in library</div><div>“' + escapeHtml(pendingAdd.title) + '” is already on this shelf. The original file was not changed.</div>';
+          showToast('That book is already in your library.');
+          return;
+        }
+        const newBook = {
+          id: 'added-' + Date.now(),
+          title: pendingAdd.title,
+          author: pendingAdd.author,
+          status: 'to-read',
+          progress: 0,
+          chapter: 'Not started',
+          cover: pendingAdd.cover,
+          recent: -1
+        };
+        books.forEach(b => b.recent += 1);
+        books.unshift(newBook);
+        renderLibrary();
+        renderHomeRecent();
+        importState.className = 'import-state show success';
+        importState.innerHTML = '<div class="state-title">Added to library</div><div>“' + escapeHtml(newBook.title) + '” is ready to read. The original file stays where you chose it.</div>';
+        addConfirm.disabled = true;
+        addConfirm.textContent = 'Added';
+        document.getElementById('rail-count').textContent = String(books.length);
+        showToast('Added “' + newBook.title + '” to your library.');
+      });
+
+      // --- Toast ---
+      let toastTimer = null;
+      function showToast(message) {
+        toastEl.textContent = message;
+        toastEl.classList.add('show');
+        clearTimeout(toastTimer);
+        toastTimer = setTimeout(() => toastEl.classList.remove('show'), 2200);
+      }
+
+      // --- Helpers ---
+      function escapeHtml(str) {
+        return String(str)
+          .replace(/&/g, '&amp;')
+          .replace(/</g, '&lt;')
+          .replace(/>/g, '&gt;')
+          .replace(/"/g, '&quot;')
+          .replace(/'/g, '&#39;');
+      }
+      function capitalize(s) { return s ? s.charAt(0).toUpperCase() + s.slice(1) : s; }
+
+      // --- Cover SVGs (inline, original) ---
+      function coverLeftHand() {
+        return '<svg viewBox="0 0 160 236" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="Cover: The Left Hand of Darkness"><defs><linearGradient id="g1b" x1="0" y1="0" x2="1" y2="1"><stop offset="0%" stop-color="#3f5a5a"/><stop offset="100%" stop-color="#1f2e2d"/></linearGradient></defs><rect width="160" height="236" fill="url(#g1b)"/><circle cx="118" cy="72" r="28" fill="none" stroke="#d7e2d0" stroke-width="1.2" opacity=".7"/><circle cx="102" cy="72" r="28" fill="none" stroke="#d7e2d0" stroke-width="1.2" opacity=".45"/><path d="M18 170c30-28 58-28 90-8s38 20 34 44H18z" fill="#9fb3a1" opacity=".18"/><text x="18" y="156" font-family="Georgia,serif" font-size="22" fill="#edf0e9">The Left</text><text x="18" y="180" font-family="Georgia,serif" font-size="22" fill="#edf0e9">Hand of</text><text x="18" y="204" font-family="Georgia,serif" font-size="22" fill="#edf0e9">Darkness</text><text x="18" y="224" font-family="Arial,sans-serif" font-size="8.5" fill="#c9d6c4" letter-spacing="1.5">URSULA K. LE GUIN</text></svg>';
+      }
+      function coverKafka() {
+        return '<svg viewBox="0 0 160 236" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="Cover: Die Verwandlung"><defs><linearGradient id="g2" x1="0" y1="0" x2=".3" y2="1"><stop offset="0%" stop-color="#6a5a4a"/><stop offset="100%" stop-color="#2f2823"/></linearGradient></defs><rect width="160" height="236" fill="url(#g2)"/><ellipse cx="80" cy="88" rx="34" ry="22" fill="none" stroke="#d8c9a8" stroke-width="1.1" opacity=".7"/><path d="M46 88c-10-8-18-10-28-10m124 0c-10 0-18 2-28 10M58 74c-8-14-14-22-24-30m92 30c8-14 14-22 24-30M58 102c-8 14-14 22-24 30m92-30c8 14 14 22 24 30" stroke="#d8c9a8" stroke-width=".9" fill="none" opacity=".55"/><circle cx="72" cy="84" r="2.5" fill="#d8c9a8" opacity=".7"/><circle cx="88" cy="84" r="2.5" fill="#d8c9a8" opacity=".7"/><text x="18" y="174" font-family="Georgia,serif" font-size="24" fill="#f0e6d4">Die</text><text x="18" y="200" font-family="Georgia,serif" font-size="24" fill="#f0e6d4">Verwandlung</text><text x="18" y="224" font-family="Arial,sans-serif" font-size="8.5" fill="#d8c9a8" letter-spacing="1.5">FRANZ KAFKA</text></svg>';
+      }
+      function coverPride() {
+        return '<svg viewBox="0 0 160 236" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="Cover: Pride and Prejudice"><defs><linearGradient id="g3" x1="0" y1="0" x2=".4" y2="1"><stop offset="0%" stop-color="#7a6a5d"/><stop offset="100%" stop-color="#3d332d"/></linearGradient></defs><rect width="160" height="236" fill="url(#g3)"/><path d="M80 118c-18-14-36-14-52 0 0-28 18-46 52-58 34 12 52 30 52 58-16-14-34-14-52 0Z" fill="none" stroke="#eadfcb" stroke-width="1.1" opacity=".75"/><path d="M80 118v52" stroke="#eadfcb" stroke-width=".9" opacity=".5"/><path d="M52 96c10 6 18 6 28 0m0 0c10 6 18 6 28 0" stroke="#eadfcb" stroke-width=".9" fill="none" opacity=".6"/><text x="18" y="176" font-family="Georgia,serif" font-size="22" fill="#f3ead8">Pride and</text><text x="18" y="202" font-family="Georgia,serif" font-size="22" fill="#f3ead8">Prejudice</text><text x="18" y="224" font-family="Arial,sans-serif" font-size="8.5" fill="#eadfcb" letter-spacing="1.5">JANE AUSTEN</text></svg>';
+      }
+      function coverDune() {
+        return '<svg viewBox="0 0 160 236" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="Cover: Dune"><defs><linearGradient id="g4" x1="0" y1="0" x2=".2" y2="1"><stop offset="0%" stop-color="#c89a5a"/><stop offset="100%" stop-color="#7a4a22"/></linearGradient></defs><rect width="160" height="236" fill="url(#g4)"/><circle cx="112" cy="64" r="18" fill="#f2d9a6" opacity=".85"/><path d="M0 150c28-18 52-18 80 0s52 18 80 0v86H0z" fill="#8a5a2e" opacity=".55"/><path d="M0 172c28-14 52-14 80 0s52 14 80 0v64H0z" fill="#6a4020" opacity=".45"/><text x="18" y="196" font-family="Georgia,serif" font-size="34" fill="#fff3d9">Dune</text><text x="18" y="224" font-family="Arial,sans-serif" font-size="8.5" fill="#f7e6c6" letter-spacing="1.5">FRANK HERBERT</text></svg>';
+      }
+      function coverNight() {
+        return '<svg viewBox="0 0 160 236" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="Cover: The Night Circus"><defs><linearGradient id="g5" x1="0" y1="0" x2=".5" y2="1"><stop offset="0%" stop-color="#2f3440"/><stop offset="100%" stop-color="#14171d"/></linearGradient></defs><rect width="160" height="236" fill="url(#g5)"/><path d="M30 132 80 52l50 80z" fill="none" stroke="#e8dcc8" stroke-width="1.1"/><path d="M40 132h80" stroke="#e8dcc8" stroke-width="1.1"/><path d="M55 132c0-18 11-32 25-40 14 8 25 22 25 40" fill="none" stroke="#e8dcc8" stroke-width="1"/><path d="M80 30v14M56 36l6 12M104 36l-6 12" stroke="#d6c6a8" stroke-width=".9" opacity=".8"/><circle cx="80" cy="26" r="2" fill="#d6c6a8"/><text x="18" y="176" font-family="Georgia,serif" font-size="22" fill="#f2eadf">The Night</text><text x="18" y="202" font-family="Georgia,serif" font-size="22" fill="#f2eadf">Circus</text><text x="18" y="224" font-family="Arial,sans-serif" font-size="8.5" fill="#d8ccb8" letter-spacing="1.5">ERIN MORGENSTERN</text></svg>';
+      }
+      function coverSapiens() {
+        return '<svg viewBox="0 0 160 236" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="Cover: Sapiens"><defs><linearGradient id="g6" x1="0" y1="0" x2=".2" y2="1"><stop offset="0%" stop-color="#d7d0bf"/><stop offset="100%" stop-color="#a89d86"/></linearGradient></defs><rect width="160" height="236" fill="url(#g6)"/><path d="M52 150c0-20 10-30 28-38 18 8 28 18 28 38" fill="none" stroke="#4a4236" stroke-width="1.4"/><circle cx="80" cy="92" r="16" fill="none" stroke="#4a4236" stroke-width="1.4"/><path d="M42 150h76" stroke="#4a4236" stroke-width="1.4"/><text x="18" y="192" font-family="Georgia,serif" font-size="30" fill="#2f2a24">Sapiens</text><text x="18" y="224" font-family="Arial,sans-serif" font-size="8.5" fill="#4a4236" letter-spacing="1.5">YUVAL NOAH HARARI</text></svg>';
+      }
+      function coverHobbit() {
+        return '<svg viewBox="0 0 160 236" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="Cover: The Hobbit"><defs><linearGradient id="g7" x1="0" y1="0" x2=".3" y2="1"><stop offset="0%" stop-color="#6f8a5a"/><stop offset="100%" stop-color="#31402a"/></linearGradient></defs><rect width="160" height="236" fill="url(#g7)"/><path d="M30 150c10-30 30-48 50-54 20 6 40 24 50 54" fill="none" stroke="#e8efda" stroke-width="1.2"/><path d="M58 150v-22c0-12 10-22 22-22s22 10 22 22v22" fill="none" stroke="#e8efda" stroke-width="1.2"/><path d="M75 150v-16h10v16" fill="none" stroke="#e8efda" stroke-width="1.1"/><text x="18" y="196" font-family="Georgia,serif" font-size="28" fill="#f1f6e8">The Hobbit</text><text x="18" y="224" font-family="Arial,sans-serif" font-size="8.5" fill="#dbe7c9" letter-spacing="1.5">J. R. R. TOLKIEN</text></svg>';
+      }
+      function coverFrankenstein() {
+        return '<svg viewBox="0 0 160 236" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="Cover: Frankenstein"><defs><linearGradient id="g8" x1="0" y1="0" x2=".4" y2="1"><stop offset="0%" stop-color="#5c6f7a"/><stop offset="100%" stop-color="#273038"/></linearGradient></defs><rect width="160" height="236" fill="url(#g8)"/><path d="M50 138 80 58l30 80" fill="none" stroke="#d8e3e8" stroke-width="1.1"/><path d="M66 110h28M60 126h40" stroke="#d8e3e8" stroke-width=".9" opacity=".8"/><path d="M80 42v10M68 48l4 8M92 48l-4 8" stroke="#d8e3e8" stroke-width=".9"/><text x="18" y="196" font-family="Georgia,serif" font-size="24" fill="#edf3f5">Frankenstein</text><text x="18" y="224" font-family="Arial,sans-serif" font-size="8.5" fill="#d8e3e8" letter-spacing="1.5">MARY SHELLEY</text></svg>';
+      }
+
+      // --- Init ---
+      renderHomeRecent();
+      renderLibrary();
+      renderTOC();
+      applyReaderAppearance();
+      syncAppearanceControls();
+
+      // make sure nav state matches
+      showView('home-view', 'home');
+    })();
+  </script>
+</body>
+</html>

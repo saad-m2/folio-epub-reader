@@ -417,7 +417,7 @@ The following are deliberately postponed and are not initial-version requirement
 - A general **Ask AI** action with a user-written prompt.
 - Leaf-hosted cloud accounts (user-owned translation-provider accounts are covered by section 10).
 - Cloud synchronization.
-- Mobile applications.
+- Mobile applications in the original Windows MVP; the planned Android extension below has separately agreed product scope.
 - PDF support.
 - DRM-protected books.
 - Drag-and-drop book import.
@@ -426,6 +426,12 @@ The following are deliberately postponed and are not initial-version requirement
 - Per-book reading appearance or reading-mode settings.
 
 These capabilities must not be presented as available until they are intentionally added to the product.
+
+### 12.1 Planned Android extension
+
+The [Android product requirements](ANDROID-REQUIREMENTS.md) are the authoritative home for Android scope, owner decisions and open product questions. They use this desktop definition as the baseline and explicitly define Android differences, including book entry points, deletion handling, reflow restoration and mobile controls.
+
+The initial scope is personal use on Android 12-and-newer phones and tablets, with desktop reading/EPUB capabilities, a new frontend and all five cloud translation services. On-device translation and Bluetooth transfer are deferred. Android is not implemented or qualified yet. Technical alternatives, reuse boundaries, delivery planning and feasibility gates live in the separate [Android architecture proposal](../architecture/ANDROID-PROPOSAL.md).
 
 ## 13. Open product details
 

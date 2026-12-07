@@ -1,8 +1,134 @@
 diff --git a/lib/managers/continuous/index.js b/lib/managers/continuous/index.js
-index 491287623a3a45d6f8d63044cb5925eaa5df53f5..54ce92eaf72ab7acff867abafe5ed36829015b9e 100644
+index 491287623a3a45d6f8d63044cb5925eaa5df53f5..e620c53d7131070619f4f54e792ac0c82da2b8f2 100644
 --- a/lib/managers/continuous/index.js
 +++ b/lib/managers/continuous/index.js
-@@ -365,11 +365,12 @@ class ContinuousViewManager extends _default2.default {
+@@ -58,11 +58,87 @@ class ContinuousViewManager extends _default2.default {
+   }
+ 
+   display(section, target) {
++    let isSectionStart = Boolean(section) && (!target || target === section.href || typeof target === "number" || typeof target === "string" && target.indexOf("#") === -1 && target.indexOf("epubcfi(") !== 0);
++    let anchorIndex = isSectionStart ? section.index : undefined;
++    this._anchoredSectionIndex = anchorIndex;
+     return _default2.default.prototype.display.call(this, section, target).then(function () {
++      if (anchorIndex !== undefined && this._anchoredSectionIndex === anchorIndex) {
++        this.realignAnchoredView();
++      }
++
+       return this.fill();
++    }.bind(this)).then(function () {
++      if (anchorIndex !== undefined && this._anchoredSectionIndex === anchorIndex) {
++        this.realignAnchoredView();
++      }
+     }.bind(this));
+   }
+ 
++  alignToViewTop(view) {
++    if (!view || this.isPaginated || this.settings.axis !== "vertical" || this.settings.fullsize || !this.container) {
++      return;
++    }
++
++    let containerRect = this.container.getBoundingClientRect();
++    let viewRect = view.position();
++    let delta = viewRect.top - containerRect.top;
++
++    if (!Number.isFinite(delta)) {
++      return;
++    }
++
++    if (delta <= 0 && delta >= -1) {
++      this.scrollTop = this.container.scrollTop;
++      return;
++    }
++
++    let before = this.container.scrollTop;
++    let exactTarget = Math.max(0, before + delta);
++
++    if (exactTarget !== before) {
++      let wasIgnoring = Boolean(this.ignore);
++      this.scrollTo(this.container.scrollLeft, exactTarget, true);
++
++      if (this.container.scrollTop === before && !wasIgnoring) {
++        this.ignore = false;
++      }
++    }
++
++    let remaining = view.position().top - this.container.getBoundingClientRect().top;
++
++    if (remaining > 0 && remaining <= 2) {
++      let current = this.container.scrollTop;
++      let nudged = Math.ceil(exactTarget + remaining);
++
++      if (nudged <= exactTarget) {
++        nudged += 1;
++      }
++
++      if (nudged !== current) {
++        let wasIgnoring = Boolean(this.ignore);
++        this.scrollTo(this.container.scrollLeft, nudged, true);
++
++        if (this.container.scrollTop === current && !wasIgnoring) {
++          this.ignore = false;
++        }
++      }
++    }
++
++    this.scrollTop = this.container.scrollTop;
++  }
++
++  realignAnchoredView(resizedView) {
++    if (this._anchoredSectionIndex === undefined || !this.views) {
++      return;
++    }
++
++    let anchored = this.views.all().find(view => view.displayed && view.index === this._anchoredSectionIndex);
++
++    if (anchored && (!resizedView || resizedView.index <= anchored.index)) {
++      this.alignToViewTop(anchored);
++    }
++  }
++
+   fill(_full) {
+     var full = _full || new _core.defer();
+     this.q.enqueue(() => {
+@@ -94,6 +170,7 @@ class ContinuousViewManager extends _default2.default {
+     }
+ 
+     if (distX > 0 || distY > 0) {
++      this._anchoredSectionIndex = undefined;
+       this.scrollBy(distX, distY, true);
+     }
+   }
+@@ -114,6 +191,10 @@ class ContinuousViewManager extends _default2.default {
+     this.views.append(view);
+     view.on(_constants.EVENTS.VIEWS.RESIZED, bounds => {
+       view.expanded = true;
++
++      if (view.displayed) {
++        this.realignAnchoredView(view);
++      }
+     });
+     view.on(_constants.EVENTS.VIEWS.AXIS, axis => {
+       this.updateAxis(axis);
+@@ -131,6 +212,10 @@ class ContinuousViewManager extends _default2.default {
+     var view = this.createView(section);
+     view.on(_constants.EVENTS.VIEWS.RESIZED, bounds => {
+       view.expanded = true;
++
++      if (view.displayed) {
++        this.realignAnchoredView(view);
++      }
+     });
+     view.on(_constants.EVENTS.VIEWS.AXIS, axis => {
+       this.updateAxis(axis);
+@@ -148,6 +233,7 @@ class ContinuousViewManager extends _default2.default {
+     view.on(_constants.EVENTS.VIEWS.RESIZED, bounds => {
+       this.counter(bounds);
+       view.expanded = true;
++      this.realignAnchoredView(view);
+     });
+     view.on(_constants.EVENTS.VIEWS.AXIS, axis => {
+       this.updateAxis(axis);
+@@ -365,11 +451,12 @@ class ContinuousViewManager extends _default2.default {
    }
  
    addEventListeners(stage) {
@@ -17,7 +143,7 @@ index 491287623a3a45d6f8d63044cb5925eaa5df53f5..54ce92eaf72ab7acff867abafe5ed368
      this.addScrollListeners();
  
      if (this.isPaginated && this.settings.snap) {
-@@ -403,6 +404,8 @@ class ContinuousViewManager extends _default2.default {
+@@ -403,6 +490,8 @@ class ContinuousViewManager extends _default2.default {
  
    removeEventListeners() {
      var scroller;
@@ -26,8 +152,40 @@ index 491287623a3a45d6f8d63044cb5925eaa5df53f5..54ce92eaf72ab7acff867abafe5ed368
  
      if (!this.settings.fullsize) {
        scroller = this.container;
+@@ -431,6 +520,7 @@ class ContinuousViewManager extends _default2.default {
+     this.scrollLeft = scrollLeft;
+ 
+     if (!this.ignore) {
++      this._anchoredSectionIndex = undefined;
+       this._scrolled();
+     } else {
+       this.ignore = false;
+@@ -472,6 +562,7 @@ class ContinuousViewManager extends _default2.default {
+   }
+ 
+   next() {
++    this._anchoredSectionIndex = undefined;
+     let delta = this.layout.props.name === "pre-paginated" && this.layout.props.spread ? this.layout.props.delta * 2 : this.layout.props.delta;
+     if (!this.views.length) return;
+ 
+@@ -487,6 +578,7 @@ class ContinuousViewManager extends _default2.default {
+   }
+ 
+   prev() {
++    this._anchoredSectionIndex = undefined;
+     let delta = this.layout.props.name === "pre-paginated" && this.layout.props.spread ? this.layout.props.delta * 2 : this.layout.props.delta;
+     if (!this.views.length) return;
+ 
+@@ -515,6 +607,7 @@ class ContinuousViewManager extends _default2.default {
+   }
+ 
+   destroy() {
++    this._anchoredSectionIndex = undefined;
+     super.destroy();
+ 
+     if (this.snapper) {
 diff --git a/lib/managers/default/index.js b/lib/managers/default/index.js
-index 4f56aafcb2b987af310b1a52411731a4e3e83650..19584e58b221df4ce041dad25a66bb6db7a63bf1 100644
+index 4f56aafcb2b987af310b1a52411731a4e3e83650..31ea3e76969c6dea3dd62090d51e08daff657ec6 100644
 --- a/lib/managers/default/index.js
 +++ b/lib/managers/default/index.js
 @@ -113,9 +113,10 @@ class DefaultViewManager {
@@ -52,11 +210,155 @@ index 4f56aafcb2b987af310b1a52411731a4e3e83650..19584e58b221df4ce041dad25a66bb6d
  
      if (!this.settings.fullsize) {
        scroller = this.container;
+@@ -616,6 +619,21 @@ class DefaultViewManager {
+       offset = vertical ? window.scrollY : window.scrollX;
+     }
+ 
++    if (vertical && visible.length > 1) {
++      let viewportTop = this.settings.fullsize ? 0 : container.top;
++      let sliver = Math.min(2, Math.max(0, pageHeight * 0.05));
++
++      while (visible.length > 1) {
++        let pos = visible[0].position();
++
++        if (pos.top < viewportTop && pos.bottom - viewportTop <= sliver) {
++          visible.shift();
++        } else {
++          break;
++        }
++      }
++    }
++
+     let sections = visible.map(view => {
+       let {
+         index,
 diff --git a/src/managers/continuous/index.js b/src/managers/continuous/index.js
-index d61f8f76c215589ddc2c5e1fde4262db76585de8..063768ddf7ff7462b1a9cc68268721cf5e9ffb22 100644
+index d61f8f76c215589ddc2c5e1fde4262db76585de8..b2d1e67e95539289d99a88006ffe25a3ce1edcc5 100644
 --- a/src/managers/continuous/index.js
 +++ b/src/managers/continuous/index.js
-@@ -398,11 +398,12 @@ class ContinuousViewManager extends DefaultViewManager {
+@@ -50,12 +50,85 @@ class ContinuousViewManager extends DefaultViewManager {
+ 	}
+ 
+ 	display(section, target){
++		let isSectionStart = Boolean(section) && (
++			!target ||
++			target === section.href ||
++			typeof target === "number" ||
++			(typeof target === "string" && target.indexOf("#") === -1 && target.indexOf("epubcfi(") !== 0)
++		);
++		let anchorIndex = isSectionStart ? section.index : undefined;
++		this._anchoredSectionIndex = anchorIndex;
++
+ 		return DefaultViewManager.prototype.display.call(this, section, target)
+ 			.then(function () {
++				if (anchorIndex !== undefined && this._anchoredSectionIndex === anchorIndex) {
++					this.realignAnchoredView();
++				}
+ 				return this.fill();
++			}.bind(this))
++			.then(function () {
++				if (anchorIndex !== undefined && this._anchoredSectionIndex === anchorIndex) {
++					this.realignAnchoredView();
++				}
+ 			}.bind(this));
+ 	}
+ 
++	alignToViewTop(view){
++		if (!view || this.isPaginated || this.settings.axis !== "vertical" || this.settings.fullsize || !this.container) {
++			return;
++		}
++
++		let containerRect = this.container.getBoundingClientRect();
++		let viewRect = view.position();
++		let delta = viewRect.top - containerRect.top;
++		if (!Number.isFinite(delta)) {
++			return;
++		}
++
++		if (delta <= 0 && delta >= -1) {
++			this.scrollTop = this.container.scrollTop;
++			return;
++		}
++
++		let before = this.container.scrollTop;
++		let exactTarget = Math.max(0, before + delta);
++		if (exactTarget !== before) {
++			let wasIgnoring = Boolean(this.ignore);
++			this.scrollTo(this.container.scrollLeft, exactTarget, true);
++			if (this.container.scrollTop === before && !wasIgnoring) {
++				this.ignore = false;
++			}
++		}
++
++		let remaining = view.position().top - this.container.getBoundingClientRect().top;
++		if (remaining > 0 && remaining <= 2) {
++			let current = this.container.scrollTop;
++			let nudged = Math.ceil(exactTarget + remaining);
++			if (nudged <= exactTarget) {
++				nudged += 1;
++			}
++			if (nudged !== current) {
++				let wasIgnoring = Boolean(this.ignore);
++				this.scrollTo(this.container.scrollLeft, nudged, true);
++				if (this.container.scrollTop === current && !wasIgnoring) {
++					this.ignore = false;
++				}
++			}
++		}
++
++		this.scrollTop = this.container.scrollTop;
++	}
++
++	realignAnchoredView(resizedView){
++		if (this._anchoredSectionIndex === undefined || !this.views) {
++			return;
++		}
++		let anchored = this.views.all().find((view) => view.displayed && view.index === this._anchoredSectionIndex);
++		if (anchored && (!resizedView || resizedView.index <= anchored.index)) {
++			this.alignToViewTop(anchored);
++		}
++	}
++
+ 	fill(_full){
+ 		var full = _full || new defer();
+ 
+@@ -90,6 +163,7 @@ class ContinuousViewManager extends DefaultViewManager {
+ 		}
+ 
+ 		if (distX > 0 || distY > 0) {
++			this._anchoredSectionIndex = undefined;
+ 			this.scrollBy(distX, distY, true);
+ 		}
+ 	}
+@@ -114,6 +188,9 @@ class ContinuousViewManager extends DefaultViewManager {
+ 
+ 		view.on(EVENTS.VIEWS.RESIZED, (bounds) => {
+ 			view.expanded = true;
++			if (view.displayed) {
++				this.realignAnchoredView(view);
++			}
+ 		});
+ 
+ 		view.on(EVENTS.VIEWS.AXIS, (axis) => {
+@@ -136,6 +213,9 @@ class ContinuousViewManager extends DefaultViewManager {
+ 
+ 		view.on(EVENTS.VIEWS.RESIZED, (bounds) => {
+ 			view.expanded = true;
++			if (view.displayed) {
++				this.realignAnchoredView(view);
++			}
+ 		});
+ 
+ 		view.on(EVENTS.VIEWS.AXIS, (axis) => {
+@@ -159,6 +239,7 @@ class ContinuousViewManager extends DefaultViewManager {
+ 		view.on(EVENTS.VIEWS.RESIZED, (bounds) => {
+ 			this.counter(bounds);
+ 			view.expanded = true;
++			this.realignAnchoredView(view);
+ 		});
+ 
+ 		view.on(EVENTS.VIEWS.AXIS, (axis) => {
+@@ -398,11 +479,12 @@ class ContinuousViewManager extends DefaultViewManager {
  
  	addEventListeners(stage){
  
@@ -71,7 +373,7 @@ index d61f8f76c215589ddc2c5e1fde4262db76585de8..063768ddf7ff7462b1a9cc68268721cf
  
  		this.addScrollListeners();
  
-@@ -442,6 +443,8 @@ class ContinuousViewManager extends DefaultViewManager {
+@@ -442,6 +524,8 @@ class ContinuousViewManager extends DefaultViewManager {
  
  	removeEventListeners(){
  		var scroller;
@@ -80,8 +382,40 @@ index d61f8f76c215589ddc2c5e1fde4262db76585de8..063768ddf7ff7462b1a9cc68268721cf
  
  		if(!this.settings.fullsize) {
  			scroller = this.container;
+@@ -471,6 +555,7 @@ class ContinuousViewManager extends DefaultViewManager {
+ 
+ 		if(!this.ignore) {
+ 
++			this._anchoredSectionIndex = undefined;
+ 			this._scrolled();
+ 
+ 		} else {
+@@ -524,6 +609,7 @@ class ContinuousViewManager extends DefaultViewManager {
+ 
+ 	next(){
+ 
++		this._anchoredSectionIndex = undefined;
+ 		let delta = this.layout.props.name === "pre-paginated" &&
+ 								this.layout.props.spread ? this.layout.props.delta * 2 : this.layout.props.delta;
+ 
+@@ -546,6 +632,7 @@ class ContinuousViewManager extends DefaultViewManager {
+ 
+ 	prev(){
+ 
++		this._anchoredSectionIndex = undefined;
+ 		let delta = this.layout.props.name === "pre-paginated" &&
+ 								this.layout.props.spread ? this.layout.props.delta * 2 : this.layout.props.delta;
+ 
+@@ -580,6 +667,7 @@ class ContinuousViewManager extends DefaultViewManager {
+ 	}
+ 
+ 	destroy(){
++		this._anchoredSectionIndex = undefined;
+ 		super.destroy();
+ 
+ 		if (this.snapper) {
 diff --git a/src/managers/default/index.js b/src/managers/default/index.js
-index 2812d878ad8eaa773abe5a55dbdfce7eec1f2a04..555ad6eed84159aa7858fc4eaa1af82a3403aa66 100644
+index 2812d878ad8eaa773abe5a55dbdfce7eec1f2a04..c2eaf618580bd8d0b72548cfde88d0e98c224ff4 100644
 --- a/src/managers/default/index.js
 +++ b/src/managers/default/index.js
 @@ -117,9 +117,10 @@ class DefaultViewManager {
@@ -106,3 +440,23 @@ index 2812d878ad8eaa773abe5a55dbdfce7eec1f2a04..555ad6eed84159aa7858fc4eaa1af82a
  
  		if(!this.settings.fullsize) {
  			scroller = this.container;
+@@ -683,6 +686,19 @@ class DefaultViewManager {
+ 			offset = vertical ? window.scrollY : window.scrollX;
+ 		}
+ 
++		if (vertical && visible.length > 1) {
++			let viewportTop = this.settings.fullsize ? 0 : container.top;
++			let sliver = Math.min(2, Math.max(0, pageHeight * 0.05));
++			while (visible.length > 1) {
++				let pos = visible[0].position();
++				if (pos.top < viewportTop && (pos.bottom - viewportTop) <= sliver) {
++					visible.shift();
++				} else {
++					break;
++				}
++			}
++		}
++
+ 		let sections = visible.map((view) => {
+ 			let {index, href} = view.section;
+ 			let position = view.position();

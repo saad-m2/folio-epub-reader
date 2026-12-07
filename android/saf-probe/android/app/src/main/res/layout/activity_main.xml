@@ -1,0 +1,41 @@
+<?xml version="1.0" encoding="utf-8"?>
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:layout_width="match_parent"
+    android:layout_height="match_parent"
+    android:orientation="vertical"
+    android:padding="16dp">
+
+    <TextView
+        android:id="@+id/tv_scope_note"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_marginBottom="12dp"
+        android:text="@string/scope_note"
+        android:textSize="12sp" />
+
+    <Button
+        android:id="@+id/btn_pick_single"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:text="@string/pick_single" />
+
+    <Button
+        android:id="@+id/btn_pick_multi"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:text="@string/pick_multi" />
+
+    <Button
+        android:id="@+id/btn_release_grants"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:text="@string/release_grants" />
+
+    <TextView
+        android:id="@+id/tv_status"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_marginTop="16dp"
+        android:text="@string/status_idle"
+        android:textSize="14sp" />
+</LinearLayout>

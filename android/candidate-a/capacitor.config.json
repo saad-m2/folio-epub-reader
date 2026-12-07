@@ -1,0 +1,9 @@
+{
+  "appId": "org.leafreader.spike.isolation",
+  "appName": "Leaf Isolation Test",
+  "webDir": "web",
+  "android": {
+    "useLegacyBridge": false,
+    "resolveServiceWorkerRequests": false
+  }
+}
