@@ -127,7 +127,7 @@ Use the spike's 3–5 engineering day stop-and-assess timebox. Review the eviden
 
 ### A04 — Mobile reading continuity, gestures, lifecycle checkpointing, and stub translation channel (Experiment 4)
 
-- **Status:** In progress. Synthetic WebView diagnostics in [`android/candidate-a/`](../../../android/candidate-a/README.md) (`ACCEPT` by `antigravity/gemini-4-hydrogen`, APK SHA-256 `B9A2877A18B3D8E138E13FACB03C36347CF977CAF155F08C2DA3E425AC8B3D78`) passed on Android 16 AVD `leaf-bridge-api36` (API 36) across [reflow/spread fallback, cold-launch vs. task-restore checkpointing, and explicit-only stub translation](#a04-candidate-a-capabilities-2026-12-08); desktop `pnpm check` and `pnpm test` (`28` files, `446` tests) passed unchanged. Physical touch selection vs. swipe pagination, TalkBack, 200% scaling, Android 12, and physical tablet coverage remain pending before `A05`.
+- **Status:** In progress. Synthetic WebView diagnostics in [`android/candidate-a/`](../../../android/candidate-a/README.md) (`ACCEPT` by `antigravity/gemini-4-hydrogen`, APK SHA-256 `B9A2877A18B3D8E138E13FACB03C36347CF977CAF155F08C2DA3E425AC8B3D78`) passed on Android 16 AVD `leaf-bridge-api36` (API 36) and [physical Xiaomi Android 15](#physical-xiaomi-android-15-full-diagnostic-sweep-2026-12-08) across [reflow/spread fallback, cold-launch vs. task-restore checkpointing, explicit-only stub translation, and live paginated EPUB 3 + Sepia 22px + selection](#a04-candidate-a-capabilities-2026-12-08); desktop `pnpm check` and `pnpm test` (`28` files, `446` tests) passed unchanged. Physical thumb/finger long-press handle dragging, TalkBack, 200% scaling, Android 12, and physical tablet coverage remain open.
 - **Depends on:** `A01`, `A02`, `A03`.
 - **Outcome (feasibility proof):** Verify mobile touch reading, Android passage-preserving reflow, abrupt-kill checkpoint recovery, sampled accessibility, and explicit-only native translation session ownership on the surviving candidate.
 - **Observable acceptance criteria:**
@@ -140,7 +140,7 @@ Use the spike's 3–5 engineering day stop-and-assess timebox. Review the eviden
 
 ### A05 — Physical-device spike execution and Architecture Selection Gate
 
-- **Status:** In progress. Synthetic WebView diagnostics in [`android/candidate-a/`](../../../android/candidate-a/README.md) (`ACCEPT` by `antigravity/gemini-4-hydrogen`, APK SHA-256 `B9A2877A18B3D8E138E13FACB03C36347CF977CAF155F08C2DA3E425AC8B3D78`) passed on Android 16 AVD `leaf-bridge-api36` (API 36) across [reflow/spread fallback, cold-launch vs. task-restore checkpointing, and explicit-only stub translation](#a04-candidate-a-capabilities-2026-12-08); desktop `pnpm check` and `pnpm test` (`28` files, `446` tests) passed unchanged. Physical touch selection vs. swipe pagination, TalkBack, 200% scaling, Android 12, and physical tablet coverage remain pending before `A05`.
+- **Status:** In review — awaiting owner sign-off. Independently reviewed decision record ([ANDROID-HOST-ARCHITECTURE.md](../../architecture/decisions/ANDROID-HOST-ARCHITECTURE.md), `ACCEPT` by `antigravity/gemini-4-hydrogen` on 2026-12-08) recommends **Candidate A** based on verified Android 16 AVD and [physical Xiaomi Android 15](#physical-xiaomi-android-15-full-diagnostic-sweep-2026-12-08) evidence while keeping Android 12, physical tablet, and lower-memory ARM phone cells explicitly marked `unrun`. Explicit owner scope/hardware sign-off is required before opening `EA02` (`A06`).
 - **Depends on:** `A01`–`A04` (including Candidate B or C transition runs if an earlier candidate failed).
 - **Outcome (hard architecture decision gate):** Validate Experiments 1–4 on real phone and tablet hardware across the target Android OS span, record the selected host/engine/transport architecture and rejected candidates, and unlock production implementation (`EA02`–`EA05`).
 - **Observable acceptance criteria:**
@@ -159,7 +159,7 @@ Use the spike's 3–5 engineering day stop-and-assess timebox. Review the eviden
 
 ### A06 — Production Android scaffold, typed platform bridge, and transactional library store
 
-- **Status:** In progress. Synthetic WebView diagnostics in [`android/candidate-a/`](../../../android/candidate-a/README.md) (`ACCEPT` by `antigravity/gemini-4-hydrogen`, APK SHA-256 `B9A2877A18B3D8E138E13FACB03C36347CF977CAF155F08C2DA3E425AC8B3D78`) passed on Android 16 AVD `leaf-bridge-api36` (API 36) across [reflow/spread fallback, cold-launch vs. task-restore checkpointing, and explicit-only stub translation](#a04-candidate-a-capabilities-2026-12-08); desktop `pnpm check` and `pnpm test` (`28` files, `446` tests) passed unchanged. Physical touch selection vs. swipe pagination, TalkBack, 200% scaling, Android 12, and physical tablet coverage remain pending before `A05`.
+- **Status:** Planned. See dependencies below.
 - **Depends on:** `A05`.
 - **User / system outcome:** Readers get a durable, offline-capable local Android foundation with a stable personal application ID where privileged storage, URI grants, and sessions live strictly in native code behind validated, narrow intents.
 - **Observable acceptance criteria:**
@@ -171,7 +171,7 @@ Use the spike's 3–5 engineering day stop-and-assess timebox. Review the eviden
 
 ### A07 — Charcoal-and-sage responsive shell, Home screen, and Library reading-state views
 
-- **Status:** In progress. Synthetic WebView diagnostics in [`android/candidate-a/`](../../../android/candidate-a/README.md) (`ACCEPT` by `antigravity/gemini-4-hydrogen`, APK SHA-256 `B9A2877A18B3D8E138E13FACB03C36347CF977CAF155F08C2DA3E425AC8B3D78`) passed on Android 16 AVD `leaf-bridge-api36` (API 36) across [reflow/spread fallback, cold-launch vs. task-restore checkpointing, and explicit-only stub translation](#a04-candidate-a-capabilities-2026-12-08); desktop `pnpm check` and `pnpm test` (`28` files, `446` tests) passed unchanged. Physical touch selection vs. swipe pagination, TalkBack, 200% scaling, Android 12, and physical tablet coverage remain pending before `A05`.
+- **Status:** Planned. See dependencies below.
 - **Depends on:** `A06`.
 - **User outcome:** On both phones and tablets, readers browse and resume books in Leaf's calm charcoal-and-sage Play Books / ReadEra layout—using a thumb-friendly bottom bar on phones and a side rail on tablets, picking up from **Continue reading** on **Home**, or filtering their shelf by reading state in **Library**.
 - **Observable acceptance criteria:**
@@ -184,7 +184,7 @@ Use the spike's 3–5 engineering day stop-and-assess timebox. Review the eviden
 
 ### A08 — Three EPUB entry points, guarded validation, duplicate/replacement, and temporary-grant recovery
 
-- **Status:** In progress. Synthetic WebView diagnostics in [`android/candidate-a/`](../../../android/candidate-a/README.md) (`ACCEPT` by `antigravity/gemini-4-hydrogen`, APK SHA-256 `B9A2877A18B3D8E138E13FACB03C36347CF977CAF155F08C2DA3E425AC8B3D78`) passed on Android 16 AVD `leaf-bridge-api36` (API 36) across [reflow/spread fallback, cold-launch vs. task-restore checkpointing, and explicit-only stub translation](#a04-candidate-a-capabilities-2026-12-08); desktop `pnpm check` and `pnpm test` (`28` files, `446` tests) passed unchanged. Physical touch selection vs. swipe pagination, TalkBack, 200% scaling, Android 12, and physical tablet coverage remain pending before `A05`.
+- **Status:** Planned. See dependencies below.
 - **Depends on:** `A06` and the bounded asset path proved by `A03`. Integrate the browse screens as `A07` lands.
 - **User outcome:** Readers can add EPUBs from inside Leaf, open an EPUB directly from a file manager, or share an EPUB from another app while keeping every original file untouched in its user-chosen location, with safe validation, cover extraction, duplicate/replacement handling, and confirmed manual removal.
 - **Observable acceptance criteria:**
@@ -198,7 +198,7 @@ Use the spike's 3–5 engineering day stop-and-assess timebox. Review the eviden
 
 ### A09 — Source availability revalidation and confirmed-deletion erasure
 
-- **Status:** In progress. Synthetic WebView diagnostics in [`android/candidate-a/`](../../../android/candidate-a/README.md) (`ACCEPT` by `antigravity/gemini-4-hydrogen`, APK SHA-256 `B9A2877A18B3D8E138E13FACB03C36347CF977CAF155F08C2DA3E425AC8B3D78`) passed on Android 16 AVD `leaf-bridge-api36` (API 36) across [reflow/spread fallback, cold-launch vs. task-restore checkpointing, and explicit-only stub translation](#a04-candidate-a-capabilities-2026-12-08); desktop `pnpm check` and `pnpm test` (`28` files, `446` tests) passed unchanged. Physical touch selection vs. swipe pagination, TalkBack, 200% scaling, Android 12, and physical tablet coverage remain pending before `A05`.
+- **Status:** Planned. See dependencies below.
 - **Depends on:** `A06`, `A08`.
 - **User outcome:** Books stored across device folders or providers report clear, honest guidance when temporarily offline, moved, or permission-revoked without losing reading progress—while books positively confirmed deleted have their Leaf entry and progress automatically erased.
 - **Observable acceptance criteria:**
@@ -219,7 +219,7 @@ Use the spike's 3–5 engineering day stop-and-assess timebox. Review the eviden
 
 ### A10 — Reader chrome, TOC sheet, continuous/paginated layouts, and passage-preserving reflow
 
-- **Status:** In progress. Synthetic WebView diagnostics in [`android/candidate-a/`](../../../android/candidate-a/README.md) (`ACCEPT` by `antigravity/gemini-4-hydrogen`, APK SHA-256 `B9A2877A18B3D8E138E13FACB03C36347CF977CAF155F08C2DA3E425AC8B3D78`) passed on Android 16 AVD `leaf-bridge-api36` (API 36) across [reflow/spread fallback, cold-launch vs. task-restore checkpointing, and explicit-only stub translation](#a04-candidate-a-capabilities-2026-12-08); desktop `pnpm check` and `pnpm test` (`28` files, `446` tests) passed unchanged. Physical touch selection vs. swipe pagination, TalkBack, 200% scaling, Android 12, and physical tablet coverage remain pending before `A05`.
+- **Status:** Planned. See dependencies below.
 - **Depends on:** `A06`. Build against fixture sessions and integrate navigation and import with `A07` and `A08` when available.
 - **User outcome:** Readers read reflowable EPUB 2/3 books in continuous scrolling or single/two-page pagination with reachable mobile controls, nested chapter navigation, accurate progress, and uninterrupted passage continuity across rotation, split-screen resizing, and layout changes.
 - **Observable acceptance criteria:**
@@ -231,7 +231,7 @@ Use the spike's 3–5 engineering day stop-and-assess timebox. Review the eviden
 
 ### A11 — Full appearance controls, custom background/font color wheel, and offline font management
 
-- **Status:** In progress. Synthetic WebView diagnostics in [`android/candidate-a/`](../../../android/candidate-a/README.md) (`ACCEPT` by `antigravity/gemini-4-hydrogen`, APK SHA-256 `B9A2877A18B3D8E138E13FACB03C36347CF977CAF155F08C2DA3E425AC8B3D78`) passed on Android 16 AVD `leaf-bridge-api36` (API 36) across [reflow/spread fallback, cold-launch vs. task-restore checkpointing, and explicit-only stub translation](#a04-candidate-a-capabilities-2026-12-08); desktop `pnpm check` and `pnpm test` (`28` files, `446` tests) passed unchanged. Physical touch selection vs. swipe pagination, TalkBack, 200% scaling, Android 12, and physical tablet coverage remain pending before `A05`.
+- **Status:** Planned. See dependencies below.
 - **Depends on:** `A10`.
 - **User outcome:** Readers customize themes, custom background and font colors, typography, and open-licensed reading fonts from either **Settings** or the in-book **Reader settings** sheet, with bundled and downloaded fonts working completely offline.
 - **Observable acceptance criteria:**
@@ -244,7 +244,7 @@ Use the spike's 3–5 engineering day stop-and-assess timebox. Review the eviden
 
 ### A12 — Touch page-turn gestures, native text selection coexistence, and external HTTPS link confirmation
 
-- **Status:** In progress. Synthetic WebView diagnostics in [`android/candidate-a/`](../../../android/candidate-a/README.md) (`ACCEPT` by `antigravity/gemini-4-hydrogen`, APK SHA-256 `B9A2877A18B3D8E138E13FACB03C36347CF977CAF155F08C2DA3E425AC8B3D78`) passed on Android 16 AVD `leaf-bridge-api36` (API 36) across [reflow/spread fallback, cold-launch vs. task-restore checkpointing, and explicit-only stub translation](#a04-candidate-a-capabilities-2026-12-08); desktop `pnpm check` and `pnpm test` (`28` files, `446` tests) passed unchanged. Physical touch selection vs. swipe pagination, TalkBack, 200% scaling, Android 12, and physical tablet coverage remain pending before `A05`.
+- **Status:** Planned. See dependencies below.
 - **Depends on:** `A10`.
 - **User outcome:** Readers turn pages comfortably via sideways swipes or edge taps (each independently toggleable), select passages with native Android long-press handles without gesture interference, and follow external `https:` links safely only after explicit destination confirmation.
 - **Observable acceptance criteria:**
@@ -255,7 +255,7 @@ Use the spike's 3–5 engineering day stop-and-assess timebox. Review the eviden
 
 ### A13 — Session continuity, process-death checkpoint recovery, and optional reading conveniences
 
-- **Status:** In progress. Synthetic WebView diagnostics in [`android/candidate-a/`](../../../android/candidate-a/README.md) (`ACCEPT` by `antigravity/gemini-4-hydrogen`, APK SHA-256 `B9A2877A18B3D8E138E13FACB03C36347CF977CAF155F08C2DA3E425AC8B3D78`) passed on Android 16 AVD `leaf-bridge-api36` (API 36) across [reflow/spread fallback, cold-launch vs. task-restore checkpointing, and explicit-only stub translation](#a04-candidate-a-capabilities-2026-12-08); desktop `pnpm check` and `pnpm test` (`28` files, `446` tests) passed unchanged. Physical touch selection vs. swipe pagination, TalkBack, 200% scaling, Android 12, and physical tablet coverage remain pending before `A05`.
+- **Status:** Planned. See dependencies below.
 - **Depends on:** `A10` and `A12`. Choose convenience defaults and placement during implementation. Checkpoint work can proceed independently.
 - **User outcome:** Returning to Leaf after switching apps, locking the screen, or OS background eviction resumes the exact book and saved passage, and readers can tailor **Keep screen awake**, **Full-screen reading**, **Volume-button page turning**, and **Reading brightness** (or **Use system brightness**) to their device.
 - **Observable acceptance criteria:**
@@ -314,7 +314,7 @@ Use the spike's 3–5 engineering day stop-and-assess timebox. Review the eviden
 
 ### A16 — Cloud account Settings UI, manual availability checks, and Reader settings service selector
 
-- **Status:** In progress. Synthetic WebView diagnostics in [`android/candidate-a/`](../../../android/candidate-a/README.md) (`ACCEPT` by `antigravity/gemini-4-hydrogen`, APK SHA-256 `B9A2877A18B3D8E138E13FACB03C36347CF977CAF155F08C2DA3E425AC8B3D78`) passed on Android 16 AVD `leaf-bridge-api36` (API 36) across [reflow/spread fallback, cold-launch vs. task-restore checkpointing, and explicit-only stub translation](#a04-candidate-a-capabilities-2026-12-08); desktop `pnpm check` and `pnpm test` (`28` files, `446` tests) passed unchanged. Physical touch selection vs. swipe pagination, TalkBack, 200% scaling, Android 12, and physical tablet coverage remain pending before `A05`.
+- **Status:** Planned. See dependencies below.
 - **Depends on:** `A07`, `A14` and `A15` for main Settings integration. Add the in-book selector when Reader settings is available.
 - **User outcome:** Readers configure, verify, switch, and remove their five cloud accounts in **Settings** and switch the active service right inside the reader's **Reader settings** sheet without losing their place or seeing desktop-only Ollama controls.
 - **Observable acceptance criteria:**
@@ -347,7 +347,7 @@ Use the spike's 3–5 engineering day stop-and-assess timebox. Review the eviden
 
 ### A18 — End-to-end TalkBack, large system text, Insets/IME, and Android Back hardening
 
-- **Status:** In progress. Synthetic WebView diagnostics in [`android/candidate-a/`](../../../android/candidate-a/README.md) (`ACCEPT` by `antigravity/gemini-4-hydrogen`, APK SHA-256 `B9A2877A18B3D8E138E13FACB03C36347CF977CAF155F08C2DA3E425AC8B3D78`) passed on Android 16 AVD `leaf-bridge-api36` (API 36) across [reflow/spread fallback, cold-launch vs. task-restore checkpointing, and explicit-only stub translation](#a04-candidate-a-capabilities-2026-12-08); desktop `pnpm check` and `pnpm test` (`28` files, `446` tests) passed unchanged. Physical touch selection vs. swipe pagination, TalkBack, 200% scaling, Android 12, and physical tablet coverage remain pending before `A05`.
+- **Status:** Planned. See dependencies below.
 - **Depends on:** `A07`, `A11`, `A13`, `A16`, `A17`.
 - **User outcome:** Readers using TalkBack, large Android font/display scaling, gesture navigation, or hardware keyboards can navigate Home, Library, Reader, Settings, and the translation bottom sheet reliably on both phones and tablets without clipped controls or lost reading positions.
 - **Observable acceptance criteria:**
@@ -359,7 +359,7 @@ Use the spike's 3–5 engineering day stop-and-assess timebox. Review the eviden
 
 ### A19 — Signed personal APK build, upgrade/backup safety, and personal update flow
 
-- **Status:** In progress. Synthetic WebView diagnostics in [`android/candidate-a/`](../../../android/candidate-a/README.md) (`ACCEPT` by `antigravity/gemini-4-hydrogen`, APK SHA-256 `B9A2877A18B3D8E138E13FACB03C36347CF977CAF155F08C2DA3E425AC8B3D78`) passed on Android 16 AVD `leaf-bridge-api36` (API 36) across [reflow/spread fallback, cold-launch vs. task-restore checkpointing, and explicit-only stub translation](#a04-candidate-a-capabilities-2026-12-08); desktop `pnpm check` and `pnpm test` (`28` files, `446` tests) passed unchanged. Physical touch selection vs. swipe pagination, TalkBack, 200% scaling, Android 12, and physical tablet coverage remain pending before `A05`.
+- **Status:** Planned. See dependencies below.
 - **Depends on:** `A06` and `A14` for package integration. Decide the personal APK update path before implementing that part of the story.
 - **User outcome:** The owner can install and upgrade a signed, reproducible personal Leaf APK on Android 12+ devices without losing books, progress, settings, downloaded fonts, or safely handled provider configuration, using the agreed personal update mechanism.
 - **Observable acceptance criteria:**
@@ -372,7 +372,7 @@ Use the spike's 3–5 engineering day stop-and-assess timebox. Review the eviden
 
 ### A20 — Full Android release qualification corpus, privacy sentinel audit, and owner APK handoff
 
-- **Status:** In progress. Synthetic WebView diagnostics in [`android/candidate-a/`](../../../android/candidate-a/README.md) (`ACCEPT` by `antigravity/gemini-4-hydrogen`, APK SHA-256 `B9A2877A18B3D8E138E13FACB03C36347CF977CAF155F08C2DA3E425AC8B3D78`) passed on Android 16 AVD `leaf-bridge-api36` (API 36) across [reflow/spread fallback, cold-launch vs. task-restore checkpointing, and explicit-only stub translation](#a04-candidate-a-capabilities-2026-12-08); desktop `pnpm check` and `pnpm test` (`28` files, `446` tests) passed unchanged. Physical touch selection vs. swipe pagination, TalkBack, 200% scaling, Android 12, and physical tablet coverage remain pending before `A05`.
+- **Status:** Planned. See dependencies below.
 - **Depends on:** `A09`, `A13`, `A15`, `A17`, `A18`, `A19`.
 - **User outcome:** Before relying on Leaf for personal Android reading, the owner receives a signed release APK backed by complete, independently reviewed qualification evidence across all eleven release gates—with controlled tests, live-account runs, and any remaining device/provider gaps stated honestly.
 - **Observable acceptance criteria:**
