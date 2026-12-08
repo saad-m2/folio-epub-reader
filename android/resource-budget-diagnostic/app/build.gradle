@@ -1,0 +1,83 @@
+apply plugin: "com.android.application"
+
+def resolveProofDir = { String propertyName, String envName, String siblingName ->
+    def configured = findProperty(propertyName)
+    if (configured != null && !configured.toString().trim().isEmpty()) {
+        return file(configured.toString().trim())
+    }
+    def envDir = System.getenv(envName)
+    if (envDir != null && !envDir.trim().isEmpty()) {
+        return file(envDir.trim())
+    }
+    // Documented sibling path when co-located under android/
+    return new File(rootProject.projectDir.parentFile, siblingName)
+}
+
+File archiveProofDir = resolveProofDir(
+        "archiveBudgetProofDir",
+        "LEAF_ARCHIVE_BUDGET_PROOF_DIR",
+        "archive-budget-proof"
+).canonicalFile
+File imageProofDir = resolveProofDir(
+        "imageBudgetProofDir",
+        "LEAF_IMAGE_BUDGET_PROOF_DIR",
+        "image-budget-proof"
+).canonicalFile
+
+File archiveScanner = new File(archiveProofDir, "src/org/leafreader/spike/archivebudget/ArchiveBudgetScanner.java")
+File bitmapFactoryAdapter = new File(imageProofDir, "src-android/org/leafreader/spike/imagebudget/android/BitmapFactoryImageAdapter.java")
+
+if (!archiveScanner.isFile() || !bitmapFactoryAdapter.isFile()) {
+    throw new GradleException(
+            "Unable to locate read-only resource-budget proof sources."
+                    + "\n  archiveBudgetProofDir=" + archiveProofDir + " (expected " + archiveScanner + ")"
+                    + "\n  imageBudgetProofDir=" + imageProofDir + " (expected " + bitmapFactoryAdapter + ")"
+                    + "\nPass -ParchiveBudgetProofDir=<path> / -PimageBudgetProofDir=<path>"
+                    + " or set LEAF_ARCHIVE_BUDGET_PROOF_DIR / LEAF_IMAGE_BUDGET_PROOF_DIR."
+    )
+}
+
+android {
+    namespace = "org.leafreader.diagnostic.budget.debug"
+    compileSdk = 36
+    buildToolsVersion = "35.0.0"
+
+    defaultConfig {
+        applicationId = "org.leafreader.diagnostic.budget.debug"
+        minSdk = 31
+        targetSdk = 36
+        versionCode = 1
+        versionName = "0.1.0-diagnostic"
+    }
+
+    compileOptions {
+        sourceCompatibility = JavaVersion.VERSION_17
+        targetCompatibility = JavaVersion.VERSION_17
+    }
+
+    sourceSets {
+        main {
+            // Read-only reuse of the A03 JVM archive-budget scanner and A04 Android image-budget adapter.
+            java.srcDirs += [
+                    new File(archiveProofDir, "src"),
+                    new File(imageProofDir, "src"),
+                    new File(imageProofDir, "src-android")
+            ]
+        }
+    }
+
+    buildTypes {
+        debug {
+            minifyEnabled = false
+        }
+    }
+
+    lint {
+        abortOnError = false
+        checkReleaseBuilds = false
+    }
+}
+
+tasks.withType(JavaCompile).configureEach {
+    options.compilerArgs += ["-Xlint:all", "-Werror"]
+}

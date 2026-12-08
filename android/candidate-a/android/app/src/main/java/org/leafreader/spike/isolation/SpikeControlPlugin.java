@@ -7,11 +7,15 @@ import com.getcapacitor.Plugin;
 import com.getcapacitor.PluginCall;
 import com.getcapacitor.PluginMethod;
 import com.getcapacitor.annotation.CapacitorPlugin;
+import java.util.concurrent.atomic.AtomicInteger;
 
 @CapacitorPlugin(name = "SpikeControl")
 public class SpikeControlPlugin extends Plugin {
+    private final AtomicInteger pingCount = new AtomicInteger();
+
     @PluginMethod
     public void ping(PluginCall call) {
+        pingCount.incrementAndGet();
         JSObject response = new JSObject();
         response.put("ok", true);
         call.resolve(response);
@@ -25,7 +29,8 @@ public class SpikeControlPlugin extends Plugin {
             call.reject("Guarded WebView is not attached.");
             return;
         }
-        GuardedWebViewClient guard = ((ModernBridgeWebView) webView).getGuardClient();
+        ModernBridgeWebView modernWebView = (ModernBridgeWebView) webView;
+        GuardedWebViewClient guard = modernWebView.getGuardClient();
         if (guard == null) {
             call.reject("Navigation and resource guard is not installed.");
             return;
@@ -34,6 +39,8 @@ public class SpikeControlPlugin extends Plugin {
         response.put("ok", true);
         response.put("blockedNavigations", guard.getBlockedNavigations());
         response.put("blockedResources", guard.getBlockedResources());
+        response.put("blockedDownloads", modernWebView.getBlockedDownloads());
+        response.put("pingCount", pingCount.get());
         call.resolve(response);
     }
 }

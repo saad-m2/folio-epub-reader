@@ -6,19 +6,22 @@ import java.io.OutputStream
 import java.net.SocketTimeoutException
 import java.net.URL
 import java.util.Locale
+import java.util.concurrent.Executor
+import java.util.concurrent.LinkedBlockingQueue
+import java.util.concurrent.RejectedExecutionException
+import java.util.concurrent.ScheduledThreadPoolExecutor
+import java.util.concurrent.ThreadFactory
+import java.util.concurrent.ThreadPoolExecutor
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
-import java.util.concurrent.atomic.AtomicReference
 import javax.net.ssl.HttpsURLConnection
 import kotlin.coroutines.coroutineContext
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.TimeoutCancellationException
-import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.asExecutor
 import kotlinx.coroutines.isActive
-import kotlinx.coroutines.runInterruptible
-import kotlinx.coroutines.withTimeout
+import kotlinx.coroutines.suspendCancellableCoroutine
 
 /**
  * Finite bounds for [HttpsProviderTransport].
@@ -169,21 +172,26 @@ internal class PlatformHttpsConnection(
  *   without reading the response body).
  * - No app-level retry: one opener call per request. `Connection: close` and fixed-length streaming
  *   mode for request bodies are mitigations, not a guarantee about platform-internal retries.
- * - Finite connect and read socket timeouts, plus an overall budget used to clamp them. The clamped
- *   socket read timeout bounds a single stalled platform read; the overall budget is not a hard
- *   wall for a slow-drip peer that keeps every read under its timeout.
+ * - Finite connect and read socket timeouts, plus a hard wall-clock overall budget. Every blocking
+ *   phase (connect, TLS handshake, request body write, status/header read, stream open, and each
+ *   body read) runs on [ioDispatcher] while two watchdogs race it: caller-coroutine cancellation
+ *   and a wall-clock deadline. Either watchdog calls [ActiveAbortController.abort], which closes the
+ *   attached stream and disconnects the connection from another thread. A stalled handshake, or a
+ *   slow-drip peer that keeps every read under `readTimeoutMillis`, therefore cannot outlive
+ *   `overallTimeoutMillis`; the caller is released as soon as the abort fires, not when the
+ *   blocking call returns.
+ * - Abort-triggered close/disconnect is offloaded to a two-thread daemon cleanup pool
+ *   (thread-bounded, unbounded request-cleanup queue), so a call that is already cancelled or
+ *   past its deadline never waits on a slow `close()`/`disconnect()`. Normal completion and
+ *   non-abort failures still close deterministically and idempotently.
  * - Bounded streamed response chunks with `Content-Length` preflight, downstream byte cap, and
  *   idempotent deterministic close/disconnect.
- * - Best-effort coroutine cancellation: `withTimeout` plus `runInterruptible` interrupt the worker
- *   thread and run cleanup after the blocking call returns. Thread interruption does not reliably
- *   unblock native TLS/socket reads (measured on JDK 21/Windows: a stalled handshake ignored
- *   interruption until its socket read timeout or the peer closed it), so cancellation of genuinely
- *   blocked native I/O is best effort. DNS and successive connection phases can overrun the budget.
- *   Cleanup itself is synchronous on the caller's context; a production transport must not run
- *   close/disconnect on a timer or UI thread without bounding or offloading it. The controlled
- *   [HttpsConnection] seam remains the testable JVM boundary; the production abort/watchdog decision
- *   is still open.
  * - Privacy-safe failures: raw exception causes, URLs, credentials, and payloads are never retained.
+ *
+ * The measured JVM behavior behind this design is exercised in `HttpsProviderTransportTest`:
+ * cancelling the coroutine or expiring the budget ends a stalled [HttpsURLConnection] handshake
+ * through a cross-thread `disconnect()`. Android runtime behavior, OkHttp, live TLS sessions, and
+ * proxy/DNS behavior remain unverified.
  */
 internal class HttpsProviderTransport(
     private val config: HttpsTransportConfig,
@@ -202,33 +210,50 @@ internal class HttpsProviderTransport(
         nanoTimeSource = System::nanoTime,
     )
 
+    private val ioExecutor: Executor by lazy { ioDispatcher.asExecutor() }
+
+    /**
+     * Two-thread daemon dispatcher for abort-triggered cleanup.
+     *
+     * Concurrency is bounded to [CLEANUP_THREADS] worker threads while extra tasks wait in the
+     * queue instead of blocking the cancelling coroutine, the deadline watchdog, or the blocked I/O
+     * worker. Threads time out when idle and are daemons, so they never keep a JVM alive.
+     */
+    private val cleanupExecutor: ThreadPoolExecutor by lazy {
+        ThreadPoolExecutor(
+            CLEANUP_THREADS,
+            CLEANUP_THREADS,
+            CLEANUP_KEEP_ALIVE_SECONDS,
+            TimeUnit.SECONDS,
+            LinkedBlockingQueue<Runnable>(),
+            daemonThreadFactory("leaf-https-cleanup"),
+        ).apply { allowCoreThreadTimeOut(true) }
+    }
+
+    /**
+     * Single daemon timer for hard wall-clock deadlines. Deliberately separate from
+     * [cleanupExecutor]: a slow `disconnect()` must never delay the next deadline firing.
+     */
+    private val deadlineScheduler: ScheduledThreadPoolExecutor by lazy {
+        ScheduledThreadPoolExecutor(1, daemonThreadFactory("leaf-https-deadline")).apply {
+            removeOnCancelPolicy = true
+        }
+    }
+
     override suspend fun execute(request: ProviderRequest): ProviderTransportResponse {
-        coroutineContext.ensureActive()
+        if (!coroutineContext.isActive) {
+            throw sanitizedCancellation()
+        }
         val validated = VendorEndpointPolicy.validate(request)
         val deadlineNanos = nanoTimeSource() + TimeUnit.MILLISECONDS.toNanos(config.overallTimeoutMillis)
-
-        val connectionRef = AtomicReference<HttpsConnection?>(null)
-        val responseStreamRef = AtomicReference<InputStream?>(null)
-        val closedBeforeHandOff = AtomicBoolean(false)
-        var ownershipTransferred = false
-
-        fun abortBeforeHandOff() {
-            if (ownershipTransferred) return
-            if (!closedBeforeHandOff.compareAndSet(false, true)) return
-            closeQuietly(responseStreamRef.get())
-            disconnectQuietly(connectionRef.get())
-        }
+        val controller = ActiveAbortController(cleanupExecutor)
+        var handedOff = false
 
         try {
-            val acquired = runCancellableIo(
-                deadlineNanos = deadlineNanos,
-                onAbort = ::abortBeforeHandOff,
-            ) {
-                val conn = connectionOpener.open(validated.url)
-                connectionRef.set(conn)
-                if (closedBeforeHandOff.get()) {
-                    disconnectQuietly(conn)
-                    throw sanitizedCancellation()
+            val acquired = runAbortableIo(deadlineNanos, controller) {
+                val connection = connectionOpener.open(validated.url)
+                if (!controller.attachConnection(connection)) {
+                    throw controller.abortFailure()
                 }
 
                 val remainingMs = remainingMillis(deadlineNanos)
@@ -236,31 +261,31 @@ internal class HttpsProviderTransport(
                     throw ProviderProtocolFailure(AdapterFailureCode.TIMEOUT)
                 }
 
-                conn.instanceFollowRedirects = false
-                conn.useCaches = false
-                conn.doInput = true
-                conn.requestMethod = validated.method
-                conn.connectTimeout = clampTimeout(config.connectTimeoutMillis, remainingMs)
-                conn.readTimeout = clampTimeout(config.readTimeoutMillis, remainingMs)
-                conn.setRequestProperty("Connection", "close")
-                conn.setRequestProperty("Accept-Encoding", "identity")
+                connection.instanceFollowRedirects = false
+                connection.useCaches = false
+                connection.doInput = true
+                connection.requestMethod = validated.method
+                connection.connectTimeout = clampTimeout(config.connectTimeoutMillis, remainingMs)
+                connection.readTimeout = clampTimeout(config.readTimeoutMillis, remainingMs)
+                connection.setRequestProperty("Connection", "close")
+                connection.setRequestProperty("Accept-Encoding", "identity")
                 for ((name, value) in validated.headers) {
-                    conn.setRequestProperty(name, value)
+                    connection.setRequestProperty(name, value)
                 }
 
                 val bodyBytes = validated.bodyBytes
                 if (bodyBytes != null) {
-                    conn.doOutput = true
-                    conn.setFixedLengthStreamingMode(bodyBytes.size)
-                    conn.openOutputStream().use { out ->
+                    connection.doOutput = true
+                    connection.setFixedLengthStreamingMode(bodyBytes.size)
+                    connection.openOutputStream().use { out ->
                         out.write(bodyBytes)
                         out.flush()
                     }
                 } else {
-                    conn.doOutput = false
+                    connection.doOutput = false
                 }
 
-                val status = conn.getResponseCode()
+                val status = connection.getResponseCode()
                 if (status !in 200..599) {
                     throw ProviderProtocolFailure(AdapterFailureCode.NETWORK)
                 }
@@ -268,53 +293,49 @@ internal class HttpsProviderTransport(
                     throw ProviderProtocolFailure(AdapterFailureCode.NETWORK)
                 }
 
-                val headers = normalizeResponseHeaders(conn.getHeaderFields())
+                val headers = normalizeResponseHeaders(connection.getHeaderFields())
                 if (hasOversizedContentLength(headers, config.maxResponseBytes)) {
                     throw ProviderProtocolFailure(AdapterFailureCode.INVALID_OUTPUT)
                 }
 
                 val stream = if (status >= 400) {
-                    conn.openErrorStream()
+                    connection.openErrorStream()
                 } else {
-                    conn.openInputStream()
+                    connection.openInputStream()
                 }
-                responseStreamRef.set(stream)
-                if (closedBeforeHandOff.get()) {
-                    closeQuietly(stream)
-                    disconnectQuietly(conn)
-                    throw sanitizedCancellation()
+                if (!controller.attachStream(stream)) {
+                    throw controller.abortFailure()
                 }
 
-                Triple(conn, status, Pair(headers, stream))
+                AcquiredResponse(status = status, headers = headers, stream = stream)
             }
 
             if (!coroutineContext.isActive) {
                 throw sanitizedCancellation()
             }
-            val (conn, status, headersAndStream) = acquired
-            val (headers, stream) = headersAndStream
+
             val body = HttpsResponseBody(
-                connection = conn,
-                stream = stream,
+                controller = controller,
+                stream = acquired.stream,
                 deadlineNanos = deadlineNanos,
                 chunkSizeBytes = config.chunkSizeBytes,
                 maxResponseBytes = config.maxResponseBytes,
             )
-            ownershipTransferred = true
+            handedOff = true
             return ProviderTransportResponse(
-                status = status,
-                headers = headers,
+                status = acquired.status,
+                headers = acquired.headers,
                 body = body,
             )
         } finally {
-            if (!ownershipTransferred) {
-                abortBeforeHandOff()
+            if (!handedOff) {
+                controller.closeNow()
             }
         }
     }
 
     private inner class HttpsResponseBody(
-        private val connection: HttpsConnection,
+        private val controller: ActiveAbortController,
         private val stream: InputStream?,
         private val deadlineNanos: Long,
         private val chunkSizeBytes: Int,
@@ -324,8 +345,12 @@ internal class HttpsProviderTransport(
         private var totalBytesRead = 0
 
         override suspend fun readChunk(): ByteArray? {
-            coroutineContext.ensureActive()
+            if (!coroutineContext.isActive) {
+                controller.abort(AbortReason.CANCELLED)
+                throw sanitizedCancellation()
+            }
             if (closed.get()) return null
+            if (controller.isAborted()) throw controller.abortFailure()
             val activeStream = stream
             if (activeStream == null) {
                 close()
@@ -341,19 +366,21 @@ internal class HttpsProviderTransport(
                 chunkSizeBytes
             }
 
-            val chunk = runCancellableIo(
-                deadlineNanos = deadlineNanos,
-                onAbort = ::close,
-            ) {
-                val buffer = ByteArray(maxToRead)
-                val read = activeStream.read(buffer, 0, buffer.size)
-                if (read < 0) {
-                    null
-                } else if (read == buffer.size) {
-                    buffer
-                } else {
-                    buffer.copyOf(read)
+            val chunk = try {
+                runAbortableIo(deadlineNanos, controller) {
+                    val buffer = ByteArray(maxToRead)
+                    val read = activeStream.read(buffer, 0, buffer.size)
+                    when {
+                        read < 0 -> null
+                        read == buffer.size -> buffer
+                        else -> buffer.copyOf(read)
+                    }
                 }
+            } catch (failure: Exception) {
+                // Abort-owned cleanups are already scheduled; close() is a no-op for them and the
+                // deterministic close for a non-abort failure.
+                close()
+                throw failure
             }
 
             if (chunk == null) {
@@ -371,71 +398,140 @@ internal class HttpsProviderTransport(
 
         override fun close() {
             if (!closed.compareAndSet(false, true)) return
-            closeQuietly(stream)
-            disconnectQuietly(connection)
+            controller.closeNow()
         }
     }
 
     /**
-     * Runs [block] on [ioDispatcher] under the remaining budget.
+     * Runs [block] on [ioDispatcher] and races it against caller cancellation and the remaining
+     * wall-clock budget.
      *
-     * `withTimeout` cancels the child and `runInterruptible` interrupts the worker, but a native
-     * socket read that ignores interruption only returns when its socket read timeout or the peer
-     * unblocks it. The `catch` cleanup therefore runs *after* the blocking call returns; this is
-     * deterministic cleanup, not a prompt native-I/O cancellation or a hard wall-clock deadline.
-     * The controlled [HttpsConnection] seam is the JVM-testable boundary; the production abort
-     * mechanism remains an open decision.
+     * The blocking call is never awaited after an abort: the coroutine is resumed by the cancelling
+     * job or by [raceWorker]'s deadline watchdog, while the abandoned worker thread unwinds only
+     * when `abort()` unblocks it. Cleanup for abort paths is scheduled on [cleanupExecutor];
+     * non-abort failures leave deterministic cleanup to the caller.
      */
-    private suspend fun <T> runCancellableIo(
+    private suspend fun <T> runAbortableIo(
         deadlineNanos: Long,
-        onAbort: () -> Unit,
+        controller: ActiveAbortController,
         block: () -> T,
     ): T {
-        coroutineContext.ensureActive()
+        if (!coroutineContext.isActive) {
+            controller.abort(AbortReason.CANCELLED)
+            throw sanitizedCancellation()
+        }
+        if (controller.isAborted()) {
+            throw controller.abortFailure()
+        }
         val remainingMs = remainingMillis(deadlineNanos)
         if (remainingMs <= 0L) {
-            onAbort()
+            controller.abort(AbortReason.DEADLINE)
             throw ProviderProtocolFailure(AdapterFailureCode.TIMEOUT)
         }
 
         return try {
-            withTimeout(remainingMs) {
-                runInterruptible(ioDispatcher, block)
-            }
-        } catch (_: TimeoutCancellationException) {
-            onAbort()
-            if (!coroutineContext.isActive) {
-                throw sanitizedCancellation()
-            }
-            throw ProviderProtocolFailure(AdapterFailureCode.TIMEOUT)
+            raceWorker(remainingMs, controller, block)
         } catch (_: CancellationException) {
-            onAbort()
+            controller.abort(AbortReason.CANCELLED)
             throw sanitizedCancellation()
         } catch (_: SocketTimeoutException) {
-            onAbort()
+            controller.abort(AbortReason.DEADLINE)
             if (!coroutineContext.isActive) {
                 throw sanitizedCancellation()
             }
             throw ProviderProtocolFailure(AdapterFailureCode.TIMEOUT)
         } catch (failure: ProviderProtocolFailure) {
-            onAbort()
+            if (!coroutineContext.isActive) {
+                controller.abort(AbortReason.CANCELLED)
+                throw sanitizedCancellation()
+            }
             throw failure
-        } catch (failure: IOException) {
-            onAbort()
-            if (!coroutineContext.isActive) {
-                throw sanitizedCancellation()
-            }
-            if (remainingMillis(deadlineNanos) <= 0L) {
-                throw ProviderProtocolFailure(AdapterFailureCode.TIMEOUT)
-            }
-            throw ProviderProtocolFailure(AdapterFailureCode.NETWORK)
-        } catch (failure: Exception) {
-            onAbort()
-            if (!coroutineContext.isActive) {
-                throw sanitizedCancellation()
-            }
-            throw ProviderProtocolFailure(AdapterFailureCode.NETWORK)
+        } catch (_: IOException) {
+            throwTransportFailure(deadlineNanos, controller)
+        } catch (_: Exception) {
+            throwTransportFailure(deadlineNanos, controller)
         }
+    }
+
+    /**
+     * Submits [block] to the I/O executor and completes the continuation with the first of: the
+     * worker result, caller cancellation, or the wall-clock deadline.
+     */
+    private suspend fun <T> raceWorker(
+        remainingMs: Long,
+        controller: ActiveAbortController,
+        block: () -> T,
+    ): T = suspendCancellableCoroutine { continuation ->
+        val settled = AtomicBoolean(false)
+
+        val watchdog = deadlineScheduler.schedule(
+            {
+                if (settled.compareAndSet(false, true)) {
+                    controller.abort(AbortReason.DEADLINE)
+                    continuation.resumeWith(
+                        Result.failure(ProviderProtocolFailure(AdapterFailureCode.TIMEOUT)),
+                    )
+                }
+            },
+            remainingMs,
+            TimeUnit.MILLISECONDS,
+        )
+
+        continuation.invokeOnCancellation {
+            watchdog.cancel(false)
+            if (settled.compareAndSet(false, true)) {
+                controller.abort(AbortReason.CANCELLED)
+            }
+        }
+
+        val worker = Runnable {
+            if (settled.get()) return@Runnable
+            try {
+                val value = block()
+                if (settled.compareAndSet(false, true)) {
+                    watchdog.cancel(false)
+                    continuation.resumeWith(Result.success(value))
+                }
+            } catch (failure: Throwable) {
+                if (settled.compareAndSet(false, true)) {
+                    watchdog.cancel(false)
+                    continuation.resumeWith(Result.failure(failure))
+                } else if (failure is Error) {
+                    throw failure
+                }
+            }
+        }
+
+        try {
+            ioExecutor.execute(worker)
+        } catch (_: RejectedExecutionException) {
+            if (settled.compareAndSet(false, true)) {
+                watchdog.cancel(false)
+                continuation.resumeWith(
+                    Result.failure(ProviderProtocolFailure(AdapterFailureCode.NETWORK)),
+                )
+            }
+        }
+    }
+
+    /**
+     * Normalizes a worker-thrown I/O failure and aborts when the deadline or caller cancellation
+     * actually explains it. Re-checks state so a cancellation that raced the worker still surfaces
+     * as a sanitized cancellation rather than a network error.
+     */
+    private suspend fun throwTransportFailure(
+        deadlineNanos: Long,
+        controller: ActiveAbortController,
+    ): Nothing {
+        if (!coroutineContext.isActive) {
+            controller.abort(AbortReason.CANCELLED)
+            throw sanitizedCancellation()
+        }
+        if (remainingMillis(deadlineNanos) <= 0L) {
+            controller.abort(AbortReason.DEADLINE)
+            throw controller.abortFailure()
+        }
+        throw ProviderProtocolFailure(AdapterFailureCode.NETWORK)
     }
 
     private fun remainingMillis(deadlineNanos: Long): Long {
@@ -502,24 +598,158 @@ internal class HttpsProviderTransport(
         }
         return normalized > limitText
     }
+}
 
-    private fun sanitizedCancellation(): CancellationException = CancellationException("cancelled")
+private const val CLEANUP_THREADS = 2
+private const val CLEANUP_KEEP_ALIVE_SECONDS = 15L
 
-    private fun closeQuietly(stream: InputStream?) {
-        if (stream == null) return
-        try {
-            stream.close()
-        } catch (_: Exception) {
-            // Non-masking safe close policy; JVM Errors are not caught.
+private fun daemonThreadFactory(name: String): ThreadFactory = ThreadFactory { runnable ->
+    Thread(runnable, name).apply {
+        isDaemon = true
+        priority = Thread.NORM_PRIORITY
+    }
+}
+
+private fun sanitizedCancellation(): CancellationException = CancellationException("cancelled")
+
+/**
+ * Which watchdog caused an abort. Keeps the normalized failure deterministic: caller cancellation
+ * always surfaces as a fresh sanitized [CancellationException], an expired hard deadline as a
+ * [ProviderProtocolFailure] with [AdapterFailureCode.TIMEOUT].
+ */
+private enum class AbortReason { CANCELLED, DEADLINE }
+
+/**
+ * Thread-safe owner of the single connection and response stream one request has attached.
+ *
+ * Exactly one terminal transition can win, at most once: [abort] (asynchronous cleanup for
+ * cancellation or a hard deadline) or [closeNow] (deterministic synchronous cleanup for normal
+ * completion and non-abort failures). Because both transitions capture and clear the references
+ * under the same lock that [attachConnection] and [attachStream] use, `closeQuietly(stream)` and
+ * `disconnectQuietly(connection)` run at most once per attached resource.
+ *
+ * An attach that loses the race against a terminal transition never installs its resource: it hands
+ * that resource to the same bounded cleanup pool instead, so an open-after-cancel or
+ * open-after-timeout cannot leak a socket, and the late caller fails cleanly through
+ * [abortFailure]. Cleanup for abort paths is never run on the cancelling thread or the watchdog.
+ */
+private class ActiveAbortController(
+    private val cleanupExecutor: Executor,
+) {
+    private val lock = Any()
+    private var completed = false
+    private var abortReason: AbortReason? = null
+    private var connection: HttpsConnection? = null
+    private var stream: InputStream? = null
+
+    /** Returns `false` when the controller already completed and the resource was disposed. */
+    fun attachConnection(connection: HttpsConnection): Boolean {
+        val attached = synchronized(lock) {
+            if (completed) {
+                false
+            } else {
+                this.connection = connection
+                true
+            }
+        }
+        if (!attached) {
+            scheduleCleanup(stream = null, connection = connection)
+        }
+        return attached
+    }
+
+    /** Returns `false` when the controller already completed and the stream was disposed. */
+    fun attachStream(stream: InputStream?): Boolean {
+        val attached = synchronized(lock) {
+            if (completed) {
+                false
+            } else {
+                this.stream = stream
+                true
+            }
+        }
+        if (!attached) {
+            scheduleCleanup(stream = stream, connection = null)
+        }
+        return attached
+    }
+
+    /** Idempotent abort: schedules close/disconnect at most once and never blocks the caller. */
+    fun abort(reason: AbortReason): Boolean {
+        val captured = synchronized(lock) {
+            if (completed) return false
+            completed = true
+            abortReason = reason
+            val resources = stream to connection
+            stream = null
+            connection = null
+            resources
+        }
+        scheduleCleanup(captured.first, captured.second)
+        return true
+    }
+
+    /** Idempotent deterministic cleanup for non-abort completion and failure paths. */
+    fun closeNow(): Boolean {
+        val captured = synchronized(lock) {
+            if (completed) return false
+            completed = true
+            val resources = stream to connection
+            stream = null
+            connection = null
+            resources
+        }
+        closeQuietly(captured.first)
+        disconnectQuietly(captured.second)
+        return true
+    }
+
+    fun isAborted(): Boolean = synchronized(lock) { abortReason != null }
+
+    fun abortFailure(): Exception = synchronized(lock) {
+        if (abortReason == AbortReason.DEADLINE) {
+            ProviderProtocolFailure(AdapterFailureCode.TIMEOUT)
+        } else {
+            sanitizedCancellation()
         }
     }
 
-    private fun disconnectQuietly(connection: HttpsConnection?) {
-        if (connection == null) return
+    private fun scheduleCleanup(stream: InputStream?, connection: HttpsConnection?) {
+        if (stream == null && connection == null) return
+        val cleanup = Runnable {
+            closeQuietly(stream)
+            disconnectQuietly(connection)
+        }
         try {
-            connection.disconnect()
-        } catch (_: Exception) {
-            // Non-masking safe close policy; JVM Errors are not caught.
+            cleanupExecutor.execute(cleanup)
+        } catch (_: RejectedExecutionException) {
+            // The executor has an unbounded queue and is never shut down; this defensive fallback
+            // still keeps cleanup off the cancelling thread and still runs it once.
+            Thread(cleanup, "leaf-https-cleanup-fallback").apply { isDaemon = true }.start()
         }
     }
 }
+
+private fun closeQuietly(stream: InputStream?) {
+    if (stream == null) return
+    try {
+        stream.close()
+    } catch (_: Exception) {
+        // Non-masking safe close policy; JVM Errors are not caught.
+    }
+}
+
+private fun disconnectQuietly(connection: HttpsConnection?) {
+    if (connection == null) return
+    try {
+        connection.disconnect()
+    } catch (_: Exception) {
+        // Non-masking safe close policy; JVM Errors are not caught.
+    }
+}
+
+private data class AcquiredResponse(
+    val status: Int,
+    val headers: Map<String, String>,
+    val stream: InputStream?,
+)

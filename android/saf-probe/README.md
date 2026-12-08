@@ -1,6 +1,6 @@
 # Android SAF Probe (`android/saf-probe`)
 
-Status as of 2026-12-07. Independent static re-review and Android 16 AVD verification passed for both debug APKs. The spike branch publishes the reviewed two-APK diagnostic.
+Status as of 2026-12-08. Independent static review and Android 16 AVD verification passed for both debug APKs, including the 2026-12-08 `ACTION_VIEW`/`ACTION_SEND` temporary-grant and content-matched re-pick recovery extension.
 
 ## Purpose
 
@@ -83,9 +83,7 @@ In scope:
 
 Out of scope (pending, intentionally not claimed here):
 
-- Cross-UID grant recovery/re-pick flows beyond the distinct-client persist/reopen/release
-  observation, cross-UID revocation, and real cross-UID provider behavior.
-- `ACTION_VIEW` / `ACTION_SEND` entry points.
+- Cross-UID revocation and real cross-UID provider behavior.
 - Real Android providers (device storage, removable storage, cloud providers).
 - Physical-device reboot, broader device coverage, and transactional storage/session deletion.
 
@@ -103,10 +101,18 @@ Out of scope (pending, intentionally not claimed here):
 - The distinct debug client (`org.leafreader.spike.saf.consumer`) uses the shared read-only
   persistence flow and declares zero permissions. Its direct probe checks access to the three
   fixed fixture URIs and reports whether Android denies each read.
-- The distinct debug client declares a narrowly scoped package-visibility `<queries>` entry for the
-  synthetic provider authority (`android:authorities="org.leafreader.spike.saf"`) only; no
-  permission is declared. This keeps provider resolution ahead of OS permission checks and
-  preserves strict `DocumentsContract.isDocumentUri` synthetic-URI validation.
+- The same-UID app also declares `SafTempShareProvider` (`android:exported=true`,
+  `android:grantUriPermissions=true`, `android:authorities="org.leafreader.spike.saf.temp"`,
+  `android:readPermission="android.permission.MANAGE_DOCUMENTS"`) to issue non-persistable
+  temporary read-only URI grants (`FLAG_GRANT_READ_URI_PERMISSION` only) via `ACTION_VIEW` and
+  `ACTION_SEND` for cross-UID recovery testing without persistence on the temp URI.
+- The distinct debug client (`org.leafreader.spike.saf.consumer`) declares `ACTION_VIEW` and
+  `ACTION_SEND` intent filters (`mimeType="application/epub+zip"`) plus narrowly scoped
+  package-visibility `<queries>` entries for only the two synthetic authorities
+  (`org.leafreader.spike.saf` and `org.leafreader.spike.saf.temp`), with no storage permissions.
+  This keeps provider resolution ahead of OS permission checks, rejects untrusted authorities, and
+  preserves strict `DocumentsContract.isDocumentUri` synthetic-URI validation for recovery via
+  `ACTION_OPEN_DOCUMENT`.
 - The provider root document summary is intentionally neutral: "Synthetic SAF probe collection; no
   real books are served."
 - No app-private copy of selected bytes is made; reads stream from the pipe and are discarded.
@@ -216,6 +222,29 @@ The debug APKs are written to:
 - **Same-UID regression** passed for launcher, hidden cross-app controls, picker cancel, single
   and multi pick, all three byte boundaries, persisted grant release, and cleanup. Both credential-
   protected private app directories contained zero files after the run.
+- **2026-12-08 Temporary-grant `ACTION_VIEW` / `ACTION_SEND` & content-matched re-pick recovery
+  (`SafTempShareProvider`, `SafToyCatalog`):**
+  - Offline debug build passed (`BUILD SUCCESSFUL in 19s`, JDK 21 + Android SDK 36 + Gradle 8.14.3):
+    `app-debug.apk` (69,321 bytes, SHA-256
+    `19FC21D8C84206D1DBEC5724BA54F9F0A6C6DBF418107EA5AE6043E2698A7C35`) and `consumer-debug.apk`
+    (79,825 bytes, SHA-256 `4FFB1F50972ECD317E3EEC6BBAB958A2D3AD7609F1B987DCCF36A4E01B5F52D0`).
+  - `aapt2` manifest/resource inspection confirmed zero `uses-permission`, `allowBackup=false`,
+    `SafTempShareProvider` (`org.leafreader.spike.saf.temp`), consumer `VIEW`/`SEND` intent filters
+    and two-authority `<queries>`, and all recovery/sender controls (`btn_send_temp_view`,
+    `btn_send_temp_send`, `btn_probe_temp`, `btn_recover_repick`) in shared `activity_main`.
+  - Independent read-only review (`opencode/big-pickle`) returned **`ACCEPT`** (0 blockers, 0 majors).
+  - Android 16 AVD (`leaf-bridge-api36`, API 36) cross-UID verification passed end-to-end: distinct
+    UIDs (`10156` / `10157`); baseline direct-probe denials across both doc and temp URIs; both
+    `ACTION_VIEW` and `ACTION_SEND` temporary read-only grants (`offered_read=1`,
+    `offered_persistable=0`, `persisted=0`, `needs_repick=1`, 103 bytes); mismatch rejection on
+    `Saf Probe Toy Exact 64KiB.epub` without persisting (`persisted=0x0` in `dumpsys activity
+    permissions`); cancel preserves pending recovery; matching single-pass SHA-256 `ACTION_OPEN_DOCUMENT`
+    re-pick persists `org.leafreader.spike.saf` document grant (`temp_persisted=0`); `force-stop` and
+    cold relaunch (`PID` `3233 -> 3918` on VIEW, `3918 -> 4353` on SEND) drops temporary access,
+    denies direct temp URIs, and reopens the persisted document grant; release leaves zero grants;
+    untrusted incoming `VIEW`/`SEND` URIs are rejected; same-UID single pick/release passes; zero
+    files exist in either credential-protected app-private directory. Evidence under
+    [`release-artifacts/android-spike/a02-temp-grant-recovery-2026-12-08/`](../../release-artifacts/android-spike/a02-temp-grant-recovery-2026-12-08/).
 
 ## Distinct cross-UID debug client (`org.leafreader.spike.saf.consumer`)
 
@@ -324,7 +353,6 @@ cleaned up; no bytes are copied and no permission bypass or exploit path is used
 
 ## A02 remainder
 
-A02 still requires real-provider and physical-device coverage (including reboot),
-`ACTION_VIEW` and `ACTION_SEND` flows, same-stream content identity, and transactional
-erasure with session invalidation and late-write rejection. Refer to the Android delivery
-ledger in the spike checkout for evidence and gate status.
+A02 still requires real-provider and physical-device coverage (including reboot with third-party
+providers), cross-UID revocation, and transactional erasure with session invalidation and late-write
+rejection. Refer to the Android delivery ledger in the spike checkout for evidence and gate status.

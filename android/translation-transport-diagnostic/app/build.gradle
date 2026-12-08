@@ -1,0 +1,76 @@
+apply plugin: "com.android.application"
+apply plugin: "org.jetbrains.kotlin.android"
+
+import org.jetbrains.kotlin.gradle.tasks.KotlinCompile
+
+def resolveAdapterProofDir = {
+    def configured = findProperty("translationAdapterProofDir")
+    if (configured != null && !configured.toString().trim().isEmpty()) {
+        return file(configured.toString().trim())
+    }
+    def envDir = System.getenv("LEAF_TRANSLATION_ADAPTER_PROOF_DIR")
+    if (envDir != null && !envDir.trim().isEmpty()) {
+        return file(envDir.trim())
+    }
+    // Documented sibling path when co-located under android/
+    return new File(rootProject.projectDir.parentFile, "translation-adapter-proof")
+}
+
+File proofDir = resolveAdapterProofDir().canonicalFile
+File proofKotlinSrc = new File(proofDir, "src/main/kotlin")
+
+if (!new File(proofKotlinSrc, "org/leafreader/translation/adapters/HttpsProviderTransport.kt").isFile()) {
+    throw new GradleException(
+            "Unable to locate read-only translation-adapter-proof Kotlin sources under: " + proofDir
+                    + ". Pass -PtranslationAdapterProofDir=<path/to/android/translation-adapter-proof> "
+                    + "or set LEAF_TRANSLATION_ADAPTER_PROOF_DIR."
+    )
+}
+
+android {
+    namespace = "org.leafreader.diagnostic.transport.debug"
+    compileSdk = 36
+    buildToolsVersion = "35.0.0"
+
+    defaultConfig {
+        applicationId = "org.leafreader.diagnostic.transport.debug"
+        minSdk = 31
+        targetSdk = 36
+        versionCode = 1
+        versionName = "0.1.0-diagnostic"
+    }
+
+    compileOptions {
+        sourceCompatibility = JavaVersion.VERSION_17
+        targetCompatibility = JavaVersion.VERSION_17
+    }
+
+    sourceSets {
+        main {
+            // Read-only reuse of the accepted A15/A16/A17 adapter proof Kotlin sources.
+            java.srcDirs += [proofKotlinSrc]
+        }
+    }
+
+    buildTypes {
+        debug {
+            minifyEnabled = false
+        }
+    }
+
+    lint {
+        abortOnError = false
+        checkReleaseBuilds = false
+    }
+}
+
+tasks.withType(KotlinCompile).configureEach {
+    kotlinOptions {
+        jvmTarget = "17"
+    }
+}
+
+dependencies {
+    implementation("org.jetbrains.kotlinx:kotlinx-coroutines-core:1.9.0")
+    implementation("com.google.code.gson:gson:2.11.0")
+}

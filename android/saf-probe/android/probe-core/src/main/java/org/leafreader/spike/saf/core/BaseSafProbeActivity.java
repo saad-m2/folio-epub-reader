@@ -3,11 +3,13 @@ package org.leafreader.spike.saf.core;
 import android.app.Activity;
 import android.content.ActivityNotFoundException;
 import android.content.ClipData;
+import android.content.ComponentName;
 import android.content.ContentResolver;
 import android.content.Intent;
 import android.content.UriPermission;
 import android.content.pm.PackageManager;
 import android.net.Uri;
+import android.os.Build;
 import android.os.Bundle;
 import android.os.CancellationSignal;
 import android.os.OperationCanceledException;
@@ -18,6 +20,8 @@ import android.widget.Button;
 import android.widget.TextView;
 
 import java.io.IOException;
+import java.security.MessageDigest;
+import java.security.NoSuchAlgorithmException;
 import java.util.ArrayList;
 import java.util.LinkedHashSet;
 import java.util.List;
@@ -38,12 +42,19 @@ import java.util.concurrent.atomic.AtomicInteger;
  * and (in cross-UID consumer mode) direct before-grant/post-release access probing,
  * persisted-grant reopen across process restart, and honest reporting of active
  * temporary URI grants after persisted-grant release.
+ *
+ * <p>In cross-UID consumer mode the shared activity also receives synthetic
+ * {@link Intent#ACTION_VIEW} / {@link Intent#ACTION_SEND} temporary read-only URI grants,
+ * probes them with a bounded SHA-256 content digest, and recovers access by re-picking the
+ * matching original document through the synthetic provider.
  */
 public abstract class BaseSafProbeActivity extends Activity {
 
     private static final int REQUEST_CODE_OPEN_SINGLE = 101;
 
     private static final int REQUEST_CODE_OPEN_MULTIPLE = 102;
+
+    private static final int REQUEST_CODE_RECOVER_REPICK = 103;
 
     private static final int MAX_MULTI_SELECTION = 8;
 
@@ -66,6 +77,8 @@ public abstract class BaseSafProbeActivity extends Activity {
 
     private TextView statusText;
 
+    private PendingTempRecovery pendingTempRecovery;
+
     protected abstract boolean isCrossUidConsumer();
 
     @Override
@@ -78,11 +91,17 @@ public abstract class BaseSafProbeActivity extends Activity {
         Button pickMultiButton = findViewById(R.id.btn_pick_multi);
         Button reopenPersistedButton = findViewById(R.id.btn_reopen_persisted);
         Button releaseGrantsButton = findViewById(R.id.btn_release_grants);
+        Button sendTempViewButton = findViewById(R.id.btn_send_temp_view);
+        Button sendTempSendButton = findViewById(R.id.btn_send_temp_send);
+        Button probeTempButton = findViewById(R.id.btn_probe_temp);
+        Button recoverRepickButton = findViewById(R.id.btn_recover_repick);
         statusText = findViewById(R.id.tv_status);
 
         if (isCrossUidConsumer()) {
             probeDirectButton.setVisibility(View.VISIBLE);
             reopenPersistedButton.setVisibility(View.VISIBLE);
+            probeTempButton.setVisibility(View.VISIBLE);
+            recoverRepickButton.setVisibility(View.VISIBLE);
             probeDirectButton.setOnClickListener(new View.OnClickListener() {
                 @Override
                 public void onClick(View view) {
@@ -95,10 +114,39 @@ public abstract class BaseSafProbeActivity extends Activity {
                     reopenPersistedGrantsAsync();
                 }
             });
+            probeTempButton.setOnClickListener(new View.OnClickListener() {
+                @Override
+                public void onClick(View view) {
+                    probeTempAccessAsync();
+                }
+            });
+            recoverRepickButton.setOnClickListener(new View.OnClickListener() {
+                @Override
+                public void onClick(View view) {
+                    recoverTempGrantByRepick();
+                }
+            });
         } else {
             probeDirectButton.setVisibility(View.GONE);
             reopenPersistedButton.setVisibility(View.GONE);
+            probeTempButton.setVisibility(View.GONE);
+            recoverRepickButton.setVisibility(View.GONE);
         }
+
+        sendTempViewButton.setVisibility(isCrossUidConsumer() ? View.GONE : View.VISIBLE);
+        sendTempSendButton.setVisibility(isCrossUidConsumer() ? View.GONE : View.VISIBLE);
+        sendTempViewButton.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View view) {
+                sendTempViewUri();
+            }
+        });
+        sendTempSendButton.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View view) {
+                sendTempSendUri();
+            }
+        });
 
         pickSingleButton.setOnClickListener(new View.OnClickListener() {
             @Override
@@ -118,6 +166,19 @@ public abstract class BaseSafProbeActivity extends Activity {
                 releaseDiagnosticGrantsAsync();
             }
         });
+
+        if (savedInstanceState == null && isCrossUidConsumer()) {
+            handleIncomingTempIntent(getIntent());
+        }
+    }
+
+    @Override
+    protected void onNewIntent(Intent intent) {
+        super.onNewIntent(intent);
+        setIntent(intent);
+        if (isCrossUidConsumer()) {
+            handleIncomingTempIntent(intent);
+        }
     }
 
     @Override
@@ -150,9 +211,146 @@ public abstract class BaseSafProbeActivity extends Activity {
         }
     }
 
+    private void sendTempViewUri() {
+        final Uri tempUri = SafFixtureIdentity.buildCanonicalTempUri(SafFixtureIdentity.DOC_ID_SMALL);
+        Intent intent = new Intent(Intent.ACTION_VIEW);
+        intent.setDataAndType(tempUri, SafFixtureIdentity.DOCUMENTS_MIME_TYPE);
+        intent.setComponent(new ComponentName(
+            SafFixtureIdentity.CONSUMER_PACKAGE,
+            SafFixtureIdentity.CONSUMER_ACTIVITY_CLASS
+        ));
+        intent.setClipData(ClipData.newRawUri("saf-probe-temp-view", tempUri));
+        intent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+        try {
+            startActivity(intent);
+            setStatusDirect("STATUS_TEMP_SENT action=VIEW");
+        } catch (ActivityNotFoundException | SecurityException exception) {
+            setStatusDirect("STATUS_TEMP_SEND_FAILED action=VIEW");
+        }
+    }
+
+    private void sendTempSendUri() {
+        final Uri tempUri = SafFixtureIdentity.buildCanonicalTempUri(SafFixtureIdentity.DOC_ID_SMALL);
+        Intent intent = new Intent(Intent.ACTION_SEND);
+        intent.setComponent(new ComponentName(
+            SafFixtureIdentity.CONSUMER_PACKAGE,
+            SafFixtureIdentity.CONSUMER_ACTIVITY_CLASS
+        ));
+        intent.setType(SafFixtureIdentity.DOCUMENTS_MIME_TYPE);
+        intent.putExtra(Intent.EXTRA_STREAM, tempUri);
+        intent.setClipData(ClipData.newRawUri("saf-probe-temp-send", tempUri));
+        intent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+        try {
+            startActivity(intent);
+            setStatusDirect("STATUS_TEMP_SENT action=SEND");
+        } catch (ActivityNotFoundException | SecurityException exception) {
+            setStatusDirect("STATUS_TEMP_SEND_FAILED action=SEND");
+        }
+    }
+
+    private void probeTempAccessAsync() {
+        final int runId = beginNewRun();
+        final CancellationSignal signal = getCurrentCancellationSignal();
+        postStatus(runId, "STATUS_WORKING");
+        try {
+            workerExecutor.execute(new Runnable() {
+                @Override
+                public void run() {
+                    if (isRunCancelled(runId, signal)) {
+                        return;
+                    }
+                    ContentResolver resolver = getContentResolver();
+                    List<Uri> knownUris = SafFixtureIdentity.buildKnownCanonicalTempUris();
+                    int persistedTemp = 0;
+                    int tempActiveGrantCount = 0;
+                    int readOk = 0;
+                    int denied = 0;
+                    int otherFailed = 0;
+                    int unexplainedAccess = 0;
+                    long totalBytes = 0L;
+
+                    for (Uri uri : knownUris) {
+                        if (isRunCancelled(runId, signal)) {
+                            return;
+                        }
+                        boolean isPersisted = hasConfirmedReadOnlyPersistedPermission(resolver, uri);
+                        boolean activeGrant = hasActiveReadUriGrant(uri);
+                        if (isPersisted) {
+                            persistedTemp++;
+                        }
+                        if (!isPersisted && activeGrant) {
+                            tempActiveGrantCount++;
+                        }
+                        PipeReadResult readResult = readBoundedPipeWithEofProbe(resolver, uri, runId, signal);
+                        if (readResult.outcome == ReadOutcome.CANCELLED) {
+                            return;
+                        }
+                        if (readResult.outcome == ReadOutcome.OK) {
+                            readOk++;
+                            totalBytes += readResult.bytesRead;
+                            // A read that succeeds without any observed grant on a
+                            // non-persisted URI is surfaced as unexplained access instead of
+                            // being folded into the temporary-access counter.
+                            if (!isPersisted && !activeGrant) {
+                                unexplainedAccess++;
+                            }
+                        } else if (readResult.outcome == ReadOutcome.SECURITY_DENIED) {
+                            denied++;
+                        } else {
+                            otherFailed++;
+                        }
+                    }
+
+                    if (isRunCancelled(runId, signal)) {
+                        return;
+                    }
+
+                    String summary = "STATUS_TEMP_DIRECT_PROBE checked=" + knownUris.size()
+                        + " persisted_temp=" + persistedTemp
+                        + " active_grant=" + tempActiveGrantCount
+                        + " read_ok=" + readOk
+                        + " denied=" + denied
+                        + " other_failed=" + otherFailed
+                        + " unexplained_access=" + unexplainedAccess
+                        + " bytes=" + totalBytes;
+                    postStatus(runId, summary);
+                }
+            });
+        } catch (RejectedExecutionException rejected) {
+            postStatus(runId, "STATUS_WORKER_UNAVAILABLE");
+        }
+    }
+
+    private void recoverTempGrantByRepick() {
+        PendingTempRecovery pending;
+        synchronized (cancelLock) {
+            pending = pendingTempRecovery;
+        }
+        if (pending == null) {
+            setStatusDirect("STATUS_RECOVERY_NO_PENDING");
+            return;
+        }
+        Intent intent = new Intent(Intent.ACTION_OPEN_DOCUMENT);
+        intent.setType(SafFixtureIdentity.DOCUMENTS_MIME_TYPE);
+        intent.addCategory(Intent.CATEGORY_OPENABLE);
+        intent.addFlags(
+            Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION
+        );
+        try {
+            startActivityForResult(intent, REQUEST_CODE_RECOVER_REPICK);
+            setStatusDirect("STATUS_RECOVERY_PICKER_LAUNCHED action=" + pending.actionLabel);
+        } catch (ActivityNotFoundException exception) {
+            setStatusDirect("STATUS_PICKER_UNAVAILABLE");
+        }
+    }
+
     @Override
     protected void onActivityResult(int requestCode, int resultCode, Intent data) {
         super.onActivityResult(requestCode, resultCode, data);
+        if (requestCode == REQUEST_CODE_RECOVER_REPICK) {
+            handleRecoveryResult(resultCode, data);
+            return;
+        }
         if (requestCode != REQUEST_CODE_OPEN_SINGLE && requestCode != REQUEST_CODE_OPEN_MULTIPLE) {
             return;
         }
@@ -233,6 +431,259 @@ public abstract class BaseSafProbeActivity extends Activity {
                         finalRejectedCount,
                         finalCappedCount
                     );
+                }
+            });
+        } catch (RejectedExecutionException rejected) {
+            postStatus(runId, "STATUS_WORKER_UNAVAILABLE");
+        }
+    }
+
+    private void handleRecoveryResult(int resultCode, Intent data) {
+        PendingTempRecovery expectedPending;
+        synchronized (cancelLock) {
+            expectedPending = pendingTempRecovery;
+        }
+        if (expectedPending == null) {
+            cancelActiveRun();
+            setStatusDirect("STATUS_RECOVERY_NO_PENDING");
+            return;
+        }
+        if (resultCode != RESULT_OK || data == null) {
+            cancelActiveRun();
+            setStatusDirect("STATUS_RECOVERY_CANCELLED action=" + expectedPending.actionLabel + " pending=1");
+            return;
+        }
+
+        SelectionBatch selection = extractBoundedSelection(data, 1);
+        if (selection.uniqueUris.isEmpty()) {
+            keepPendingTempRecovery(expectedPending);
+            cancelActiveRun();
+            setStatusDirect("STATUS_RECOVERY_REJECTED_URI action=" + expectedPending.actionLabel + " pending=1");
+            return;
+        }
+        final Uri pickedUri = selection.uniqueUris.iterator().next();
+        if (!SafFixtureIdentity.isValidSyntheticDocumentUri(BaseSafProbeActivity.this, pickedUri)) {
+            keepPendingTempRecovery(expectedPending);
+            cancelActiveRun();
+            setStatusDirect("STATUS_RECOVERY_REJECTED_URI action=" + expectedPending.actionLabel + " pending=1");
+            return;
+        }
+
+        final int offeredFlags = data.getFlags();
+        final boolean offeredRead = (offeredFlags & Intent.FLAG_GRANT_READ_URI_PERMISSION) != 0;
+        final boolean offeredPersistable =
+            (offeredFlags & Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION) != 0;
+        if (!offeredRead || !offeredPersistable) {
+            keepPendingTempRecovery(expectedPending);
+            cancelActiveRun();
+            setStatusDirect("STATUS_RECOVERY_NOT_PERSISTABLE action=" + expectedPending.actionLabel + " pending=1");
+            return;
+        }
+
+        final int runId = beginNewRun();
+        final CancellationSignal signal = getCurrentCancellationSignal();
+        try {
+            workerExecutor.execute(new Runnable() {
+                @Override
+                public void run() {
+                    if (isRunCancelled(runId, signal)) {
+                        return;
+                    }
+                    ContentResolver resolver = getContentResolver();
+                    // Stream-read the re-picked original BEFORE taking any persistable grant so
+                    // recovery compares content instead of trusting the freshly offered URI.
+                    PipeReadResult readResult = readBoundedPipeWithEofProbe(resolver, pickedUri, runId, signal);
+                    if (readResult.outcome == ReadOutcome.CANCELLED) {
+                        return;
+                    }
+                    if (readResult.outcome != ReadOutcome.OK) {
+                        postStatus(runId, "STATUS_RECOVERY_READ_FAILED action=" + expectedPending.actionLabel + " pending=1");
+                        return;
+                    }
+                    boolean contentMatch = readResult.sha256 != null
+                        && readResult.boundary != ReadBoundary.OVER_CAP
+                        && readResult.bytesRead == expectedPending.byteCount
+                        && MessageDigest.isEqual(readResult.sha256, expectedPending.sha256);
+                    if (!contentMatch) {
+                        final int persistedCount = countPersistedReadOnlySyntheticGrants(resolver);
+                        postStatus(runId, "STATUS_RECOVERY_MISMATCH action=" + expectedPending.actionLabel
+                            + " content_match=0 persisted=" + persistedCount
+                            + " read_ok=1 boundary=" + boundaryToken(readResult.boundary)
+                            + " bytes=" + readResult.bytesRead
+                            + " pending=1");
+                        return;
+                    }
+                    boolean persistedDoc = false;
+                    try {
+                        resolver.takePersistableUriPermission(
+                            pickedUri,
+                            Intent.FLAG_GRANT_READ_URI_PERMISSION
+                        );
+                        persistedDoc = hasConfirmedReadOnlyPersistedPermission(resolver, pickedUri);
+                    } catch (SecurityException | IllegalArgumentException exception) {
+                        persistedDoc = false;
+                    }
+                    boolean persistedTemp =
+                        hasConfirmedReadOnlyPersistedPermission(resolver, expectedPending.tempUri);
+                    if (!persistedDoc) {
+                        postStatus(runId, "STATUS_RECOVERY_GRANT_FAILED action=" + expectedPending.actionLabel
+                            + " content_match=1 persisted=0 temp_persisted=" + (persistedTemp ? 1 : 0)
+                            + " pending=1");
+                        return;
+                    }
+                    synchronized (cancelLock) {
+                        if (pendingTempRecovery == expectedPending && !isRunCancelled(runId, signal)) {
+                            pendingTempRecovery = null;
+                        }
+                    }
+                    postStatus(runId, "STATUS_RECOVERY_DONE action=" + expectedPending.actionLabel
+                        + " content_match=1 persisted=1 temp_persisted=" + (persistedTemp ? 1 : 0)
+                        + " read_ok=1 boundary=" + boundaryToken(readResult.boundary)
+                        + " bytes=" + readResult.bytesRead);
+                }
+            });
+        } catch (RejectedExecutionException rejected) {
+            postStatus(runId, "STATUS_WORKER_UNAVAILABLE");
+        }
+    }
+
+    private void keepPendingTempRecovery(PendingTempRecovery pending) {
+        synchronized (cancelLock) {
+            pendingTempRecovery = pending;
+        }
+    }
+
+    private String boundaryToken(ReadBoundary boundary) {
+        if (boundary == ReadBoundary.UNDER_CAP) {
+            return "UNDER_CAP";
+        }
+        if (boundary == ReadBoundary.EXACT_CAP) {
+            return "EXACT_CAP";
+        }
+        return "OVER_CAP";
+    }
+
+    @SuppressWarnings("deprecation")
+    private Uri extractTempUriFromIncoming(Intent intent, String action) {
+        if (Intent.ACTION_VIEW.equals(action)) {
+            return intent.getData();
+        }
+        if (Intent.ACTION_SEND.equals(action)) {
+            if (Build.VERSION.SDK_INT >= 33) {
+                return intent.getParcelableExtra(Intent.EXTRA_STREAM, Uri.class);
+            }
+            return (Uri) intent.getParcelableExtra(Intent.EXTRA_STREAM);
+        }
+        return null;
+    }
+
+    private boolean hasConflictingTempClipData(Intent intent, Uri uri) {
+        ClipData clipData = intent.getClipData();
+        if (clipData == null) {
+            return false;
+        }
+        if (clipData.getItemCount() != 1) {
+            return true;
+        }
+        ClipData.Item item = clipData.getItemAt(0);
+        return item == null || uri == null || !uri.equals(item.getUri());
+    }
+
+    private void handleIncomingTempIntent(Intent intent) {
+        if (intent == null) {
+            return;
+        }
+        String action = intent.getAction();
+        if (action == null || Intent.ACTION_MAIN.equals(action)) {
+            return;
+        }
+        final String actionLabel = Intent.ACTION_VIEW.equals(action) ? "VIEW" : "SEND";
+        final Uri uri = extractTempUriFromIncoming(intent, action);
+        final boolean clipConflict = hasConflictingTempClipData(intent, uri);
+        synchronized (cancelLock) {
+            pendingTempRecovery = null;
+        }
+        if (uri == null) {
+            cancelActiveRun();
+            setStatusDirect("STATUS_INCOMING_NO_URI action=" + actionLabel);
+            return;
+        }
+        if (clipConflict || !SafFixtureIdentity.isValidSyntheticTempUri(uri)) {
+            cancelActiveRun();
+            setStatusDirect("STATUS_INCOMING_REJECTED_URI action=" + actionLabel);
+            return;
+        }
+        final int flags = intent.getFlags();
+        final boolean offeredRead = (flags & Intent.FLAG_GRANT_READ_URI_PERMISSION) != 0;
+        final boolean offeredPersistable = (flags & Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION) != 0;
+        if (!offeredRead) {
+            cancelActiveRun();
+            setStatusDirect("STATUS_INCOMING_NO_READ_GRANT action=" + actionLabel
+                + " offered_read=0 offered_persistable=" + (offeredPersistable ? 1 : 0)
+                + " active_grant=" + (hasActiveReadUriGrant(uri) ? 1 : 0));
+            return;
+        }
+        final int runId = beginNewRun();
+        final CancellationSignal signal = getCurrentCancellationSignal();
+        try {
+            workerExecutor.execute(new Runnable() {
+                @Override
+                public void run() {
+                    if (isRunCancelled(runId, signal)) {
+                        return;
+                    }
+                    ContentResolver resolver = getContentResolver();
+                    boolean activeGrant = hasActiveReadUriGrant(uri);
+                    if (offeredPersistable) {
+                        try {
+                            resolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION);
+                        } catch (SecurityException | IllegalArgumentException exception) {
+                            // Fail closed when a falsely persistable offer cannot be honored.
+                        }
+                    }
+                    if (isRunCancelled(runId, signal)) {
+                        return;
+                    }
+                    boolean persisted = hasConfirmedReadOnlyPersistedPermission(resolver, uri);
+                    PipeReadResult readResult = readBoundedPipeWithEofProbe(resolver, uri, runId, signal);
+                    if (readResult.outcome == ReadOutcome.CANCELLED) {
+                        return;
+                    }
+                    if (readResult.outcome == ReadOutcome.SECURITY_DENIED) {
+                        postStatus(runId, "STATUS_TEMP_GRANT_DENIED action=" + actionLabel
+                            + " offered_read=1 offered_persistable=" + (offeredPersistable ? 1 : 0)
+                            + " active_grant=" + (activeGrant ? 1 : 0)
+                            + " persisted=" + (persisted ? 1 : 0));
+                        return;
+                    }
+                    if (readResult.outcome == ReadOutcome.FAILED) {
+                        postStatus(runId, "STATUS_TEMP_GRANT_READ_FAILED action=" + actionLabel
+                            + " offered_read=1 offered_persistable=" + (offeredPersistable ? 1 : 0)
+                            + " active_grant=" + (activeGrant ? 1 : 0)
+                            + " persisted=" + (persisted ? 1 : 0));
+                        return;
+                    }
+                    boolean digestReady = readResult.sha256 != null && readResult.boundary != ReadBoundary.OVER_CAP;
+                    boolean needsRepick = !persisted && digestReady;
+                    if (needsRepick && !isRunCancelled(runId, signal)) {
+                        synchronized (cancelLock) {
+                            pendingTempRecovery = new PendingTempRecovery(
+                                actionLabel,
+                                uri,
+                                readResult.sha256,
+                                readResult.bytesRead,
+                                readResult.boundary
+                            );
+                        }
+                    }
+                    postStatus(runId, "STATUS_TEMP_GRANT_RECEIVED action=" + actionLabel
+                        + " offered_read=1 offered_persistable=" + (offeredPersistable ? 1 : 0)
+                        + " active_grant=" + (activeGrant ? 1 : 0)
+                        + " persisted=" + (persisted ? 1 : 0)
+                        + " read_ok=1 boundary=" + boundaryToken(readResult.boundary)
+                        + " bytes=" + readResult.bytesRead
+                        + " digest_ready=" + (digestReady ? 1 : 0)
+                        + " needs_repick=" + (needsRepick ? 1 : 0));
                 }
             });
         } catch (RejectedExecutionException rejected) {
@@ -523,6 +974,12 @@ public abstract class BaseSafProbeActivity extends Activity {
             Uri uri,
             int runId,
             CancellationSignal signal) {
+        MessageDigest digest;
+        try {
+            digest = MessageDigest.getInstance("SHA-256");
+        } catch (NoSuchAlgorithmException algorithmException) {
+            return PipeReadResult.failed();
+        }
         try (ParcelFileDescriptor pfd = resolver.openFileDescriptor(uri, "r", signal)) {
             if (pfd == null) {
                 return PipeReadResult.failed();
@@ -546,10 +1003,11 @@ public abstract class BaseSafProbeActivity extends Activity {
                         break;
                     }
                     docBytes += read;
+                    digest.update(buffer, 0, read);
                 }
 
                 if (hitEofBeforeCap) {
-                    return PipeReadResult.success(docBytes, ReadBoundary.UNDER_CAP);
+                    return PipeReadResult.success(docBytes, ReadBoundary.UNDER_CAP, digest.digest());
                 }
 
                 if (isRunCancelled(runId, signal)) {
@@ -559,9 +1017,9 @@ public abstract class BaseSafProbeActivity extends Activity {
                 // One-byte exact EOF probe at MAX_READ_BYTES boundary.
                 int probeByte = inputStream.read();
                 if (probeByte == -1) {
-                    return PipeReadResult.success(docBytes, ReadBoundary.EXACT_CAP);
+                    return PipeReadResult.success(docBytes, ReadBoundary.EXACT_CAP, digest.digest());
                 }
-                return PipeReadResult.success(docBytes, ReadBoundary.OVER_CAP);
+                return PipeReadResult.success(docBytes, ReadBoundary.OVER_CAP, null);
             }
         } catch (OperationCanceledException cancelled) {
             return PipeReadResult.cancelledResult();
@@ -809,31 +1267,54 @@ public abstract class BaseSafProbeActivity extends Activity {
         }
     }
 
+    private static final class PendingTempRecovery {
+        final String actionLabel;
+        final Uri tempUri;
+        final byte[] sha256;
+        final long byteCount;
+        final ReadBoundary boundary;
+
+        private PendingTempRecovery(
+                String actionLabel,
+                Uri tempUri,
+                byte[] sha256,
+                long byteCount,
+                ReadBoundary boundary) {
+            this.actionLabel = actionLabel;
+            this.tempUri = tempUri;
+            this.sha256 = sha256;
+            this.byteCount = byteCount;
+            this.boundary = boundary;
+        }
+    }
+
     private static final class PipeReadResult {
         final ReadOutcome outcome;
         final long bytesRead;
         final ReadBoundary boundary;
+        final byte[] sha256;
 
-        private PipeReadResult(ReadOutcome outcome, long bytesRead, ReadBoundary boundary) {
+        private PipeReadResult(ReadOutcome outcome, long bytesRead, ReadBoundary boundary, byte[] sha256) {
             this.outcome = outcome;
             this.bytesRead = bytesRead;
             this.boundary = boundary;
+            this.sha256 = sha256;
         }
 
-        static PipeReadResult success(long bytesRead, ReadBoundary boundary) {
-            return new PipeReadResult(ReadOutcome.OK, bytesRead, boundary);
+        static PipeReadResult success(long bytesRead, ReadBoundary boundary, byte[] sha256) {
+            return new PipeReadResult(ReadOutcome.OK, bytesRead, boundary, sha256);
         }
 
         static PipeReadResult securityDenied() {
-            return new PipeReadResult(ReadOutcome.SECURITY_DENIED, 0L, ReadBoundary.UNDER_CAP);
+            return new PipeReadResult(ReadOutcome.SECURITY_DENIED, 0L, ReadBoundary.UNDER_CAP, null);
         }
 
         static PipeReadResult failed() {
-            return new PipeReadResult(ReadOutcome.FAILED, 0L, ReadBoundary.UNDER_CAP);
+            return new PipeReadResult(ReadOutcome.FAILED, 0L, ReadBoundary.UNDER_CAP, null);
         }
 
         static PipeReadResult cancelledResult() {
-            return new PipeReadResult(ReadOutcome.CANCELLED, 0L, ReadBoundary.UNDER_CAP);
+            return new PipeReadResult(ReadOutcome.CANCELLED, 0L, ReadBoundary.UNDER_CAP, null);
         }
     }
 }

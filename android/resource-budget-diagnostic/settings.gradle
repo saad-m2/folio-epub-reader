@@ -1,0 +1,2 @@
+rootProject.name = "resource-budget-diagnostic"
+include(":app")

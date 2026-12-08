@@ -1,10 +1,10 @@
 # Android source-access proof (A02 feasibility slice)
 
-Status: implemented proof slice; locally verified 2026-12-05 with Temurin 21.0.13.1+2 using
+Status: implemented proof slices (classifier + bounded identity + transactional erasure/lifecycle); locally verified 2026-12-08 with Temurin 21.0.13.1+2 using
 `--release 17 -Xlint:all -Werror` (`AccessClassifierTest`: `54 passed, 0 failed`;
-`BoundedIdentityTest`: `32 passed, 0 failed`). Independent re-review of the identity slice and
-candidate-integrated runtime work remain. The A02 story is still incomplete and this module is not
-production host code.
+`BoundedIdentityTest`: `32 passed, 0 failed`; `TransactionalErasureTest`: `12 passed, 0 failed`).
+Independent re-review accepted the transactional erasure and bounded identity/classifier JVM proofs (`antigravity/gemini-4-hydrogen`, verdict `ACCEPT`, zero remaining findings); candidate-integrated Android runtime work remains.
+The A02 story is still incomplete and this module is not production host code.
 
 ## Purpose
 
@@ -42,12 +42,8 @@ Out of scope (deliberately not modeled or claimed):
   (`takePersistableUriPermission`), and picker re-authorization flows.
 - Real devices, emulators, `adb`, UI, databases, sessions, or reboot / process-death grant
   persistence. No pretend reboot is included.
-- Transactional record/cover/progress erasure, session invalidation, late-write rejection, or
-  re-add-at-0% proof.
-- Bounded content fingerprints, non-seekable pipe descriptors, unknown-size streams, and pre/post
-  SHA-256 verification of external EPUBs (covered as a separate plain-JVM proof slice below; real
-  Android `ParcelFileDescriptor` / `DocumentsProvider` streaming and external-EPUB pre/post checks
-  remain pending).
+- Real Android transactional storage, real `ParcelFileDescriptor` / `DocumentsProvider` streaming,
+  and external-EPUB pre/post SHA-256 verification on device.
 - Copying, modifying, moving, or deleting original EPUB files.
 - Enabling absence-based erasure for any real provider.
 
@@ -92,7 +88,7 @@ when its query throws, so none of these signals may erase progress.
    `query.providerAuthority()` with no host normalization, case folding, trimming, or prefix
    matching. Any mismatch preserves the record as `TEMPORARILY_UNAVAILABLE` / `OWNERSHIP_AMBIGUOUS`.
 2. **Erasure is unanimous and narrow.** Every observation must be a current-generation,
-   exact-provider, exact-document, ownership-confirmed `AUTHORITATIVE_DELETION` evaluated by an
+   exact-provider, exact-document, ownership-confirmed `AUTHORITATIVE_DELETION` on an
    internally trusted authority. One mixed, stale, future-generation, unbound, or unverified
    observation retains the record.
 3. **Non-deletion precedence is permission lost, then readable, then unavailable.** A current
@@ -139,7 +135,7 @@ modifying the 7 classifier source files or `AccessClassifierTest`.
 - **Safe fixed diagnostics and sanitized `toString()`**: fixed static error messages and explicit
   `toString()` implementations on every value/result type (`ContentFingerprint`,
   `FingerprintResult`, `LibraryIdentityRecord`, `CandidateIdentity`, `IdentityDecision`) format
-  only status, counts, safe enums, and numerics—omitting synthetic SHA-256 hashes, book IDs, raw
+  only status, counts, safe enums, and numerics - omitting synthetic SHA-256 hashes, book IDs, raw
   URIs, filenames, package ID hints, stream content, and underlying exception messages.
 - **Read-only identity conflict/confirmation evaluator (`IdentityEvaluator`)**: distinguishes
   same-source unchanged, identical bytes at distinct sources, changed bytes at the same source, and
@@ -186,26 +182,74 @@ a content duplicate and never auto-replaces.
    before opening a book or mutating library state. Matching bytes across two sources prove only
    byte equality for those passes, not that the bytes are a valid EPUB.
 
+## Transactional erasure/session lifecycle slice (`org.leafreader.spike.sourceaccess.erasure`)
+
+Status: implemented plain-JVM proof slice (pending independent review and candidate-integrated
+Android runtime work). This slice adds new source/test files only; it does not modify the existing
+classifier/identity source files or existing tests.
+
+### What this slice proves
+
+- **Transactional store boundary**: `TransactionalStoreBackend` / `InMemoryTransactionalLibraryStore`
+  support atomic multi-step commit/rollback, deterministic commit-failure injection, and restart
+  snapshot/restore. Snapshots deep-copy persisted records and drop in-memory active sessions.
+- **Safe import lifecycle**: identical `contentSha256` preserves the existing record and progress
+  (`DUPLICATE_PRESERVED`). A different fingerprint colliding with an existing `documentUri` or
+  non-null `packageIdHint` requires explicit confirmation (`NEEDS_REPLACEMENT_CONFIRMATION`) and
+  preserves progress/sessions until confirmed.
+- **Confirmed replacement**: atomically invalidates active reader/translation sessions, increments
+  `accessGeneration`, updates source identity fields, and resets progress/locator to `0%`/`null`.
+  Injected commit failure rolls back with no partial state.
+- **Session invalidation and late-write rejection**: `commitLocatorWrite` (reader-only) and
+  `commitTranslationResult` (translation-only) reject stale/missing/generation-mismatched/wrong-kind
+  sessions. Translation commits never persist translation text.
+- **Erasure only on confirmed deletion**: `SourceLifecycleCoordinator.revalidate(...)` uses the
+  classifier decision. Non-`CONFIRMED_DELETED` outcomes preserve record/cover/progress. Only
+  confirmed deletion atomically erases record/cover/progress and invalidates active sessions.
+- **Manual remove**: `removeFromLeaf` requires explicit confirmation, invalidates sessions, and
+  erases record/cover/progress without touching source bytes.
+- **Restart + re-import**: after confirmed erasure (or manual removal) and a simulated restart,
+  re-importing identical bytes creates a fresh `0%` record (`savedLocator == null`) with no
+  resurrected progress.
+- **Redaction**: `ErasureRecord.toString()` and `ActiveSessionHandle.toString()` omit URIs,
+  locators, paths, session IDs, book IDs, and content hashes.
+
+### What this slice does not prove
+
+- Real Android storage transactions, Room/SQLite, SAF grants, process death, reboot, or device
+  provider behavior.
+- Real session UI, translation runtime, reader rendering, or background services.
+- Real file deletion; original EPUB bytes are never modified/moved/deleted by this proof.
+
 ## Source layout
 
-- `src/main/java/org/leafreader/spike/sourceaccess/` — classifier and value types (intact).
-  - `AccessClassifier.java` — exact URI/authority binding, internal test-only trust gate, and
+- `src/main/java/org/leafreader/spike/sourceaccess/` - classifier and value types (intact).
+  - `AccessClassifier.java` - exact URI/authority binding, internal test-only trust gate, and
     precedence classification.
-  - `AccessState.java`, `DecisionReason.java`, `AccessDecision.java` — outcomes.
-  - `EvidenceKind.java`, `AccessObservation.java`, `AccessQuery.java` — evidence input.
-- `src/main/java/org/leafreader/spike/sourceaccess/identity/` — bounded EPUB identity slice (8 files).
+  - `AccessState.java`, `DecisionReason.java`, `AccessDecision.java` - outcomes.
+  - `EvidenceKind.java`, `AccessObservation.java`, `AccessQuery.java` - evidence input.
+- `src/main/java/org/leafreader/spike/sourceaccess/identity/` - bounded EPUB identity slice (intact).
   - `BoundedSha256Fingerprinter.java`, `CancellationSignal.java`, `ContentFingerprint.java`,
-    `FingerprintResult.java` (with nested `Status`) — bounded streaming SHA-256 proof.
-  - `IdentityEvaluator.java`, `IdentityDecision.java` (with nested `Kind`),
-    `LibraryIdentityRecord.java`, `CandidateIdentity.java` — read-only identity conflict/confirmation
+    `FingerprintResult.java` - bounded streaming SHA-256 proof.
+  - `IdentityEvaluator.java`, `IdentityDecision.java`,
+    `LibraryIdentityRecord.java`, `CandidateIdentity.java` - read-only identity conflict/confirmation
     evaluator with optional non-authoritative `packageIdHint`.
-- `src/test/java/org/leafreader/spike/sourceaccess/AccessClassifierTest.java` — classifier tests
+- `src/main/java/org/leafreader/spike/sourceaccess/erasure/` - transactional erasure/session proof.
+  - `ErasureRecord.java`, `ActiveSessionHandle.java`, `SessionKind.java`, `SessionWriteOutcome.java`.
+  - `RevalidationOutcome.java`, `ImportOutcome.java`.
+  - `TransactionalStoreBackend.java`, `StoreSnapshot.java`, `InMemoryTransactionalLibraryStore.java`.
+  - `SourceLifecycleCoordinator.java`.
+- `src/test/java/org/leafreader/spike/sourceaccess/AccessClassifierTest.java` - classifier tests
   (intact regression suite).
-- `src/test/java/org/leafreader/spike/sourceaccess/identity/BoundedIdentityTest.java` — plain-JVM
+- `src/test/java/org/leafreader/spike/sourceaccess/identity/BoundedIdentityTest.java` - plain-JVM
   identity tests using ordinary in-memory toy bytes.
-- `scripts/build.ps1` — compile main sources with `--release 17 -Xlint:all -Werror`.
-- `scripts/test.ps1` — compile main and test sources with `--release 17 -Xlint:all -Werror`, then
-  run `AccessClassifierTest` and `BoundedIdentityTest`.
+- `src/test/java/org/leafreader/spike/sourceaccess/ControlledClassifierTestBridge.java` - test-only
+  same-package bridge exposing the package-private controlled classifier factory.
+- `src/test/java/org/leafreader/spike/sourceaccess/erasure/TransactionalErasureTest.java` - plain-JVM
+  transactional erasure/session lifecycle tests.
+- `scripts/build.ps1` - compile main sources with `--release 17 -Xlint:all -Werror`.
+- `scripts/test.ps1` - compile main and test sources with `--release 17 -Xlint:all -Werror`, then
+  run `AccessClassifierTest`, `BoundedIdentityTest`, and `TransactionalErasureTest`.
 
 ## Build and test commands
 
@@ -227,17 +271,19 @@ $sources = @(Get-ChildItem src\main\java, src\test\java -Recurse -Filter *.java 
 & "$env:JAVA_HOME\bin\javac.exe" --release 17 -Xlint:all -Werror -encoding UTF-8 -d out $sources
 & "$env:JAVA_HOME\bin\java.exe" -cp out org.leafreader.spike.sourceaccess.AccessClassifierTest
 & "$env:JAVA_HOME\bin\java.exe" -cp out org.leafreader.spike.sourceaccess.identity.BoundedIdentityTest
+& "$env:JAVA_HOME\bin\java.exe" -cp out org.leafreader.spike.sourceaccess.erasure.TransactionalErasureTest
 ```
 
 `out/` is already ignored by the repository root `.gitignore`. The test runner prints one line per
 case and exits non-zero on any failure.
 
-Local verification on 2026-12-05: `.\scripts\build.ps1` and `.\scripts\test.ps1` with Temurin
+Local verification on 2026-12-08: `.\scripts\build.ps1` and `.\scripts\test.ps1` with Temurin
 21.0.13.1+2 (`--release 17 -Xlint:all -Werror`) compiled all sources with zero warnings and
-reported `AccessClassifierTest`: `54 passed, 0 failed` and `BoundedIdentityTest`: `32 passed, 0
-failed`. This is a plain-JVM unit result only; it is not real-provider, device, reboot,
-persistence, real Android `ParcelFileDescriptor`/`DocumentsProvider` streaming, external-EPUB
-pre/post SHA-256, EPUB publication-validation, or integration evidence.
+reported `AccessClassifierTest`: `54 passed, 0 failed`, `BoundedIdentityTest`: `32 passed, 0
+failed`, and `TransactionalErasureTest`: `12 passed, 0 failed` (saved to [`release-artifacts/android-spike/a02-transactional-erasure-2026-12-08/test-output.txt`](../../release-artifacts/android-spike/a02-transactional-erasure-2026-12-08/test-output.txt)), and passed independent re-review (`antigravity/gemini-4-hydrogen`, verdict `ACCEPT`). This is a plain-JVM unit result only;
+it is not real-provider, device, reboot, persistence, real Android `ParcelFileDescriptor`/
+`DocumentsProvider` streaming, external-EPUB pre/post SHA-256, EPUB publication-validation, or
+integration evidence.
 
 ## Usage shape
 
@@ -246,13 +292,12 @@ AccessDecision decision = new AccessClassifier().classify(
         new AccessQuery(providerAuthority, documentUri, generation, observations));
 
 if (decision.eraseRecordAndProgress()) {
-    // A09 runtime work still owns session invalidation, late-write rejection,
-    // transactional record/cover/progress erasure, and 0% re-add behavior.
+    // Only a transactional coordinator/runtime may erase record/cover/progress and invalidate sessions.
 }
 ```
 
-The caller owns observation collection, generation increments, and the later transactional work.
-This module only returns the safe decision.
+The caller owns observation collection, generation increments, and the later Android runtime work.
+This module only proves the safe decision and a plain-JVM transactional lifecycle boundary.
 
 ## A02 remainder
 

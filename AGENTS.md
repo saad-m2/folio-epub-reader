@@ -4,7 +4,7 @@ Leaf is a local-first Windows 11 x64 EPUB reader built with Electron, TypeScript
 
 ## Find context for a task
 
-Read the [agent guidelines](docs/workflow/AGENT-GUIDELINES.md) for working rules, setup, delegation, and verification. Use [docs/README.md](docs/README.md) to find only the documents and code relevant to the task. Do not load the whole documentation tree by default.
+Read the [agent guidelines](docs/workflow/AGENT-GUIDELINES.md) for working rules, setup, delegation and model policy (including Antigravity orchestrator subagent rules), and verification. Use [docs/README.md](docs/README.md) to find only the documents and code relevant to the task. Do not load the whole documentation tree by default.
 
 - Product behavior and scope: [product definition](docs/product/PRODUCT.md).
 - Architecture and source-file map: [architecture overview](docs/architecture/OVERVIEW.md).

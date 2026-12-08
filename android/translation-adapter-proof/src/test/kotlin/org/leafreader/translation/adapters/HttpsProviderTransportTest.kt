@@ -35,16 +35,16 @@ import org.junit.jupiter.api.Timeout
  *
  * These tests use synthetic payloads and controlled fake connections only. They exercise the fixed
  * vendor request policy (URL/method/headers/body framing), redirect refusal, content-length and
- * streamed byte bounds, timeout, blocking-read cancellation, deterministic cleanup, redacted
- * failures, and single-attempt app-level behavior (one opener call; any platform-internal retry is
- * outside this seam). No vendor host, credential, or vendor response is contacted.
+ * streamed byte bounds, timeout, active abort, deterministic cleanup, redacted failures, and
+ * single-attempt app-level behavior (one opener call; any platform-internal retry is outside this
+ * seam). No vendor host, credential, or vendor response is contacted.
  *
  * The loopback tests drive the production platform opener against a local plain-socket listener
  * that accepts and stalls during the TLS handshake. They configure no trust override, hostname
- * verifier, or proxy. They measure what actually happens on this JVM: a clamped socket read
- * timeout bounds a stalled handshake, thread interruption does not unblock it, and
- * `HttpsURLConnection.disconnect()` from another thread does unblock it. Those are measured JVM
- * facts, not a production abort design; the Android/OkHttp transport decision remains open.
+ * verifier, or proxy. They measure what actually happens on this JVM: an active abort triggered by
+ * coroutine cancellation or the hard wall-clock deadline ends a stalled handshake through a
+ * cross-thread `HttpsURLConnection.disconnect()`, which is the primitive the transport now uses.
+ * Android runtime, OkHttp, live TLS sessions, and proxy/DNS behavior remain unverified.
  */
 class HttpsProviderTransportTest {
 
@@ -220,6 +220,7 @@ class HttpsProviderTransportTest {
         val failure = assertThrows(ProviderProtocolFailure::class.java) { runBlocking { readAll(reply) } }
 
         assertEquals(AdapterFailureCode.TIMEOUT, failure.code)
+        awaitDisconnect(connection)
         assertEquals(1, connection.lastStream!!.closeCount, "stuck body must be closed after the read timeout")
         assertEquals(1, connection.disconnectCount, "deterministic disconnect expected after the read timeout")
     }
@@ -252,8 +253,123 @@ class HttpsProviderTransportTest {
         assertEquals("cancelled", (caught as CancellationException).message)
         assertNull((caught as CancellationException).cause)
         assertTrue((caught as CancellationException).suppressedExceptions.isEmpty())
+        awaitDisconnect(connection)
         assertEquals(1, connection.lastStream!!.closeCount, "stuck body must be closed on cancellation")
         assertEquals(1, connection.disconnectCount, "deterministic disconnect expected on cancellation")
+    }
+
+    @Test
+    @Timeout(value = 30, unit = TimeUnit.SECONDS)
+    fun `hard wall clock deadline aborts a slow drip body that stays under the read timeout`() = runBlocking {
+        val drip = SlowDripInputStream()
+        val connection = FakeHttpsConnection(responseStatus = 200, bodyStream = drip)
+        val transport = httpsTransport(
+            FakeConnectionOpener { connection },
+            readTimeoutMillis = 5_000,
+            overallTimeoutMillis = 200L,
+        )
+
+        val reply = transport.execute(microsoftTranslateRequest())
+        val startedAt = System.nanoTime()
+        val failure = assertThrows(ProviderProtocolFailure::class.java) { runBlocking { readAll(reply) } }
+        val elapsedMs = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - startedAt)
+
+        assertEquals(AdapterFailureCode.TIMEOUT, failure.code, "the hard deadline must classify as timeout")
+        assertNull(failure.cause, "a timeout failure must not retain a cause")
+        assertTrue(failure.suppressedExceptions.isEmpty(), "a timeout failure must not retain suppressed exceptions")
+        assertTrue(elapsedMs < 1_500, "the hard deadline must bound the slow-drip body; elapsedMs=$elapsedMs")
+        awaitDisconnect(connection)
+        assertEquals(1, drip.closeCount, "the slow-drip stream must be closed exactly once")
+        assertEquals(1, connection.disconnectCount, "the slow-drip connection must be disconnected exactly once")
+    }
+
+    @Test
+    @Timeout(value = 30, unit = TimeUnit.SECONDS)
+    fun `disconnects a connection opened after the abort instead of leaking it`() = runBlocking {
+        val openerEntered = CountDownLatch(1)
+        val releaseOpener = CountDownLatch(1)
+        val lateConnection = FakeHttpsConnection()
+        val opener = FakeConnectionOpener {
+            openerEntered.countDown()
+            releaseOpener.await(10, TimeUnit.SECONDS)
+            lateConnection
+        }
+        val transport = httpsTransport(opener, overallTimeoutMillis = 30_000L)
+
+        var outcome: Throwable? = null
+        val job = launch(start = CoroutineStart.UNDISPATCHED) {
+            try {
+                transport.execute(microsoftTranslateRequest())
+            } catch (throwable: Throwable) {
+                outcome = throwable
+            }
+        }
+        assertTrue(openerEntered.await(5, TimeUnit.SECONDS), "the opener must be in flight when the coroutine is cancelled")
+        job.cancel(CancellationException("outer"))
+        withTimeout(10_000) { job.join() }
+
+        val caught = outcome
+        assertTrue(caught is CancellationException, "expected sanitized cancellation, got $caught")
+        assertEquals("cancelled", (caught as CancellationException).message)
+        assertNull((caught as CancellationException).cause)
+        assertTrue((caught as CancellationException).suppressedExceptions.isEmpty())
+
+        releaseOpener.countDown()
+        awaitDisconnect(lateConnection)
+        assertEquals(1, opener.openCount, "the abort must not trigger a second opener call")
+        assertEquals(1, lateConnection.disconnectCount, "a connection opened after the abort must be disconnected exactly once")
+        assertEquals(0, lateConnection.openInputStreamCount, "no body stream may be opened after the abort")
+        assertEquals(0, lateConnection.openErrorStreamCount, "no error stream may be opened after the abort")
+    }
+
+    @Test
+    @Timeout(value = 30, unit = TimeUnit.SECONDS)
+    fun `a slow disconnect does not block the cancelled caller`() = runBlocking {
+        val disconnectStarted = CountDownLatch(1)
+        val releaseDisconnect = CountDownLatch(1)
+        val connection = FakeHttpsConnection(
+            stalled = true,
+            disconnectStarted = disconnectStarted,
+            disconnectRelease = releaseDisconnect,
+        )
+        val transport = httpsTransport(FakeConnectionOpener { connection }, overallTimeoutMillis = 30_000L)
+
+        var outcome: Throwable? = null
+        val job = launch(start = CoroutineStart.UNDISPATCHED) {
+            try {
+                transport.execute(microsoftTranslateRequest()).body.readChunk()
+            } catch (throwable: Throwable) {
+                outcome = throwable
+            }
+        }
+        withTimeout(10_000) {
+            while ((connection.lastStream?.readCount ?: 0) == 0) {
+                delay(5)
+            }
+        }
+        val cancelAt = System.nanoTime()
+        job.cancel(CancellationException("outer"))
+        withTimeout(10_000) { job.join() }
+        val elapsedAfterCancelMs = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - cancelAt)
+
+        val caught = outcome
+        assertTrue(caught is CancellationException, "expected sanitized cancellation, got $caught")
+        assertEquals("cancelled", (caught as CancellationException).message)
+        assertNull((caught as CancellationException).cause)
+        assertTrue((caught as CancellationException).suppressedExceptions.isEmpty())
+        assertTrue(
+            elapsedAfterCancelMs < 1_500,
+            "a blocked disconnect must not delay the cancelled caller; elapsedMs=$elapsedAfterCancelMs",
+        )
+        assertTrue(
+            disconnectStarted.await(5, TimeUnit.SECONDS),
+            "abort cleanup must run off the caller, on the cleanup dispatcher",
+        )
+
+        releaseDisconnect.countDown()
+        awaitDisconnect(connection)
+        assertEquals(1, connection.disconnectCount, "the blocked disconnect must still run exactly once")
+        assertEquals(1, connection.lastStream!!.closeCount, "the stream must be closed before the slow disconnect")
     }
 
     @Test
@@ -421,27 +537,34 @@ class HttpsProviderTransportTest {
 
     @Test
     @Timeout(value = 30, unit = TimeUnit.SECONDS)
-    fun `clamped socket read timeout bounds a stalled platform tls handshake`() {
+    fun `hard wall clock deadline aborts a stalled platform tls handshake`() {
         StallingTlsPeer().use { peer ->
-            val transport = loopbackTransport(peer, readTimeoutMillis = 8_000, overallTimeoutMillis = 750L)
+            val transport = loopbackTransport(peer, readTimeoutMillis = 8_000, overallTimeoutMillis = 600)
             val startedAt = System.nanoTime()
             val failure = assertThrows(ProviderProtocolFailure::class.java) {
                 runBlocking { transport.execute(microsoftTranslateRequest()) }
             }
             val elapsedMs = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - startedAt)
 
-            assertTrue(peer.headerRead.await(5, TimeUnit.SECONDS), "the peer must observe the TLS handshake")
-            val record = requireNotNull(peer.header.get())
+            assertTrue(peer.headerRead.await(5, TimeUnit.SECONDS), "the loopback peer must observe TLS framing before the hard deadline")
+            val record = requireNotNull(peer.header.get()) {
+                "the loopback peer must record the TLS record header"
+            }
             assertEquals(5, record.size, "the full TLS record header must be read")
-            assertEquals(0x16, record[0].toInt() and 0xFF, "the first byte must be a TLS handshake record type")
+            val contentType = record[0].toInt() and 0xFF
+            assertTrue(
+                contentType in 0x14..0x17,
+                "the loopback peer must only receive TLS framing; contentType=$contentType",
+            )
             assertEquals(0x03, record[1].toInt() and 0xFF, "the record must carry a TLS protocol version")
             assertEquals(
                 AdapterFailureCode.TIMEOUT,
                 failure.code,
-                "a clamped socket read timeout must classify as timeout, not network",
+                "an expired hard deadline must classify as timeout, not network",
             )
-            assertTrue(elapsedMs >= 400, "the clamped socket read timeout must fire; elapsedMs=$elapsedMs")
-            assertTrue(elapsedMs < 8_000, "must not wait for the configured long socket read timeout; elapsedMs=$elapsedMs")
+            assertNull(failure.cause, "a timeout failure must not retain a cause")
+            assertTrue(failure.suppressedExceptions.isEmpty(), "a timeout failure must not retain suppressed exceptions")
+            assertTrue(elapsedMs < 2_000, "the hard deadline must fire well before the 8s read timeout; elapsedMs=$elapsedMs")
             assertTrue(peer.closed.await(5, TimeUnit.SECONDS), "client cleanup must close the loopback connection")
             assertFalse(
                 peer.endReason.get() == "SocketTimeoutException",
@@ -452,43 +575,45 @@ class HttpsProviderTransportTest {
 
     @Test
     @Timeout(value = 30, unit = TimeUnit.SECONDS)
-    fun `cancelling a stalled platform tls handshake waits for the socket read timeout and cleans up`() = runBlocking {
-        StallingTlsPeer().use { peer ->
-            val transport = loopbackTransport(peer, readTimeoutMillis = 3_000, overallTimeoutMillis = 30_000L)
-            var outcome: Throwable? = null
-            val job = launch(start = CoroutineStart.UNDISPATCHED) {
-                try {
-                    transport.execute(DeepLRequests.usage(ProviderCredentials.DeepL("synthetic:fx")))
-                } catch (throwable: Throwable) {
-                    outcome = throwable
+    fun `cancelling a stalled platform tls handshake aborts it promptly instead of waiting for the read timeout`() =
+        runBlocking {
+            StallingTlsPeer().use { peer ->
+                val transport = loopbackTransport(peer, readTimeoutMillis = 8_000, overallTimeoutMillis = 8_000)
+                var outcome: Throwable? = null
+                val job = launch(start = CoroutineStart.UNDISPATCHED) {
+                    try {
+                        transport.execute(DeepLRequests.usage(ProviderCredentials.DeepL("synthetic:fx")))
+                    } catch (throwable: Throwable) {
+                        outcome = throwable
+                    }
                 }
-            }
-            assertTrue(peer.headerRead.await(5, TimeUnit.SECONDS), "the peer must observe the TLS handshake")
-            val cancelAt = System.nanoTime()
-            job.cancel(CancellationException("outer"))
-            withTimeout(10_000) { job.join() }
-            val elapsedAfterCancelMs = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - cancelAt)
+                assertTrue(peer.headerRead.await(5, TimeUnit.SECONDS), "the peer must observe the TLS handshake")
+                val record = requireNotNull(peer.header.get())
+                assertEquals(5, record.size, "the full TLS record header must be read")
+                assertEquals(0x16, record[0].toInt() and 0xFF, "the first byte must be a TLS handshake record type")
+                assertEquals(0x03, record[1].toInt() and 0xFF, "the record must carry a TLS protocol version")
+                delay(100)
+                val cancelAt = System.nanoTime()
+                job.cancel(CancellationException("outer"))
+                withTimeout(10_000) { job.join() }
+                val elapsedAfterCancelMs = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - cancelAt)
 
-            val caught = outcome
-            assertTrue(caught is CancellationException, "expected sanitized cancellation, got $caught")
-            assertEquals("cancelled", (caught as CancellationException).message)
-            assertNull(caught.cause)
-            assertTrue(caught.suppressedExceptions.isEmpty())
-            assertTrue(
-                elapsedAfterCancelMs >= 1_000,
-                "thread interruption alone must not be claimed to unblock native TLS; elapsedMs=$elapsedAfterCancelMs",
-            )
-            assertTrue(
-                elapsedAfterCancelMs < 6_000,
-                "cancellation must remain bounded by the socket read timeout; elapsedMs=$elapsedAfterCancelMs",
-            )
-            assertTrue(peer.closed.await(5, TimeUnit.SECONDS), "client cleanup must close the loopback connection")
-            assertFalse(
-                peer.endReason.get() == "SocketTimeoutException",
-                "the client must close the connection instead of leaving the peer to time out",
-            )
+                val caught = outcome
+                assertTrue(caught is CancellationException, "expected sanitized cancellation, got $caught")
+                assertEquals("cancelled", (caught as CancellationException).message)
+                assertNull(caught.cause, "a sanitized cancellation must not retain a cause")
+                assertTrue(caught.suppressedExceptions.isEmpty(), "a sanitized cancellation must not retain suppressed exceptions")
+                assertTrue(
+                    elapsedAfterCancelMs < 1_500,
+                    "cancellation must actively abort the handshake, not wait for the 8s read timeout; elapsedMs=$elapsedAfterCancelMs",
+                )
+                assertTrue(peer.closed.await(5, TimeUnit.SECONDS), "client cleanup must close the loopback connection")
+                assertFalse(
+                    peer.endReason.get() == "SocketTimeoutException",
+                    "the client must close the connection instead of leaving the peer to time out",
+                )
+            }
         }
-    }
 
     @Test
     @Timeout(value = 30, unit = TimeUnit.SECONDS)
@@ -529,6 +654,27 @@ class HttpsProviderTransportTest {
                 worker.join(1_000)
             }
         }
+    }
+
+    @Test
+    @Timeout(value = 10, unit = TimeUnit.SECONDS)
+    fun `blocking phase jvm error propagates un-normalized instead of timing out`() {
+        val connection = FakeHttpsConnection(
+            onGetResponseCode = { throw AssertionError("simulated jvm error") },
+        )
+        val transport = httpsTransport(
+            FakeConnectionOpener { connection },
+            overallTimeoutMillis = 5_000,
+        )
+        val startedAt = System.nanoTime()
+        val caught = assertThrows(AssertionError::class.java) {
+            runBlocking { transport.execute(microsoftTranslateRequest()) }
+        }
+        val elapsedMs = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - startedAt)
+
+        assertEquals("simulated jvm error", caught.message)
+        assertTrue(elapsedMs < 1_500, "blocking-phase Error must surface promptly rather than timing out; elapsedMs=$elapsedMs")
+        assertEquals(1, connection.disconnectCount, "execute finally must still disconnect on Error")
     }
 
     @Test
@@ -584,10 +730,11 @@ class HttpsProviderTransportTest {
         opener: HttpsConnectionOpener,
         maxResponseBytes: Int = 256 * 1024,
         overallTimeoutMillis: Long = 30_000L,
+        readTimeoutMillis: Int = 2_000,
     ): HttpsProviderTransport = HttpsProviderTransport(
         config = HttpsTransportConfig(
             connectTimeoutMillis = 2_000,
-            readTimeoutMillis = 2_000,
+            readTimeoutMillis = readTimeoutMillis,
             overallTimeoutMillis = overallTimeoutMillis,
             chunkSizeBytes = 8 * 1024,
             maxResponseBytes = maxResponseBytes,
@@ -629,6 +776,22 @@ class HttpsProviderTransportTest {
         }
         response.body.close()
         return out.toByteArray()
+    }
+
+    /**
+     * Waits for the transport's offloaded abort cleanup.
+     *
+     * Abort-triggered close/disconnect runs on the transport's bounded cleanup dispatcher, so unlike
+     * normal completion it is not complete the moment the caller observes the failure.
+     */
+    private suspend fun awaitDisconnect(connection: FakeHttpsConnection) {
+        withTimeout(10_000) {
+            while (connection.disconnectCount == 0) {
+                delay(5)
+            }
+            // A short settle window catches an accidental second close/disconnect.
+            delay(50)
+        }
     }
 
     private fun microsoftTranslateRequest(): ProviderRequest =
@@ -710,6 +873,10 @@ class HttpsProviderTransportTest {
         private val responseHeaders: Map<String, String> = emptyMap(),
         private val responsePayload: ByteArray = ByteArray(0),
         private val stalled: Boolean = false,
+        private val bodyStream: InputStream? = null,
+        private val disconnectStarted: CountDownLatch? = null,
+        private val disconnectRelease: CountDownLatch? = null,
+        private val onGetResponseCode: (() -> Unit)? = null,
     ) : HttpsConnection {
         var instanceFollowRedirectsSetCount: Int = 0
             private set
@@ -770,11 +937,19 @@ class HttpsProviderTransportTest {
         val setRequestPropertyCalls = mutableListOf<Pair<String, String>>()
         val fixedLengthStreamingModeCalls = mutableListOf<Int>()
         val writtenBytes = ByteArrayOutputStream()
+
+        @Volatile
         var disconnectCount: Int = 0
+
+        @Volatile
         var openInputStreamCount: Int = 0
             private set
+
+        @Volatile
         var openErrorStreamCount: Int = 0
             private set
+
+        @Volatile
         var lastStream: ScriptedInputStream? = null
 
         override fun setFixedLengthStreamingMode(contentLength: Int) {
@@ -799,7 +974,10 @@ class HttpsProviderTransportTest {
             }
         }
 
-        override fun getResponseCode(): Int = responseStatus
+        override fun getResponseCode(): Int {
+            onGetResponseCode?.invoke()
+            return responseStatus
+        }
 
         override fun getHeaderFields(): Map<String?, List<String>> {
             val result = LinkedHashMap<String?, List<String>>()
@@ -813,6 +991,10 @@ class HttpsProviderTransportTest {
 
         override fun openInputStream(): InputStream {
             openInputStreamCount += 1
+            val custom = bodyStream
+            if (custom != null) {
+                return custom
+            }
             val stream = ScriptedInputStream(responsePayload, stalled)
             lastStream = stream
             return stream
@@ -820,6 +1002,10 @@ class HttpsProviderTransportTest {
 
         override fun openErrorStream(): InputStream? {
             openErrorStreamCount += 1
+            val custom = bodyStream
+            if (custom != null) {
+                return custom
+            }
             val stream = ScriptedInputStream(responsePayload, stalled)
             lastStream = stream
             return stream
@@ -827,6 +1013,8 @@ class HttpsProviderTransportTest {
 
         override fun disconnect() {
             disconnectCount += 1
+            disconnectStarted?.countDown()
+            disconnectRelease?.await(10, TimeUnit.SECONDS)
         }
     }
 
@@ -860,9 +1048,17 @@ class HttpsProviderTransportTest {
         private val stalled: Boolean,
     ) : InputStream() {
         private var position: Int = 0
+
+        @Volatile
         private var closed: Boolean = false
+
+        @Volatile
         var closeCount: Int = 0
+            private set
+
+        @Volatile
         var readCount: Int = 0
+            private set
 
         override fun read(): Int {
             val buffer = ByteArray(1)
@@ -876,6 +1072,11 @@ class HttpsProviderTransportTest {
                 if (!stalled) {
                     return -1
                 }
+                if (closed) {
+                    // Abort cleanup closes the stream from another thread; a stalled read must then
+                    // end instead of spinning, exactly like a socket read released by disconnect().
+                    return -1
+                }
                 Thread.sleep(5)
             }
             if (closed) {
@@ -885,6 +1086,40 @@ class HttpsProviderTransportTest {
             java.lang.System.arraycopy(payload, position, b, off, count)
             position += count
             return count
+        }
+
+        override fun close() {
+            closeCount += 1
+            closed = true
+        }
+    }
+
+    /**
+     * Fake stream that keeps every single read short by delivering one byte per interval, so a
+     * socket-style read timeout could never fire and only the hard wall-clock deadline can end it.
+     */
+    private class SlowDripInputStream(
+        private val intervalMillis: Long = 50L,
+    ) : InputStream() {
+        @Volatile
+        private var closed: Boolean = false
+
+        @Volatile
+        var closeCount: Int = 0
+            private set
+
+        override fun read(): Int {
+            val buffer = ByteArray(1)
+            val count = read(buffer, 0, 1)
+            return if (count < 0) -1 else buffer[0].toInt() and 0xFF
+        }
+
+        override fun read(b: ByteArray, off: Int, len: Int): Int {
+            if (closed) return -1
+            Thread.sleep(intervalMillis)
+            if (closed || len <= 0) return -1
+            b[off] = 'x'.code.toByte()
+            return 1
         }
 
         override fun close() {

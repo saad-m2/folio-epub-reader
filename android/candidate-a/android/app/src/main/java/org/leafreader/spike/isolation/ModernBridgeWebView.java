@@ -9,6 +9,7 @@ import java.util.Collections;
 import java.util.HashSet;
 import java.util.Map;
 import java.util.Set;
+import java.util.concurrent.atomic.AtomicInteger;
 
 public final class ModernBridgeWebView extends CapacitorWebView {
     private static final String DEFAULT_ALLOWED_ORIGIN = "https://localhost";
@@ -17,17 +18,21 @@ public final class ModernBridgeWebView extends CapacitorWebView {
         "/index.html"
     )));
     private static final Set<String> ALLOWED_SUBFRAME_PATHS = Collections.unmodifiableSet(new HashSet<>(Arrays.asList(
-        "/fixture.html"
+        "/fixture.html",
+        "/hostile-fixture.html"
     )));
     private static final Set<String> ALLOWED_SUBRESOURCE_PATHS = Collections.unmodifiableSet(new HashSet<>(Arrays.asList(
         "/fixture.html",
+        "/hostile-fixture.html",
         "/probe.js",
         "/generated/sample.epub",
         "/generated/sample-epub2.epub",
         "/generated/reader-checkpoint.js"
     )));
 
+    private final AtomicInteger blockedDownloads = new AtomicInteger();
     private boolean legacyBridgeRequested;
+    private volatile String startupBlockedReason;
     private volatile GuardedWebViewClient guardClient;
 
     public ModernBridgeWebView(Context context, AttributeSet attrs) {
@@ -64,15 +69,33 @@ public final class ModernBridgeWebView extends CapacitorWebView {
         return legacyBridgeRequested;
     }
 
+    void recordBlockedDownload() {
+        blockedDownloads.incrementAndGet();
+    }
+
+    long getBlockedDownloads() {
+        return blockedDownloads.get();
+    }
+
+    void markStartupBlocked(String reason) {
+        startupBlockedReason = reason;
+    }
+
+    String getStartupBlockedReason() {
+        return startupBlockedReason;
+    }
+
     @Override
     public void loadUrl(String url) {
-        // Capacitor registers its transport before it calls loadUrl. Let its
-        // initialization finish so the normal activity lifecycle frees it.
-        if (!legacyBridgeRequested) super.loadUrl(url);
+        // Capacitor registers its transport before it calls loadUrl. Block loading once
+        // the startup guard has failed so no WebView or publication content is exposed.
+        if (legacyBridgeRequested || startupBlockedReason != null) return;
+        super.loadUrl(url);
     }
 
     @Override
     public void loadUrl(String url, Map<String, String> additionalHttpHeaders) {
-        if (!legacyBridgeRequested) super.loadUrl(url, additionalHttpHeaders);
+        if (legacyBridgeRequested || startupBlockedReason != null) return;
+        super.loadUrl(url, additionalHttpHeaders);
     }
 }

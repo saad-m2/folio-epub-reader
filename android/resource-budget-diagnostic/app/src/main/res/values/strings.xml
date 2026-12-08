@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">A03/A04 Resource Budget Diagnostic</string>
+    <string name="subtitle">Disposable Android runtime check (synthetic in-memory archive/image fixtures only)</string>
+    <string name="btn_run_diagnostics">Run Diagnostics</string>
+    <string name="btn_clear_output">Clear Output</string>
+    <string name="status_ready">STATUS: READY</string>
+    <string name="results_ready">Tap Run Diagnostics to execute bounded archive and image checks with synthetic in-memory fixtures.</string>
+</resources>

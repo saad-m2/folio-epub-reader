@@ -36,6 +36,15 @@ public final class SafFixtureIdentity {
 
     public static final String DOCUMENTS_MIME_TYPE = "application/epub+zip";
 
+    public static final String TEMP_AUTHORITY = "org.leafreader.spike.saf.temp";
+
+    public static final String TEMP_PATH_PREFIX = "doc";
+
+    public static final String CONSUMER_PACKAGE = "org.leafreader.spike.saf.consumer";
+
+    public static final String CONSUMER_ACTIVITY_CLASS =
+        "org.leafreader.spike.saf.consumer.SafConsumerProbeActivity";
+
     public static final int BUFFER_SIZE = 8192;
 
     public static final long MAX_READ_BYTES = 64L * 1024L;
@@ -67,6 +76,66 @@ public final class SafFixtureIdentity {
             uris.add(buildCanonicalDocumentUri(documentId));
         }
         return Collections.unmodifiableList(uris);
+    }
+
+    public static Uri buildCanonicalTempUri(String documentId) {
+        if (!isKnownToyDocumentId(documentId)) {
+            throw new IllegalArgumentException("Unknown synthetic temp document ID");
+        }
+        return new Uri.Builder()
+            .scheme(ContentResolver.SCHEME_CONTENT)
+            .authority(TEMP_AUTHORITY)
+            .appendPath(TEMP_PATH_PREFIX)
+            .appendPath(documentId)
+            .build();
+    }
+
+    public static List<Uri> buildKnownCanonicalTempUris() {
+        List<Uri> uris = new ArrayList<>(KNOWN_TOY_DOCUMENT_IDS.size());
+        for (String documentId : KNOWN_TOY_DOCUMENT_IDS) {
+            uris.add(buildCanonicalTempUri(documentId));
+        }
+        return Collections.unmodifiableList(uris);
+    }
+
+    public static String extractKnownTempDocumentId(Uri uri) {
+        if (uri == null) {
+            return null;
+        }
+        if (!ContentResolver.SCHEME_CONTENT.equals(uri.getScheme())) {
+            return null;
+        }
+        if (!TEMP_AUTHORITY.equals(uri.getAuthority())) {
+            return null;
+        }
+        if (uri.getUserInfo() != null) {
+            return null;
+        }
+        if (uri.getQuery() != null) {
+            return null;
+        }
+        if (uri.getFragment() != null) {
+            return null;
+        }
+        List<String> pathSegments = uri.getPathSegments();
+        if (pathSegments == null
+                || pathSegments.size() != 2
+                || !TEMP_PATH_PREFIX.equals(pathSegments.get(0))) {
+            return null;
+        }
+        String documentId = pathSegments.get(1);
+        if (!isKnownToyDocumentId(documentId)) {
+            return null;
+        }
+        Uri canonical = buildCanonicalTempUri(documentId);
+        if (!uri.equals(canonical)) {
+            return null;
+        }
+        return documentId;
+    }
+
+    public static boolean isValidSyntheticTempUri(Uri uri) {
+        return extractKnownTempDocumentId(uri) != null;
     }
 
     public static boolean isValidSyntheticDocumentUri(Context context, Uri uri) {

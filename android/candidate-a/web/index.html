@@ -13,6 +13,7 @@
       pre { white-space: pre-wrap; word-break: break-word; font-size: 12px; }
       .synthetic-frame { width: 100%; height: 48px; border: 1px solid #ccc; }
       #reader-host { width: 100%; height: 260px; border: 1px solid #666; overflow: auto; }
+      #hostile-host { width: 100%; height: 160px; border: 1px solid #ccc; overflow: hidden; }
     </style>
     <script defer src="probe.js"></script>
     <script type="module" src="generated/reader-checkpoint.js"></script>
@@ -37,6 +38,13 @@
       <div id="toc-controls" class="controls" aria-label="TOC navigation"></div>
       <div id="reader-host" aria-label="Bundled EPUB reader surface"></div>
       <pre id="reader-status" role="status">Ready</pre>
+    </section>
+
+    <section aria-labelledby="hostile-heading">
+      <h2 id="hostile-heading">Hostile publication isolation probe</h2>
+      <button id="run-hostile" type="button" disabled>Run hostile isolation probe</button>
+      <pre id="hostile-result" role="status">Ready</pre>
+      <div id="hostile-host"></div>
     </section>
   </body>
 </html>

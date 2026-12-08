@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">A15 Transport Diagnostic</string>
+    <string name="subtitle">Disposable Android HTTPS transport runtime check (127.0.0.1 loopback only)</string>
+    <string name="btn_run_diagnostics">Run Diagnostics</string>
+    <string name="btn_clear_output">Clear Output</string>
+    <string name="status_ready">STATUS: READY</string>
+    <string name="results_ready">Tap Run Diagnostics to execute 8 HTTPS transport checks against in-process 127.0.0.1 loopback servers.</string>
+</resources>

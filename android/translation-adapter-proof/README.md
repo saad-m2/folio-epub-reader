@@ -1,7 +1,10 @@
 # Android A15 JVM feasibility checkpoint
 
-Independent re-review accepted the JVM feasibility checkpoint. It contains the 125 previously
-accepted provider protocol tests and 20 transport tests. See the [A15 evidence ledger](../../docs/product/epics/ANDROID-DELIVERY.md#a15-controlled-https-draft-2026-12-07).
+An earlier independent re-review accepted the 125 provider protocol tests and the prior 20-test
+transport checkpoint; this active-abort update expands `HttpsProviderTransportTest` to 24 transport
+tests (149 total) and passed independent re-review (`antigravity/gemini-4-hydrogen`, verdict `ACCEPT`,
+0 blockers/majors/minors) and full offline verification (149/149 passed, 0 failed/skipped). See the
+[A15 evidence ledger](../../docs/product/epics/ANDROID-DELIVERY.md#a15-active-abort-2026-12-08).
 Production transport, `A15`, `EA04`, and the `A05` host-selection gate remain open.
 
 ## Purpose
@@ -81,13 +84,21 @@ Package `org.leafreader.translation.adapters`:
     `Connection: close`, `Accept-Encoding: identity`, and exact fixed-length streaming of the
     validated body bytes; no custom `SSLSocketFactory`, `HostnameVerifier`, proxy, or trust option
     exists in the production constructor;
-  - finite connect/read socket timeouts plus an overall budget used to clamp them. DNS and successive
-    connection phases can overrun the budget. The clamped read
-    timeout bounds a single stalled platform read; the overall budget is not a hard wall for a
-    slow-drip peer that keeps every read under its timeout. `withTimeout` + `runInterruptible`
-    interrupt the worker and run cleanup after the blocking call returns, but thread interruption
-    does not reliably unblock native TLS/socket reads (measured below), so this proof does not claim
-    prompt cancellation or a hard wall-clock deadline for genuinely blocked native I/O;
+  - finite connect/read socket timeouts, clamped by the overall budget, plus a hard wall-clock
+    deadline. Every blocking phase (connect, TLS handshake, request body write, status/header read,
+    stream open, and each body read) runs on the I/O dispatcher while two watchdogs race it:
+    caller-coroutine cancellation (`invokeOnCancellation`) and a scheduled deadline watchdog for
+    `remainingMillis(deadlineNanos)`. Either one actively aborts by closing the attached stream and
+    disconnecting the connection from another thread, so both a stalled handshake and a slow-drip
+    peer that keeps every read under `readTimeoutMillis` are bounded by `overallTimeoutMillis`;
+  - the abort state machine (`ActiveAbortController`) is race-free and idempotent: `close()` on the
+    stream and `disconnect()` on the connection run at most once per attached resource, and a
+    connection or stream attached after the abort is disposed by the same path and fails cleanly
+    (no leak on open-after-cancel or open-after-timeout). Abort-triggered cleanup runs on a
+    two-thread daemon dispatcher (bounded in worker thread count, with an unbounded queue), so a
+    cancelled coroutine or a fired deadline never waits on a slow `close()`/`disconnect()`; normal
+    completion and non-abort failures still close deterministically and synchronously; blocking-phase
+    JVM `Error`s propagate un-normalized rather than waiting for the deadline;
   - no app-level retry: one opener call per request. `Connection: close` and fixed-length streaming
     are mitigations, not a guarantee about platform-internal retries;
   - `Content-Length` preflight (case-insensitive, OWS-tolerant, no numeric conversion for values
@@ -156,27 +167,41 @@ fixed-host and redirect policy across all five providers (including a 3xx status
 `network` without reading its body); JSON escaping of umlauts/quotes/backslashes; strict JSON
 syntax matching the desktop parser; and failure-message privacy.
 
-The 19 `HttpsProviderTransportTest` cases drive the native candidate only through the injected
-`HttpsConnectionOpener` seam plus local loopback handshake checks. They assert the exact fixed
-request line/headers/body framing and fixed-length streaming (including explicit setter-recording
-for every connection property), bodyless GET usage checks, allowlist refusal before any connection
-opens (unknown endpoint and non-HTTPS), redirect refusal with no body stream opened, `Content-Length`
-preflight (plain, OWS-padded, leading zeros, a decimal beyond `Long` range, and a mixed-case header)
-with no body stream opened, the streamed byte cap at the exact pass boundary and one byte over,
-`status < 200 || status > 599` refusal with no body stream opened, a stuck fake read timing out,
-controlled fake-stream cancellation producing a fresh sanitized `CancellationException`, 4xx
-error-stream reads, redacted `network`/`timeout`/`invalid_output` failures with one opener call,
+The 24 `HttpsProviderTransportTest` cases drive the native candidate through the injected
+`HttpsConnectionOpener` seam (20) plus local loopback handshake checks (4). They assert the exact
+fixed request line/headers/body framing and fixed-length streaming (including explicit
+setter-recording for every connection property), bodyless GET usage checks, allowlist refusal before
+any connection opens (unknown endpoint and non-HTTPS), redirect refusal with no body stream opened,
+`Content-Length` preflight (plain, OWS-padded, leading zeros, a decimal beyond `Long` range, and a
+mixed-case header) with no body stream opened, the streamed byte cap at the exact pass boundary and
+one byte over, `status < 200 || status > 599` refusal with no body stream opened, a stuck fake read
+timing out, controlled fake-stream cancellation producing a fresh sanitized `CancellationException`,
+4xx error-stream reads, redacted `network`/`timeout`/`invalid_output` failures with one opener call,
 bounded close/disconnect counts, and adapter-chain composition with `MicrosoftTranslatorAdapter`.
+
+Four of those cases target the active-abort slice directly. A slow-drip fake body (one byte every
+50 ms, `readTimeoutMillis = 5_000`, `overallTimeoutMillis = 200`) is ended by the hard deadline with
+`timeout`, exactly one stream close, and exactly one disconnect, proving the deadline is not a
+per-read socket timeout. A latched opener that returns a connection only after the coroutine was
+cancelled has that late connection disconnected exactly once, with no stream opened, proving the
+open-after-abort path leaks nothing. A fake `disconnect()` that blocks on a latch does not delay the
+cancelled caller (`CancellationException` thrown in under 1.5 s) and still runs its cleanup exactly
+once after the latch releases, proving abort cleanup is offloaded rather than run inline. A fourth
+test throws a simulated JVM `AssertionError` inside `getResponseCode()` and verifies it propagates
+promptly and un-normalized with deterministic disconnect rather than turning into a `TIMEOUT`.
 
 Four loopback tests use real JDK `HttpsURLConnection` connections, three through the candidate
 opener and one through the platform connection wrapper. They run against a local plain-socket listener that accepts, reads the full 5-byte TLS record header,
 and then stalls. No trust override, hostname verifier, proxy, or release-path switch is configured.
 They prove that the opener sends a real TLS handshake record (never plaintext) and fails closed, that
-the clamped socket read timeout bounds a stalled handshake, that coroutine cancellation of the
-stalled handshake waits for the socket read timeout (thread interruption does not unblock it), and
-that `HttpsURLConnection.disconnect()` from another thread does unblock it on this JVM. The last
-result is measured evidence for an open production decision, not a claim that the Android/OkHttp
-transport or a race-free watchdog design is proven.
+cancelling the coroutine aborts the stalled handshake promptly (under 1.5 s instead of the 8 s
+socket read timeout) and throws a fresh sanitized `CancellationException`, that a 600 ms hard
+deadline ends the same stalled handshake with `timeout` in under 2 s while observing real TLS
+framing, and that
+`HttpsURLConnection.disconnect()` from another thread unblocks it on this JVM. The last result is the
+primitive the transport now uses, and independent re-review accepted the active-abort state machine
+and hard deadline design on JVM (149/149 offline tests passed); Android/OkHttp runtime behavior is
+still unproven.
 
 ## Running the tests
 
@@ -212,26 +237,30 @@ when tests run outside Gradle.
 
 ## Verification result
 
-`gradle --offline … test --rerun-tasks` on 2026-12-07 (JDK 21.0.13.1+2, cached Gradle 8.14.3):
+`gradle --offline … test --rerun-tasks` on 2026-12-08 (JDK 21.0.13.1+2, cached Gradle 8.14.3):
 
 | Suite | Tests | Result |
 | --- | --- | --- |
 | `ProviderProtocolConformanceTest` | 70 | passed, 0 failed |
 | `ProviderRequestAuthConformanceTest` | 21 | passed, 0 failed |
 | `AdapterControlledTransportTest` | 34 | passed, 0 failed |
-| `HttpsProviderTransportTest` | 20 | passed, 0 failed |
-| **Total** | **145** | **passed, 0 failed, 0 skipped** |
+| `HttpsProviderTransportTest` | 24 | passed, 0 failed |
+| **Total** | **149** | **passed, 0 failed, 0 skipped** |
 
 The first three suites contain the 125 previously accepted tests. Request/auth conformance now
-also runs each generated request through the endpoint policy. The 20 HTTPS tests cover the
-connection seam, invalid request variants, and local JVM handshake behavior.
+also runs each generated request through the endpoint policy. The 24 HTTPS tests cover the
+connection seam, invalid request variants, active abort/watchdog behavior, and local JVM handshake
+behavior.
 
 ### Measured JVM I/O behavior
 
-The loopback tests observed a read timeout end a stalled handshake. Cancelling the coroutine
-did not interrupt the blocked handshake, while calling `disconnect()` directly from another
-thread did end the stall on the tested JVM. Production abort still needs a race-free handoff,
-bounded cleanup, and Android runtime verification.
+On the tested JVM, cancelling the coroutine or expiring the overall budget ends a stalled
+`HttpsURLConnection` handshake through a cross-thread `disconnect()` in well under a second, even
+with an 8 s socket read timeout, while thread interruption alone did not unblock it. The transport
+now depends on that primitive: caller cancellation and the hard deadline both abort actively and
+resume the coroutine before the blocking call returns, and abort cleanup is offloaded to a
+two-thread daemon dispatcher. Android's TLS stack, OkHttp, proxy/DNS behavior, and a race-free handoff on
+device still need independent verification.
 
 ## Deliberately out of scope / remaining gaps
 
@@ -242,9 +271,14 @@ bounded cleanup, and Android runtime verification.
   and socket-level redirect refusal against a real server. The loopback tests prove that a real TLS
   handshake record is sent, that the failure path never fell back to plaintext, and how this JVM
   bounds or aborts a stalled handshake; they do not prove Android behavior.
-- **Real-socket cancellation and timeouts:** the fake stream responds to interruption. The JDK
-  loopback handshake required its socket timeout or an explicit disconnect to unblock. Android
-  behavior, a race-free watchdog, and non-blocking cleanup remain unverified.
+- **Real-socket cancellation and timeouts:** the fake stream responds to close, and the JDK
+  loopback handshake now ends on an active abort driven by cancellation or the hard deadline. The
+  DNS phase is still outside the budget, and Android's socket/TLS behavior, OkHttp cancellation, and
+  on-device timer/thread limits remain unverified.
+- **Abort watchdog portability:** the two-thread daemon cleanup pool, the single deadline timer, and
+  the cross-thread `disconnect()` primitive are proven only on this JVM. Android `HttpsURLConnection`
+  or OkHttp may need a different abort hook, and the device may treat background threads, daemons,
+  and socket closes differently.
 - **Implicit retries (app-level only):** the tests prove one app-level opener call and no
   adapter-level retry for every controlled fault. They cannot prove the JDK/Android implementation
   never retries a request internally; `Connection: close` and fixed-length POST streaming are the
@@ -257,5 +291,7 @@ bounded cleanup, and Android runtime verification.
   coordinator wiring, reader/settings UI, or main-thread delivery guards.
 - **Live vendors (`A20`):** no real payloads, credentials, accounts, quotas, or German-to-English
   checks. All responses are controlled fakes or synthetic payloads.
-- **Acceptance:** this proof is not evidence that `A15` or `EA04` is complete, and it claims no
-  device, staging, or release qualification. `A05` stays open. Independent review is required.
+- **Acceptance:** the A15 active-abort JVM/protocol proof is verified and accepted (`149/149` offline
+  tests in [`release-artifacts/android-spike/a15-active-abort-2026-12-08/`](../../release-artifacts/android-spike/a15-active-abort-2026-12-08/)),
+  but this proof is not evidence that full Android `A15` or `EA04` is complete, and it claims no
+  device, staging, or release qualification. `A05` stays open.

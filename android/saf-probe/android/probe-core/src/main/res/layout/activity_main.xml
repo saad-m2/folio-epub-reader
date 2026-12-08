@@ -1,53 +1,83 @@
 <?xml version="1.0" encoding="utf-8"?>
-<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+<ScrollView xmlns:android="http://schemas.android.com/apk/res/android"
     android:layout_width="match_parent"
     android:layout_height="match_parent"
-    android:orientation="vertical"
-    android:padding="16dp">
+    android:fillViewport="true">
 
-    <TextView
-        android:id="@+id/tv_scope_note"
+    <LinearLayout
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
-        android:layout_marginBottom="12dp"
-        android:text="@string/scope_note"
-        android:textSize="12sp" />
+        android:orientation="vertical"
+        android:padding="16dp">
 
-    <Button
-        android:id="@+id/btn_probe_direct"
-        android:layout_width="match_parent"
-        android:layout_height="wrap_content"
-        android:text="@string/probe_direct" />
+        <TextView
+            android:id="@+id/tv_scope_note"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginBottom="12dp"
+            android:text="@string/scope_note"
+            android:textSize="12sp" />
 
-    <Button
-        android:id="@+id/btn_pick_single"
-        android:layout_width="match_parent"
-        android:layout_height="wrap_content"
-        android:text="@string/pick_single" />
+        <Button
+            android:id="@+id/btn_probe_direct"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:text="@string/probe_direct" />
 
-    <Button
-        android:id="@+id/btn_pick_multi"
-        android:layout_width="match_parent"
-        android:layout_height="wrap_content"
-        android:text="@string/pick_multi" />
+        <Button
+            android:id="@+id/btn_pick_single"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:text="@string/pick_single" />
 
-    <Button
-        android:id="@+id/btn_reopen_persisted"
-        android:layout_width="match_parent"
-        android:layout_height="wrap_content"
-        android:text="@string/reopen_persisted" />
+        <Button
+            android:id="@+id/btn_pick_multi"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:text="@string/pick_multi" />
 
-    <Button
-        android:id="@+id/btn_release_grants"
-        android:layout_width="match_parent"
-        android:layout_height="wrap_content"
-        android:text="@string/release_grants" />
+        <Button
+            android:id="@+id/btn_reopen_persisted"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:text="@string/reopen_persisted" />
 
-    <TextView
-        android:id="@+id/tv_status"
-        android:layout_width="match_parent"
-        android:layout_height="wrap_content"
-        android:layout_marginTop="16dp"
-        android:text="@string/status_idle"
-        android:textSize="14sp" />
-</LinearLayout>
+        <Button
+            android:id="@+id/btn_release_grants"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:text="@string/release_grants" />
+
+        <Button
+            android:id="@+id/btn_send_temp_view"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:text="@string/send_temp_view" />
+
+        <Button
+            android:id="@+id/btn_send_temp_send"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:text="@string/send_temp_send" />
+
+        <Button
+            android:id="@+id/btn_probe_temp"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:text="@string/probe_temp" />
+
+        <Button
+            android:id="@+id/btn_recover_repick"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:text="@string/recover_repick" />
+
+        <TextView
+            android:id="@+id/tv_status"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="16dp"
+            android:text="@string/status_idle"
+            android:textSize="14sp" />
+    </LinearLayout>
+</ScrollView>

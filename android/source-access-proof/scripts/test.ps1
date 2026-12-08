@@ -43,3 +43,8 @@ if ($LASTEXITCODE -ne 0) {
 if ($LASTEXITCODE -ne 0) {
     throw "BoundedIdentityTest failed with exit code $LASTEXITCODE"
 }
+
+& $java -cp $out org.leafreader.spike.sourceaccess.erasure.TransactionalErasureTest
+if ($LASTEXITCODE -ne 0) {
+    throw "TransactionalErasureTest failed with exit code $LASTEXITCODE"
+}

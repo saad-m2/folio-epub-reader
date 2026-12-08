@@ -78,6 +78,19 @@ Use repository documentation as the source of truth for product requirements, ar
 - **Keep independent review focused.** Use an independent reviewer for changes that warrant it. When the owner authorizes a stronger review model, such as Antigravity Claude, spend its quota on review and verification of selected slices. Ask for actionable findings, an explicit verdict, and evidence from the exact code or build tested. Send substantial fixes back to a builder and re-review the affected scope.
 - **Escalate difficult work deliberately.** Reserve the configured mid-tier Codex instance with medium reasoning for difficult or high-impact work when authorized, such as subtle correctness issues, risky changes, focused debugging that free workers could not resolve, or complex integration. Split large tasks into manageable OpenCode work first.
 
+### When the orchestrator is an Antigravity model
+
+When the orchestrator runs on an Antigravity model, apply these subagent and quota-order rules (overriding the general Codex escalation rule above unless the owner explicitly authorizes OpenAI/Codex for that session):
+
+- **Do not spawn OpenAI/Codex subagents.** Never delegate workers or reviewers to OpenAI/Codex subscription models.
+- **Parallelize independent work.** Handle small fixes, integration, and straightforward verification directly. When multiple workstreams have non-overlapping file scopes and can proceed independently, delegate them in parallel with explicit objectives, file scopes, acceptance criteria, and verification commands.
+- **Follow a strict worker fallback order.** Exhaust each tier before moving to the next, preserving partial work and handing off exact state, files, decisions, reviewer findings, completed checks, and remaining steps:
+  1. Available **free OpenCode** models suited to routine/substantial implementation, exploration, testing, and documentation.
+  2. **Antigravity Claude** subscription models once free OpenCode workers are unavailable or out of quota.
+  3. The **configured Antigravity worker model** indicated in runtime settings once both free OpenCode and Antigravity Claude worker quotas are exhausted.
+- **Keep independent reviewers read-only and spend Claude before Neon/Gemini.** Use independent read-only reviewers for changes where a mistake would be costly, asking for concrete severity-tagged findings, an explicit verdict, and exact code/build evidence. Fix small review findings directly and send substantial fixes back to a worker. Prefer suitable available free OpenCode reviewers or **Antigravity Claude** before touching Antigravity **Neon/Gemini** quota—always use the **Antigravity Claude** subscription before falling back to Antigravity Neon/Gemini models, even for reviewing.
+- **Pause cleanly on quota exhaustion.** If all allowed delegation tiers are exhausted or the orchestrator's own limit is nearly reached, stop starting new work, preserve all edits and verification results, and record the exact resumption state and next concrete steps in the relevant workstream documentation. Do not put the machine to sleep or hibernate unless the owner explicitly requests it for that session.
+
 Check model availability and settings before delegation. Choose models through the runtime controls and keep exact model IDs in runtime configuration.
 
 The coordinating agent reviews delegated work and verifies the integrated result. Record the decision and why it was made, where the current changes live, the commands and results, open findings, and the next concrete step in the relevant workstream documentation. Mark incomplete checks explicitly so a new chat or replacement worker can resume from the repo. Use delegation when it adds value.

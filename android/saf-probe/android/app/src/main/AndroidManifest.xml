@@ -4,6 +4,10 @@
 
     <uses-permission android:name="android.permission.INTERNET" tools:node="remove" />
 
+    <queries>
+        <package android:name="org.leafreader.spike.saf.consumer" />
+    </queries>
+
     <application
         android:allowBackup="false"
         android:icon="@mipmap/ic_launcher"
@@ -32,5 +36,11 @@
                 <action android:name="android.content.action.DOCUMENTS_PROVIDER" />
             </intent-filter>
         </provider>
+
+        <provider
+            android:name=".SafTempShareProvider"
+            android:authorities="org.leafreader.spike.saf.temp"
+            android:exported="false"
+            android:grantUriPermissions="true" />
     </application>
 </manifest>

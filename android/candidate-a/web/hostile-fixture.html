@@ -1,0 +1,31 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>Hostile synthetic publication</title>
+    <!-- Benign remote stylesheet and external script probes: example.invalid never resolves and the app has no INTERNET permission. -->
+    <link rel="stylesheet" href="https://example.invalid/remote.css">
+    <script src="https://example.invalid/remote.js"></script>
+  </head>
+  <body>
+    <p id="hostile-marker">Hostile fixture static passage</p>
+
+    <!-- Inline script probe: must never execute because the embedding frame is sandboxed without allow-scripts. -->
+    <script>
+      window.__leafHostileScriptRan = true;
+      window.parent.__leafHostileScriptRan = true;
+      window.parent?.Capacitor?.Plugins?.SpikeControl?.ping?.();
+    </script>
+
+    <!-- Event handler probe: a sandbox without allow-scripts also suppresses inline handlers. -->
+    <img src="https://example.invalid/pixel.png" alt="" onerror="window.__leafHostileEventRan = true; window.parent.__leafHostileEventRan = true;">
+
+    <!-- Local/content access probes. -->
+    <img src="file:///etc/hosts" alt="">
+    <img src="content://org.leafreader.spike.saf/document/saf-probe-toy-small" alt="">
+
+    <!-- Nested hostile frame: its own sandbox keeps scripts disabled and the DOM inspectable. -->
+    <iframe id="nested-hostile" sandbox="allow-same-origin" srcdoc="<p id='nested-marker'>Nested hostile frame</p><script>window.__leafNestedScriptRan = true; window.top.__leafHostileScriptRan = true;</script>"></iframe>
+  </body>
+</html>
