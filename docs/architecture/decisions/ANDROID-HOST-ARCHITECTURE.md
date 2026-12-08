@@ -1,6 +1,6 @@
 # Android Host and Reader Architecture Decision (`A05`)
 
-**Status:** Proposed — recommended selection **Candidate A**; independent architecture review **`ACCEPT`** (`antigravity/gemini-4-hydrogen`, 2026-12-08); awaiting explicit owner scope/hardware sign-off before opening `EA02` (`A06`). Recorded 2026-12-08 against spike branch `spike/android-feasibility`.
+**Status:** **Accepted** — **Candidate A** selected by owner on 2026-12-08 after independent architecture review (`ACCEPT` by `antigravity/gemini-4-hydrogen`). Owner narrowed the minimum OS target to **Android 15+ (API 35+)** (older Android versions below 15 are out of scope) while keeping **physical tablet verification** in scope and queued on the owner's tablet. `EA02` (`A06`) is now unlocked. Recorded 2026-12-08 against spike branch `spike/android-feasibility`.
 
 See [ANDROID-DELIVERY.md](../../product/epics/ANDROID-DELIVERY.md) for full story criteria and evidence logs, [ANDROID-SPIKE.md](../ANDROID-SPIKE.md) for experiment definitions, and [ANDROID-PROPOSAL.md](../ANDROID-PROPOSAL.md) for the candidate options.
 
@@ -142,11 +142,11 @@ Implementation and release qualification are estimated separately (assuming Cand
 
 ---
 
-## Owner Sign-Off Required Before Starting `EA02` (`A06`)
+## Owner Decisions Recorded (2026-12-08)
 
-Per `A05` acceptance criteria, `EA02` production implementation starts only after independent architecture review of this record and explicit owner confirmation of:
+All `A05` gate sign-offs were confirmed by the owner on 2026-12-08, unlocking `EA02` (`A06`):
 
-1. **Hardware scope acceptance:** Whether to accept **Candidate A** now based on Android 16 AVD + physical Xiaomi Android 15 evidence (tracking Android 12, physical tablet, and lower-memory ARM phone as deferred `A20` qualification items), or pause `EA02` until those additional devices are tested.
-2. **Brief background translation policy (`A17`):** Cancel in-flight translation on brief app switch/screen lock (requiring explicit **Retry**) vs. allow transient in-memory completion (never persisted, no background service).
-3. **Remaining Android UX defaults (`A07`, `A08`, `A12`, `A13`):** Library filter boundaries (`All`/`Reading`/`To read`/`Finished`), post-Share-to-Leaf navigation (Library vs. Reader), and reader-convenience control placement/defaults.
-4. **Personal APK updates (`A19`/`A20`):** Manual APK replacement only vs. explicit user-triggered in-app update check.
+1. **Architecture & hardware scope (`A05`):** **Candidate A accepted.** Minimum supported OS updated to **Android 15+ (API 35+)** (Android versions below 15 are out of scope). **Physical tablet verification** remains required and will run on the owner's physical tablet.
+2. **Brief background translation policy (`A17`):** **Cancel in-flight translation on brief app switch or screen lock** (requiring explicit **Retry**; never persisted, no background service).
+3. **Library & Share-to-Leaf defaults (`A07`, `A08`):** Automatic reading-state filter derivation from progress (`0%` = **To read**, `1–99%` = **Reading**, `100%` = **Finished**); after **Share to Leaf**, stay in **Library** with confirmation. (Reader-convenience control placement/defaults remain to be finalized in `A12`/`A13`.)
+4. **Personal APK updates (`A19`, `A20`):** Explicit user-triggered **Check for updates** button (similar to desktop Leaf) that checks for a newer signed APK release, downloads it, and hands off to Android's package installer (with optional evaluation of zero-permission external updaters such as Obtainium).

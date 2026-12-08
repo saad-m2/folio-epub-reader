@@ -140,7 +140,7 @@ Use the spike's 3–5 engineering day stop-and-assess timebox. Review the eviden
 
 ### A05 — Physical-device spike execution and Architecture Selection Gate
 
-- **Status:** In review — awaiting owner sign-off. Independently reviewed decision record ([ANDROID-HOST-ARCHITECTURE.md](../../architecture/decisions/ANDROID-HOST-ARCHITECTURE.md), `ACCEPT` by `antigravity/gemini-4-hydrogen` on 2026-12-08) recommends **Candidate A** based on verified Android 16 AVD and [physical Xiaomi Android 15](#physical-xiaomi-android-15-full-diagnostic-sweep-2026-12-08) evidence while keeping Android 12, physical tablet, and lower-memory ARM phone cells explicitly marked `unrun`. Explicit owner scope/hardware sign-off is required before opening `EA02` (`A06`).
+- **Status:** **Accepted (2026-12-08) — Candidate A selected.** Independently reviewed decision record ([ANDROID-HOST-ARCHITECTURE.md](../../architecture/decisions/ANDROID-HOST-ARCHITECTURE.md), `ACCEPT` by `antigravity/gemini-4-hydrogen`) approved by the owner on 2026-12-08 based on verified Android 16 AVD and [physical Xiaomi Android 15](#physical-xiaomi-android-15-full-diagnostic-sweep-2026-12-08) evidence. Owner narrowed minimum OS target to **Android 15+ (API 35+)** (dropping `< API 35` requirement) and kept **physical tablet verification** required (queued on the owner's tablet). `EA02` (`A06`) is now unlocked.
 - **Depends on:** `A01`–`A04` (including Candidate B or C transition runs if an earlier candidate failed).
 - **Outcome (hard architecture decision gate):** Validate Experiments 1–4 on real phone and tablet hardware across the target Android OS span, record the selected host/engine/transport architecture and rejected candidates, and unlock production implementation (`EA02`–`EA05`).
 - **Observable acceptance criteria:**
@@ -593,15 +593,16 @@ Intended Android 12+ phone and tablet support is a target scope, not a qualifica
 
 ## 5. Unresolved decisions and explicit deferrals
 
-### Open product and design decisions (must not be silently assumed)
+### Resolved and open product and design decisions
 
-1. **Brief translation interruptions ([ANDROID-REQUIREMENTS.md](../ANDROID-REQUIREMENTS.md#open-product-and-design-details)):** Confirm whether an active text selection and completed translation result stay in memory across a brief app switch or screen lock, and whether an in-flight translation request is cancelled (requiring explicit **Retry**) or allowed to complete transiently in memory. No background translation service or persisted history is permitted either way. *Required before completing `A17`.*
-2. **Remaining Android frontend details ([ANDROID-REQUIREMENTS.md](../ANDROID-REQUIREMENTS.md#open-product-and-design-details), [ROADMAP.md](../ROADMAP.md#android-app-initial-product-scope-agreed-feasibility-pending)):** With the Play Books / ReadEra shell selected on 2026-12-05, confirm before completing the affected stories:
-   - Reading-state filter boundaries in **Library** (`All`, `Reading`, `To read`, `Finished`—automatic derivation from `0%` / in-progress / `100%` progress vs. manual state override) (`A07`).
-   - Exact navigation after **Share to Leaf** completes durable reference selection (stay in Library/Home with confirmation vs. open immediately in Reader) (`A08`).
-   - Control placement (in-book **Reader settings** sheet, main **Settings**, or both) and initial on/off defaults for **Keep screen awake**, **Full-screen reading**, **Volume-button page turning**, **Reading brightness / Use system brightness**, and independent swipe/edge-tap toggles (`A12`, `A13`).
-3. **Personal APK update mechanism ([ANDROID-REQUIREMENTS.md](../ANDROID-REQUIREMENTS.md#open-product-and-design-details)):** Decide between manual APK replacement only and an explicit user-triggered in-app update check/download flow before first release. *Required before completing `A19` and `A20`.*
-4. **Physical test-device matrix ([ANDROID-REQUIREMENTS.md](../ANDROID-REQUIREMENTS.md#scope-and-platforms), [ANDROID-SPIKE.md](../../architecture/ANDROID-SPIKE.md#preparation-and-reproducibility)):** Record exact available physical phone(s) and tablet(s), RAM tiers (lowest-memory target device), and Android 12–latest OS versions. *Required before accepting `A05` and qualifying `A20`.*
+- **Resolved (2026-12-08 owner sign-off, recorded in [ANDROID-HOST-ARCHITECTURE.md](../../architecture/decisions/ANDROID-HOST-ARCHITECTURE.md)):**
+  1. **Architecture & OS scope (`A05`):** **Candidate A** accepted; minimum OS target narrowed to **Android 15+ (API 35+)** (versions below 15 out of scope); **physical tablet verification** remains required.
+  2. **Brief translation interruptions (`A17`):** Cancel in-flight translation on brief app switch or screen lock (require explicit **Retry**; no background service, never persisted).
+  3. **Library filters & Share-to-Leaf (`A07`, `A08`):** Automatic filter derivation from progress (`0%` = **To read**, `1–99%` = **Reading**, `100%` = **Finished**); after **Share to Leaf**, stay in **Library** with confirmation.
+  4. **Personal APK updates (`A19`, `A20`):** Explicit user-triggered **Check for updates** button in Settings that checks for a newer signed APK release, downloads it, and opens Android's installer (with Obtainium noted as an optional zero-permission external alternative).
+- **Still open:**
+  1. **Reader-convenience control placement & defaults (`A12`, `A13`):** Confirm in-book **Reader settings** sheet vs. main **Settings** placement and initial on/off defaults for **Keep screen awake**, **Full-screen reading**, **Volume-button page turning**, **Reading brightness / Use system brightness**, and independent swipe/edge-tap toggles.
+  2. **Physical tablet test execution (`A05`/`A20`):** Run the full diagnostic suite on the owner's physical tablet once connected.
 
 ### Open technical decisions (owned by `EA01` / `A05`)
 
