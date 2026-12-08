@@ -1,6 +1,6 @@
 # Android SAF Probe (`android/saf-probe`)
 
-Status as of 2026-12-08. Independent static review and Android 16 AVD verification passed for both debug APKs, including the 2026-12-08 `ACTION_VIEW`/`ACTION_SEND` temporary-grant and content-matched re-pick recovery extension.
+Status as of 2026-12-08. Independent static review and Android 16 AVD verification passed for both debug APKs across same-UID, cross-UID persistence, `ACTION_VIEW`/`ACTION_SEND` temporary-grant recovery, provider-side cross-UID URI revocation (`revokeUriPermission`), and real system `Downloads` storage-provider pick + external deletion revalidation.
 
 ## Purpose
 
@@ -351,8 +351,13 @@ cleaned up; no bytes are copied and no permission bypass or exploit path is used
   4. Record honest `pass / fail / unrun` outcomes and unresolved platform semantics; no real books,
      no network, no permission bypass.
 
+## A02 cross-UID revocation and real system-provider probe (2026-12-08)
+
+- **Build and review:** Updated `probe-core` (`BaseSafProbeActivity.java`, `activity_main.xml`, `strings.xml`) with provider-side `btn_revoke_doc_grants` (`revokeUriPermission` on root and all 3 synthetic doc URIs) and consumer-side `btn_probe_system_provider` / `btn_revalidate_external` (`ACTION_OPEN_DOCUMENT` without `EXTRA_INITIAL_URI`, reporting only sanitized authority labels, persistence state, query/open outcomes, byte count, and 8-char SHA-256 prefix without logging URIs or display names). Clean offline `:probe-core:clean :app:clean :consumer:clean :app:assembleDebug :consumer:assembleDebug` passed (`BUILD SUCCESSFUL in 15s`, 87 tasks): `app-debug.apk` SHA-256 `E0C0E2AD6026A54459989C47149ED55CC9A47C0C8D0C695C40060C74541D50C9`, `consumer-debug.apk` SHA-256 `147B1A913FF8364E80D866F7F4AFDE620EB04D2C0C56C54624D4B1B0B708BE27`; `aapt2` verified `minSdk=31`, `targetSdk=36`, zero `uses-permission`, and `allowBackup=false`. Independent read-only review (`antigravity/gemini-4-hydrogen`) returned `ACCEPT`.
+- **Android 16 AVD (`leaf-bridge-api36`, API 36) runtime results:**
+  - **Cross-UID provider revocation:** After consumer picked and persisted `Saf Probe Toy Small.epub` (`persisted=1`, `read_ok=1`, `bytes=103`), provider `btn_revoke_doc_grants` returned `providerRevoke=OK targets=4 revokedCount=4 denied=0 errors=0 roles=root,small,exact,over`; force-stopping and cold-relaunching consumer yielded `STATUS_REOPEN_NO_GRANTS persisted=0 temp_active=0 skipped=0` and `STATUS_DIRECT_PROBE checked=3 persisted=0 read_ok=0 denied=3 unexplained_access=0`.
+  - **Real system-provider pick + external deletion:** Picking `/sdcard/Download/leaf-a02-probe.epub` via system DocumentsUI Downloads returned `externalProbe=ok authority=com.android.providers.downloads.documents persistableAttempt=taken persisted=true query=ok open=ok bytes=3506 sha256Prefix=6f890cab`. Deleting the file on disk and triggering media scan produced `externalRevalidate=security_exception authority=com.android.providers.downloads.documents persisted=false query=security_exception open=security_exception bytes=0 sha256Prefix=none` both immediately and after `force-stop` cold relaunch; `btn_release_grants` cleared state (`external_uri_cleared=1`) with zero consumer private files.
+
 ## A02 remainder
 
-A02 still requires real-provider and physical-device coverage (including reboot with third-party
-providers), cross-UID revocation, and transactional erasure with session invalidation and late-write
-rejection. Refer to the Android delivery ledger in the spike checkout for evidence and gate status.
+A02 still requires physical-device coverage across OEM internal storage, removable/cloud providers, Android 12 baseline, and physical-device reboot. Refer to the Android delivery ledger in the spike checkout for evidence and gate status.

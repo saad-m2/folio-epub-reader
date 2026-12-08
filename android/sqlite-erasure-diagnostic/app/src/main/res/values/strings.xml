@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">A02 SQLite Erasure Diagnostic</string>
+    <string name="subtitle">Disposable Android runtime check (real SQLite lifecycle/erasure, synthetic in-memory inputs only)</string>
+    <string name="btn_run_diagnostics">Run Diagnostics</string>
+    <string name="btn_clear_output">Clear Output</string>
+    <string name="status_ready">STATUS: READY</string>
+    <string name="results_ready">Tap Run Diagnostics to execute real SQLite lifecycle/erasure checks on private app storage.</string>
+</resources>

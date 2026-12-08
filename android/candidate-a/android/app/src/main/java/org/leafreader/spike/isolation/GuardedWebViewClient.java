@@ -9,6 +9,7 @@ import android.webkit.WebResourceResponse;
 import android.webkit.WebView;
 import android.webkit.WebViewClient;
 import java.io.ByteArrayInputStream;
+import java.nio.charset.StandardCharsets;
 import java.util.Collections;
 import java.util.HashMap;
 import java.util.HashSet;
@@ -31,6 +32,8 @@ public final class GuardedWebViewClient extends WebViewClient {
     private static final String BLOCKED_REASON_PHRASE = "Forbidden";
     private static final String BLOCKED_CONTENT_SECURITY_POLICY = "sandbox; frame-ancestors 'none'";
     private static final String BLOCKED_CACHE_CONTROL = "no-store";
+    private static final String DOWNLOAD_PROBE_PATH = "/__spike_download_probe__";
+    private static final byte[] DOWNLOAD_PROBE_BODY = "LEAF_DOWNLOAD_PROBE".getBytes(StandardCharsets.UTF_8);
 
     private final WebViewClient delegate;
     private final Uri allowedOriginUri;
@@ -68,6 +71,14 @@ public final class GuardedWebViewClient extends WebViewClient {
         }
         Uri url = request.getUrl();
         boolean isMainFrame = request.isForMainFrame();
+
+        if (isAllowedDownloadProbeRequest(url, request.getMethod(), isMainFrame)) {
+            // Synthetic download probe: only non-main-frame GET on the trusted origin.
+            // Return an attachment response so Chromium WebView's own download pipeline
+            // invokes DownloadListener.onDownloadStart on the UI thread without delegating
+            // to the local asset server or allowing main-frame navigation away.
+            return downloadProbeResponse();
+        }
 
         if (isAllowedLocalHttpsRequest(url, request.getMethod(), isMainFrame)) {
             if (delegate == null) {
@@ -172,6 +183,21 @@ public final class GuardedWebViewClient extends WebViewClient {
         return isAllowedLocalHttpsUrl(url, allowedSubframePaths)
             || isAllowedLocalBlobUrl(url)
             || isAllowedAboutFrameUrl(url);
+    }
+
+    private boolean isAllowedDownloadProbeRequest(Uri url, String method, boolean isMainFrame) {
+        if (isMainFrame || method == null || !"GET".equalsIgnoreCase(method)) {
+            return false;
+        }
+        if (!isAllowedLocalOrigin(url) || url.getEncodedQuery() != null) {
+            return false;
+        }
+        String encodedPath = url.getEncodedPath();
+        String decodedPath = url.getPath();
+        if (encodedPath == null || decodedPath == null || !encodedPath.equals(decodedPath)) {
+            return false;
+        }
+        return DOWNLOAD_PROBE_PATH.equals(encodedPath);
     }
 
     private boolean isAllowedLocalHttpsRequest(Uri url, String method, boolean isMainFrame) {
@@ -289,6 +315,22 @@ public final class GuardedWebViewClient extends WebViewClient {
             BLOCKED_REASON_PHRASE,
             headers,
             new ByteArrayInputStream(new byte[0])
+        );
+    }
+
+    private WebResourceResponse downloadProbeResponse() {
+        Map<String, String> headers = new HashMap<>();
+        headers.put("Content-Disposition", "attachment; filename=\"probe.bin\"");
+        headers.put("X-Content-Type-Options", "nosniff");
+        headers.put("Cache-Control", "no-store");
+        headers.put("Content-Security-Policy", "default-src 'none'; sandbox allow-downloads; frame-ancestors 'self'");
+        return new WebResourceResponse(
+            "application/octet-stream",
+            "UTF-8",
+            200,
+            "OK",
+            headers,
+            new ByteArrayInputStream(DOWNLOAD_PROBE_BODY)
         );
     }
 }

@@ -1,0 +1,75 @@
+apply plugin: "com.android.application"
+
+def resolveProofDir = { String propertyName, String envName, String siblingName ->
+    def configured = findProperty(propertyName)
+    if (configured != null && !configured.toString().trim().isEmpty()) {
+        return file(configured.toString().trim())
+    }
+    def envDir = System.getenv(envName)
+    if (envDir != null && !envDir.trim().isEmpty()) {
+        return file(envDir.trim())
+    }
+    // Documented sibling path when co-located under android/
+    return new File(rootProject.projectDir.parentFile, siblingName)
+}
+
+File sourceAccessProofDir = resolveProofDir(
+        "sourceAccessProofDir",
+        "LEAF_SOURCE_ACCESS_PROOF_DIR",
+        "source-access-proof"
+).canonicalFile
+
+File coordinatorSource = new File(
+        sourceAccessProofDir,
+        "src/main/java/org/leafreader/spike/sourceaccess/erasure/SourceLifecycleCoordinator.java"
+)
+
+if (!coordinatorSource.isFile()) {
+    throw new GradleException(
+            "Unable to locate read-only source-access proof sources."
+                    + "\n  sourceAccessProofDir=" + sourceAccessProofDir
+                    + " (expected " + coordinatorSource + ")"
+                    + "\nPass -PsourceAccessProofDir=<path> or set LEAF_SOURCE_ACCESS_PROOF_DIR."
+    )
+}
+
+android {
+    namespace = "org.leafreader.diagnostic.erasure.debug"
+    compileSdk = 36
+    buildToolsVersion = "35.0.0"
+
+    defaultConfig {
+        applicationId = "org.leafreader.diagnostic.erasure.debug"
+        minSdk = 31
+        targetSdk = 36
+        versionCode = 1
+        versionName = "0.1.0-diagnostic"
+    }
+
+    compileOptions {
+        sourceCompatibility = JavaVersion.VERSION_17
+        targetCompatibility = JavaVersion.VERSION_17
+    }
+
+    sourceSets {
+        main {
+            // Read-only reuse of the A02 source-access proof Java sources.
+            java.srcDirs += [new File(sourceAccessProofDir, "src/main/java")]
+        }
+    }
+
+    buildTypes {
+        debug {
+            minifyEnabled = false
+        }
+    }
+
+    lint {
+        abortOnError = false
+        checkReleaseBuilds = false
+    }
+}
+
+tasks.withType(JavaCompile).configureEach {
+    options.compilerArgs += ["-Xlint:all", "-Werror"]
+}

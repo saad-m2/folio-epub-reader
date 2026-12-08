@@ -1,4 +1,4 @@
-<?xml version="1.0" encoding="utf-8"?>
+﻿<?xml version="1.0" encoding="utf-8"?>
 <ScrollView xmlns:android="http://schemas.android.com/apk/res/android"
     android:layout_width="match_parent"
     android:layout_height="match_parent"
@@ -71,6 +71,24 @@
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
             android:text="@string/recover_repick" />
+
+        <Button
+            android:id="@+id/btn_revoke_doc_grants"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:text="@string/revoke_doc_grants" />
+
+        <Button
+            android:id="@+id/btn_probe_system_provider"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:text="@string/probe_system_provider" />
+
+        <Button
+            android:id="@+id/btn_revalidate_external"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:text="@string/revalidate_external" />
 
         <TextView
             android:id="@+id/tv_status"

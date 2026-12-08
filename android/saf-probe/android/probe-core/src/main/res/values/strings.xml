@@ -1,4 +1,4 @@
-<?xml version="1.0" encoding="utf-8"?>
+﻿<?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="scope_note">Disposable SAF diagnostic harness.</string>
     <string name="probe_direct">Probe direct access (known toy URIs)</string>
@@ -10,5 +10,8 @@
     <string name="send_temp_send">Send temp ACTION_SEND (small)</string>
     <string name="probe_temp">Probe direct temp URIs</string>
     <string name="recover_repick">Re-pick original (recover temp grant)</string>
+    <string name="revoke_doc_grants">Revoke provider doc grants</string>
+    <string name="probe_system_provider">Probe real system provider (open doc)</string>
+    <string name="revalidate_external">Revalidate last external URI</string>
     <string name="status_idle">STATUS_IDLE</string>
 </resources>

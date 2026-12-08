@@ -13,11 +13,17 @@ public class MainActivity extends BridgeActivity {
     private static final String REASON_LEGACY_BRIDGE_REQUESTED = "legacy_bridge_requested";
 
     private ModernBridgeWebView blockedWebView;
+    private boolean hasSavedInstanceStateOnCreate;
 
     @Override
     public void onCreate(Bundle savedInstanceState) {
+        this.hasSavedInstanceStateOnCreate = savedInstanceState != null;
         registerPlugin(SpikeControlPlugin.class);
         super.onCreate(savedInstanceState);
+    }
+
+    boolean hasSavedInstanceStateOnCreate() {
+        return hasSavedInstanceStateOnCreate;
     }
 
     @Override

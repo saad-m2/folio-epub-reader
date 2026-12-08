@@ -6,8 +6,10 @@ import android.content.ClipData;
 import android.content.ComponentName;
 import android.content.ContentResolver;
 import android.content.Intent;
+import android.content.SharedPreferences;
 import android.content.UriPermission;
 import android.content.pm.PackageManager;
+import android.database.Cursor;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
@@ -15,6 +17,8 @@ import android.os.CancellationSignal;
 import android.os.OperationCanceledException;
 import android.os.ParcelFileDescriptor;
 import android.os.Process;
+import android.provider.DocumentsContract;
+import android.provider.OpenableColumns;
 import android.view.View;
 import android.widget.Button;
 import android.widget.TextView;
@@ -56,7 +60,13 @@ public abstract class BaseSafProbeActivity extends Activity {
 
     private static final int REQUEST_CODE_RECOVER_REPICK = 103;
 
+    private static final int REQUEST_CODE_OPEN_EXTERNAL = 104;
+
     private static final int MAX_MULTI_SELECTION = 8;
+
+    private static final String PREFS_NAME = "saf_probe_private";
+
+    private static final String KEY_EXTERNAL_PROBE_URI = "external_probe_uri";
 
     private final ExecutorService workerExecutor = Executors.newSingleThreadExecutor(new ThreadFactory() {
         @Override
@@ -95,6 +105,9 @@ public abstract class BaseSafProbeActivity extends Activity {
         Button sendTempSendButton = findViewById(R.id.btn_send_temp_send);
         Button probeTempButton = findViewById(R.id.btn_probe_temp);
         Button recoverRepickButton = findViewById(R.id.btn_recover_repick);
+        Button revokeDocGrantsButton = findViewById(R.id.btn_revoke_doc_grants);
+        Button probeSystemProviderButton = findViewById(R.id.btn_probe_system_provider);
+        Button revalidateExternalButton = findViewById(R.id.btn_revalidate_external);
         statusText = findViewById(R.id.tv_status);
 
         if (isCrossUidConsumer()) {
@@ -102,6 +115,9 @@ public abstract class BaseSafProbeActivity extends Activity {
             reopenPersistedButton.setVisibility(View.VISIBLE);
             probeTempButton.setVisibility(View.VISIBLE);
             recoverRepickButton.setVisibility(View.VISIBLE);
+            probeSystemProviderButton.setVisibility(View.VISIBLE);
+            revalidateExternalButton.setVisibility(View.VISIBLE);
+            revokeDocGrantsButton.setVisibility(View.GONE);
             probeDirectButton.setOnClickListener(new View.OnClickListener() {
                 @Override
                 public void onClick(View view) {
@@ -126,11 +142,32 @@ public abstract class BaseSafProbeActivity extends Activity {
                     recoverTempGrantByRepick();
                 }
             });
+            probeSystemProviderButton.setOnClickListener(new View.OnClickListener() {
+                @Override
+                public void onClick(View view) {
+                    launchSystemProviderProbe();
+                }
+            });
+            revalidateExternalButton.setOnClickListener(new View.OnClickListener() {
+                @Override
+                public void onClick(View view) {
+                    revalidateExternalAsync();
+                }
+            });
         } else {
             probeDirectButton.setVisibility(View.GONE);
             reopenPersistedButton.setVisibility(View.GONE);
             probeTempButton.setVisibility(View.GONE);
             recoverRepickButton.setVisibility(View.GONE);
+            probeSystemProviderButton.setVisibility(View.GONE);
+            revalidateExternalButton.setVisibility(View.GONE);
+            revokeDocGrantsButton.setVisibility(View.VISIBLE);
+            revokeDocGrantsButton.setOnClickListener(new View.OnClickListener() {
+                @Override
+                public void onClick(View view) {
+                    revokeDocGrantsAsync();
+                }
+            });
         }
 
         sendTempViewButton.setVisibility(isCrossUidConsumer() ? View.GONE : View.VISIBLE);
@@ -349,6 +386,10 @@ public abstract class BaseSafProbeActivity extends Activity {
         super.onActivityResult(requestCode, resultCode, data);
         if (requestCode == REQUEST_CODE_RECOVER_REPICK) {
             handleRecoveryResult(resultCode, data);
+            return;
+        }
+        if (requestCode == REQUEST_CODE_OPEN_EXTERNAL) {
+            handleExternalOpenResult(resultCode, data);
             return;
         }
         if (requestCode != REQUEST_CODE_OPEN_SINGLE && requestCode != REQUEST_CODE_OPEN_MULTIPLE) {
@@ -1030,6 +1071,426 @@ public abstract class BaseSafProbeActivity extends Activity {
         }
     }
 
+    private void revokeDocGrantsAsync() {
+        final int runId = beginNewRun();
+        final CancellationSignal signal = getCurrentCancellationSignal();
+        postStatus(runId, "STATUS_WORKING");
+        try {
+            workerExecutor.execute(new Runnable() {
+                @Override
+                public void run() {
+                    if (isRunCancelled(runId, signal)) {
+                        return;
+                    }
+                    final String[] docIds = new String[] {
+                        SafFixtureIdentity.ROOT_DOCUMENT_ID,
+                        SafFixtureIdentity.DOC_ID_SMALL,
+                        SafFixtureIdentity.DOC_ID_EXACT,
+                        SafFixtureIdentity.DOC_ID_OVER
+                    };
+                    final String[] roles = new String[] {
+                        "root",
+                        "small",
+                        "exact",
+                        "over"
+                    };
+                    int revokedCount = 0;
+                    int deniedCount = 0;
+                    int errorCount = 0;
+                    StringBuilder revokedRoles = new StringBuilder();
+                    for (int i = 0; i < docIds.length; i++) {
+                        if (isRunCancelled(runId, signal)) {
+                            return;
+                        }
+                        Uri uri = DocumentsContract.buildDocumentUri(SafFixtureIdentity.AUTHORITY, docIds[i]);
+                        try {
+                            revokeUriPermission(
+                                uri,
+                                Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_GRANT_WRITE_URI_PERMISSION
+                            );
+                            revokedCount++;
+                            if (revokedRoles.length() > 0) {
+                                revokedRoles.append(',');
+                            }
+                            revokedRoles.append(roles[i]);
+                        } catch (SecurityException exception) {
+                            deniedCount++;
+                        } catch (RuntimeException exception) {
+                            errorCount++;
+                        }
+                    }
+                    if (isRunCancelled(runId, signal)) {
+                        return;
+                    }
+                    String rolesToken = revokedRoles.length() == 0 ? "none" : revokedRoles.toString();
+                    postStatus(
+                        runId,
+                        "providerRevoke=OK targets=" + docIds.length
+                            + " revokedCount=" + revokedCount
+                            + " denied=" + deniedCount
+                            + " errors=" + errorCount
+                            + " roles=" + rolesToken
+                    );
+                }
+            });
+        } catch (RejectedExecutionException rejected) {
+            postStatus(runId, "STATUS_WORKER_UNAVAILABLE");
+        }
+    }
+
+    private void launchSystemProviderProbe() {
+        Intent intent = new Intent(Intent.ACTION_OPEN_DOCUMENT);
+        intent.addCategory(Intent.CATEGORY_OPENABLE);
+        intent.setType("*/*");
+        intent.putExtra(Intent.EXTRA_MIME_TYPES, new String[] {
+            "application/epub+zip",
+            "application/octet-stream"
+        });
+        intent.addFlags(
+            Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION
+        );
+        try {
+            startActivityForResult(intent, REQUEST_CODE_OPEN_EXTERNAL);
+            setStatusDirect("STATUS_EXTERNAL_PICKER_LAUNCHED");
+        } catch (ActivityNotFoundException exception) {
+            setStatusDirect("STATUS_PICKER_UNAVAILABLE");
+        }
+    }
+
+    private void handleExternalOpenResult(int resultCode, Intent data) {
+        if (resultCode != RESULT_OK || data == null) {
+            cancelActiveRun();
+            setStatusDirect("STATUS_CANCELLED");
+            return;
+        }
+        final Uri uri = data.getData();
+        if (uri == null) {
+            cancelActiveRun();
+            setStatusDirect("STATUS_NO_URI");
+            return;
+        }
+
+        final int offeredFlags = data.getFlags();
+        final boolean offeredRead = (offeredFlags & Intent.FLAG_GRANT_READ_URI_PERMISSION) != 0;
+        final boolean offeredPersistable =
+            (offeredFlags & Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION) != 0;
+        final String authorityLabel = safeAuthorityLabel(uri);
+
+        if (!offeredRead) {
+            cancelActiveRun();
+            setStatusDirect(
+                "STATUS_EXTERNAL_NO_READ_GRANT authority=" + authorityLabel
+                    + " offered_read=0 offered_persistable=" + (offeredPersistable ? 1 : 0)
+            );
+            return;
+        }
+
+        String persistableAttempt = "unavailable";
+        if (offeredPersistable) {
+            try {
+                getContentResolver().takePersistableUriPermission(
+                    uri,
+                    Intent.FLAG_GRANT_READ_URI_PERMISSION
+                );
+                persistableAttempt = "taken";
+            } catch (SecurityException exception) {
+                persistableAttempt = "denied";
+            } catch (RuntimeException exception) {
+                persistableAttempt = "denied";
+            }
+        }
+
+        // Persist ONLY the chosen external URI string in private unbacked-up prefs for revalidation.
+        // Never display or log the URI.
+        if (!SafFixtureIdentity.isValidSyntheticDocumentUri(this, uri)
+                && !SafFixtureIdentity.isValidSyntheticTempUri(uri)) {
+            saveExternalProbeUri(uri);
+        } else {
+            clearExternalProbeUri();
+        }
+
+        final int runId = beginNewRun();
+        final CancellationSignal signal = getCurrentCancellationSignal();
+        final String persistableAttemptFinal = persistableAttempt;
+        postStatus(runId, "STATUS_WORKING authority=" + authorityLabel);
+        try {
+            workerExecutor.execute(new Runnable() {
+                @Override
+                public void run() {
+                    if (isRunCancelled(runId, signal)) {
+                        return;
+                    }
+                    probeExternalUriAsync(runId, signal, uri, authorityLabel, persistableAttemptFinal, true);
+                }
+            });
+        } catch (RejectedExecutionException rejected) {
+            postStatus(runId, "STATUS_WORKER_UNAVAILABLE");
+        }
+    }
+
+    private void revalidateExternalAsync() {
+        final int runId = beginNewRun();
+        final CancellationSignal signal = getCurrentCancellationSignal();
+        postStatus(runId, "STATUS_WORKING");
+        try {
+            workerExecutor.execute(new Runnable() {
+                @Override
+                public void run() {
+                    if (isRunCancelled(runId, signal)) {
+                        return;
+                    }
+                    Uri uri = resolveExternalProbeUri();
+                    if (uri == null) {
+                        postStatus(runId, "externalRevalidate=NONE (pick an external document first)");
+                        return;
+                    }
+                    final String authorityLabel = safeAuthorityLabel(uri);
+                    probeExternalUriAsync(runId, signal, uri, authorityLabel, "n/a", false);
+                }
+            });
+        } catch (RejectedExecutionException rejected) {
+            postStatus(runId, "STATUS_WORKER_UNAVAILABLE");
+        }
+    }
+
+    private void probeExternalUriAsync(
+            int runId,
+            CancellationSignal signal,
+            Uri uri,
+            String authorityLabel,
+            String persistableAttempt,
+            boolean includePersistableAttempt) {
+        ContentResolver resolver = getContentResolver();
+        boolean persisted = isUriPersistedReadOnly(resolver, uri);
+        String queryResult = queryExternalMetadata(resolver, uri);
+        if (isRunCancelled(runId, signal)) {
+            return;
+        }
+        ExternalReadResult readResult = readExternalBounded(resolver, uri, runId, signal);
+        if (readResult.outcome == ReadOutcome.CANCELLED) {
+            return;
+        }
+        String prefix = "externalRevalidate=" + readResult.openToken;
+        if (includePersistableAttempt) {
+            prefix = "externalProbe=" + readResult.openToken;
+        }
+        StringBuilder summary = new StringBuilder();
+        summary.append(prefix);
+        summary.append(" authority=").append(authorityLabel);
+        if (includePersistableAttempt) {
+            summary.append(" persistableAttempt=").append(persistableAttempt);
+        }
+        summary.append(" persisted=").append(persisted ? "true" : "false");
+        summary.append(" query=").append(queryResult);
+        summary.append(" open=").append(readResult.openToken);
+        summary.append(" bytes=").append(readResult.bytesRead);
+        summary.append(" sha256Prefix=").append(readResult.sha256Prefix == null ? "none" : readResult.sha256Prefix);
+        postStatus(runId, summary.toString());
+    }
+
+    private String queryExternalMetadata(ContentResolver resolver, Uri uri) {
+        Cursor cursor = null;
+        try {
+            cursor = resolver.query(uri, new String[] {
+                OpenableColumns.DISPLAY_NAME,
+                OpenableColumns.SIZE
+            }, null, null, null);
+            if (cursor == null) {
+                return "empty";
+            }
+            if (!cursor.moveToFirst()) {
+                return "empty";
+            }
+            // Do NOT read or expose DISPLAY_NAME/SIZE values; only record that a row existed.
+            return "ok";
+        } catch (SecurityException exception) {
+            return "security_exception";
+        } catch (IllegalArgumentException exception) {
+            return "illegal_argument";
+        } catch (RuntimeException exception) {
+            // Includes FileNotFoundException wrappers on some providers.
+            if (isFileNotFound(exception)) {
+                return "fnfe";
+            }
+            return "error";
+        } finally {
+            if (cursor != null) {
+                try {
+                    cursor.close();
+                } catch (RuntimeException ignored) {
+                    // Best-effort close.
+                }
+            }
+        }
+    }
+
+    private ExternalReadResult readExternalBounded(
+            ContentResolver resolver,
+            Uri uri,
+            int runId,
+            CancellationSignal signal) {
+        MessageDigest digest;
+        try {
+            digest = MessageDigest.getInstance("SHA-256");
+        } catch (NoSuchAlgorithmException exception) {
+            return ExternalReadResult.error("error", 0L, null);
+        }
+        try (ParcelFileDescriptor pfd = resolver.openFileDescriptor(uri, "r", signal)) {
+            if (pfd == null) {
+                return ExternalReadResult.error("error", 0L, null);
+            }
+            try (ParcelFileDescriptor.AutoCloseInputStream inputStream =
+                     new ParcelFileDescriptor.AutoCloseInputStream(pfd)) {
+                byte[] buffer = new byte[SafFixtureIdentity.BUFFER_SIZE];
+                long docBytes = 0L;
+                boolean hitEofBeforeCap = false;
+                while (docBytes < SafFixtureIdentity.MAX_READ_BYTES) {
+                    if (isRunCancelled(runId, signal)) {
+                        return ExternalReadResult.cancelled();
+                    }
+                    int toRead = (int) Math.min(
+                        buffer.length,
+                        SafFixtureIdentity.MAX_READ_BYTES - docBytes
+                    );
+                    int read = inputStream.read(buffer, 0, toRead);
+                    if (read == -1) {
+                        hitEofBeforeCap = true;
+                        break;
+                    }
+                    docBytes += read;
+                    digest.update(buffer, 0, read);
+                }
+                if (!hitEofBeforeCap) {
+                    if (isRunCancelled(runId, signal)) {
+                        return ExternalReadResult.cancelled();
+                    }
+                    int probeByte = inputStream.read();
+                    if (probeByte != -1) {
+                        return ExternalReadResult.error(
+                            "exceeds_cap",
+                            docBytes,
+                            sha256PrefixHex(digest.digest())
+                        );
+                    }
+                }
+                return ExternalReadResult.ok(docBytes, sha256PrefixHex(digest.digest()));
+            }
+        } catch (OperationCanceledException cancelled) {
+            return ExternalReadResult.cancelled();
+        } catch (SecurityException denied) {
+            return ExternalReadResult.error("security_exception", 0L, null);
+        } catch (java.io.FileNotFoundException exception) {
+            return ExternalReadResult.error("fnfe", 0L, null);
+        } catch (IOException exception) {
+            return ExternalReadResult.error("io_exception", 0L, null);
+        } catch (IllegalArgumentException exception) {
+            return ExternalReadResult.error("illegal_argument", 0L, null);
+        } catch (RuntimeException exception) {
+            if (isFileNotFound(exception)) {
+                return ExternalReadResult.error("fnfe", 0L, null);
+            }
+            return ExternalReadResult.error("error", 0L, null);
+        }
+    }
+
+    private boolean isFileNotFound(RuntimeException exception) {
+        Throwable current = exception;
+        while (current != null) {
+            if (current instanceof java.io.FileNotFoundException) {
+                return true;
+            }
+            current = current.getCause();
+        }
+        return false;
+    }
+
+    private String sha256PrefixHex(byte[] digest) {
+        if (digest == null || digest.length == 0) {
+            return null;
+        }
+        int bytes = Math.min(4, digest.length);
+        StringBuilder hex = new StringBuilder(bytes * 2);
+        for (int i = 0; i < bytes; i++) {
+            int value = digest[i] & 0xff;
+            if (value < 16) {
+                hex.append('0');
+            }
+            hex.append(Integer.toHexString(value));
+        }
+        return hex.toString();
+    }
+
+    private void saveExternalProbeUri(Uri uri) {
+        SharedPreferences prefs = getSharedPreferences(PREFS_NAME, MODE_PRIVATE);
+        prefs.edit().putString(KEY_EXTERNAL_PROBE_URI, uri.toString()).apply();
+    }
+
+    private void clearExternalProbeUri() {
+        SharedPreferences prefs = getSharedPreferences(PREFS_NAME, MODE_PRIVATE);
+        prefs.edit().remove(KEY_EXTERNAL_PROBE_URI).apply();
+    }
+
+    private Uri resolveExternalProbeUri() {
+        SharedPreferences prefs = getSharedPreferences(PREFS_NAME, MODE_PRIVATE);
+        String stored = prefs.getString(KEY_EXTERNAL_PROBE_URI, null);
+        if (stored != null) {
+            try {
+                Uri parsed = Uri.parse(stored);
+                if (parsed != null && parsed.getScheme() != null && parsed.getAuthority() != null) {
+                    return parsed;
+                }
+            } catch (RuntimeException ignored) {
+                // Fall through to persisted-permission fallback.
+            }
+        }
+        List<UriPermission> permissions = getContentResolver().getPersistedUriPermissions();
+        for (UriPermission permission : permissions) {
+            Uri uri = permission != null ? permission.getUri() : null;
+            if (uri == null) {
+                continue;
+            }
+            if (SafFixtureIdentity.isValidSyntheticDocumentUri(this, uri)) {
+                continue;
+            }
+            if (SafFixtureIdentity.isValidSyntheticTempUri(uri)) {
+                continue;
+            }
+            if (permission.isReadPermission()) {
+                return uri;
+            }
+        }
+        return null;
+    }
+
+    private boolean isUriPersistedReadOnly(ContentResolver resolver, Uri uri) {
+        List<UriPermission> permissions = resolver.getPersistedUriPermissions();
+        for (UriPermission permission : permissions) {
+            if (permission != null
+                    && uri.equals(permission.getUri())
+                    && permission.isReadPermission()) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private String safeAuthorityLabel(Uri uri) {
+        String authority = uri != null ? uri.getAuthority() : null;
+        if (authority == null) {
+            return "other_authority";
+        }
+        if (SafFixtureIdentity.AUTHORITY.equals(authority)
+                || SafFixtureIdentity.TEMP_AUTHORITY.equals(authority)) {
+            return "synthetic";
+        }
+        if ("com.android.externalstorage.documents".equals(authority)
+                || "com.android.providers.downloads.documents".equals(authority)
+                || "com.android.providers.media.documents".equals(authority)) {
+            return authority;
+        }
+        return "other_authority";
+    }
+
     private void releaseDiagnosticGrantsAsync() {
         final int runId = beginNewRun();
         final CancellationSignal signal = getCurrentCancellationSignal();
@@ -1043,6 +1504,7 @@ public abstract class BaseSafProbeActivity extends Activity {
                     ContentResolver resolver = getContentResolver();
                     List<UriPermission> persisted = resolver.getPersistedUriPermissions();
                     int released = 0;
+                    int nonSyntheticReleased = 0;
                     int skipped = 0;
                     int failed = 0;
                     for (UriPermission permission : persisted) {
@@ -1050,10 +1512,11 @@ public abstract class BaseSafProbeActivity extends Activity {
                             return;
                         }
                         Uri uri = permission != null ? permission.getUri() : null;
-                        if (!SafFixtureIdentity.isValidSyntheticDocumentUri(BaseSafProbeActivity.this, uri)) {
+                        if (uri == null) {
                             skipped++;
                             continue;
                         }
+                        boolean syntheticDoc = SafFixtureIdentity.isValidSyntheticDocumentUri(BaseSafProbeActivity.this, uri);
                         if (!permission.isReadPermission()) {
                             skipped++;
                             continue;
@@ -1063,11 +1526,17 @@ public abstract class BaseSafProbeActivity extends Activity {
                                 uri,
                                 Intent.FLAG_GRANT_READ_URI_PERMISSION
                             );
-                            released++;
+                            if (syntheticDoc) {
+                                released++;
+                            } else {
+                                nonSyntheticReleased++;
+                            }
                         } catch (SecurityException | IllegalArgumentException exception) {
                             failed++;
                         }
                     }
+
+                    clearExternalProbeUri();
 
                     if (isRunCancelled(runId, signal)) {
                         return;
@@ -1079,17 +1548,21 @@ public abstract class BaseSafProbeActivity extends Activity {
                         postStatus(
                             runId,
                             "STATUS_GRANTS_RELEASED released=" + released
+                                + " non_synthetic_released=" + nonSyntheticReleased
                                 + " persisted_remaining=" + persistedRemaining
                                 + " temp_active=" + tempActive
                                 + " skipped=" + skipped
                                 + " failed=" + failed
+                                + " external_uri_cleared=1"
                         );
                     } else {
                         postStatus(
                             runId,
                             "STATUS_GRANTS_RELEASED released=" + released
+                                + " non_synthetic_released=" + nonSyntheticReleased
                                 + " skipped=" + skipped
                                 + " failed=" + failed
+                                + " external_uri_cleared=1"
                         );
                     }
                 }
@@ -1315,6 +1788,32 @@ public abstract class BaseSafProbeActivity extends Activity {
 
         static PipeReadResult cancelledResult() {
             return new PipeReadResult(ReadOutcome.CANCELLED, 0L, ReadBoundary.UNDER_CAP, null);
+        }
+    }
+
+    private static final class ExternalReadResult {
+        final ReadOutcome outcome;
+        final String openToken;
+        final long bytesRead;
+        final String sha256Prefix;
+
+        private ExternalReadResult(ReadOutcome outcome, String openToken, long bytesRead, String sha256Prefix) {
+            this.outcome = outcome;
+            this.openToken = openToken;
+            this.bytesRead = bytesRead;
+            this.sha256Prefix = sha256Prefix;
+        }
+
+        static ExternalReadResult ok(long bytesRead, String sha256Prefix) {
+            return new ExternalReadResult(ReadOutcome.OK, "ok", bytesRead, sha256Prefix);
+        }
+
+        static ExternalReadResult error(String openToken, long bytesRead, String sha256Prefix) {
+            return new ExternalReadResult(ReadOutcome.FAILED, openToken, bytesRead, sha256Prefix);
+        }
+
+        static ExternalReadResult cancelled() {
+            return new ExternalReadResult(ReadOutcome.CANCELLED, "cancelled", 0L, null);
         }
     }
 }

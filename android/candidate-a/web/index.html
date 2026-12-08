@@ -14,6 +14,7 @@
       .synthetic-frame { width: 100%; height: 48px; border: 1px solid #ccc; }
       #reader-host { width: 100%; height: 260px; border: 1px solid #666; overflow: auto; }
       #hostile-host { width: 100%; height: 160px; border: 1px solid #ccc; overflow: hidden; }
+      #a04-reflow-stage { position: absolute; left: -9999px; top: 0; width: 360px; height: 240px; overflow: hidden; border: 0; padding: 0; margin: 0; }
     </style>
     <script defer src="probe.js"></script>
     <script type="module" src="generated/reader-checkpoint.js"></script>
@@ -45,6 +46,35 @@
       <button id="run-hostile" type="button" disabled>Run hostile isolation probe</button>
       <pre id="hostile-result" role="status">Ready</pre>
       <div id="hostile-host"></div>
+    </section>
+
+    <section aria-labelledby="a04-reflow-heading">
+      <h2 id="a04-reflow-heading">A04 layout reflow &amp; appearance continuity</h2>
+      <div class="controls">
+        <button id="a04-reflow" type="button" disabled>Run A04 reflow &amp; spread probe</button>
+      </div>
+      <pre id="a04-reflow-result" role="status">Ready</pre>
+      <div id="a04-reflow-stage" aria-hidden="true"></div>
+    </section>
+
+    <section aria-labelledby="a04-checkpoint-heading">
+      <h2 id="a04-checkpoint-heading">A04 checkpoint persistence &amp; launch state</h2>
+      <div class="controls">
+        <button id="a04-checkpoint-save" type="button" disabled>Save A04 checkpoint</button>
+        <button id="a04-checkpoint-restore" type="button" disabled>Restore A04 checkpoint</button>
+        <button id="a04-checkpoint-clear" type="button" disabled>Clear A04 checkpoint</button>
+      </div>
+      <pre id="a04-checkpoint-result" role="status">Ready</pre>
+    </section>
+
+    <section aria-labelledby="a04-translate-heading">
+      <h2 id="a04-translate-heading">A04 explicit-only stub translation</h2>
+      <div id="a04-selection-box">Guten Morgen, Leaf</div>
+      <div class="controls">
+        <button id="a04-stub-translate" type="button" disabled>Run A04 explicit translation stub</button>
+      </div>
+      <pre id="a04-translation-output"></pre>
+      <pre id="a04-translation-result" role="status">Ready</pre>
     </section>
   </body>
 </html>

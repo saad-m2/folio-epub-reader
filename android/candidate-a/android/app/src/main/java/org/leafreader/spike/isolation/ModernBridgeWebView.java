@@ -19,7 +19,8 @@ public final class ModernBridgeWebView extends CapacitorWebView {
     )));
     private static final Set<String> ALLOWED_SUBFRAME_PATHS = Collections.unmodifiableSet(new HashSet<>(Arrays.asList(
         "/fixture.html",
-        "/hostile-fixture.html"
+        "/hostile-fixture.html",
+        "/__spike_download_probe__"
     )));
     private static final Set<String> ALLOWED_SUBRESOURCE_PATHS = Collections.unmodifiableSet(new HashSet<>(Arrays.asList(
         "/fixture.html",
