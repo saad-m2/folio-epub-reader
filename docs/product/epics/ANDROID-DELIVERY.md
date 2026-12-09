@@ -273,7 +273,7 @@ Use the spike's 3–5 engineering day stop-and-assess timebox. Review the eviden
 - **Depends on:** `A10`.
 - **User outcome:** Readers turn pages comfortably via sideways swipes or edge taps (each independently toggleable), select passages with native Android long-press handles without gesture interference, and follow external `https:` links safely only after explicit destination confirmation.
 - **Observable acceptance criteria:**
-  - Provide sideways swipe and left/right blank-margin edge-tap page turning in paginated mode, governed by **two independent enable/disable switches** persisted in preferences and reachable without leaving the reading workflow.
+  - Provide sideways swipe and left/right blank-margin edge-tap page turning in paginated mode, governed by **two separate, independent enable/disable switches** (never combined into one button) exposed in **both Settings and Reader settings**, with fresh-install default **both ON** (owner sign-off 2026-12-09).
   - Native long-press text selection, selection-handle dragging across lines, tapping internal TOC/footnote anchors, and vertical scrolling in continuous mode work smoothly without triggering accidental page turns, clearing active selections prematurely, or highlighting blank margins on repeated edge taps.
   - Enforce Leaf's external-link policy: publication content never triggers silent network requests; activating an external `https://` link shows a confirmation dialog displaying the exact destination URL (`Cancel` makes zero request; `Open` launches the Android system browser via external intent); `http://`, `file://`, `javascript:`, `content://`, `intent:`, and malformed schemes remain blocked with safe feedback.
 - **Required verification & review evidence:** Gesture/selection/link interaction test suite, runtime touch verification on emulator and physical phone/tablet (both gesture switches toggled independently and together), external-link interception tests, and independent security/UX review.
@@ -281,16 +281,16 @@ Use the spike's 3–5 engineering day stop-and-assess timebox. Review the eviden
 ### A13 — Session continuity, process-death checkpoint recovery, and optional reading conveniences
 
 - **Status:** Planned. See dependencies below.
-- **Depends on:** `A10` and `A12`. Convenience placement locked in by owner (2026-12-09); confirm initial on/off defaults during implementation. Checkpoint work can proceed independently.
+- **Depends on:** `A10` and `A12`. Convenience placement and fresh-install defaults locked in by owner (2026-12-09). Checkpoint work can proceed independently.
 - **User outcome:** Returning to Leaf after switching apps, locking the screen, or OS background eviction resumes the exact book and saved passage, and readers can tailor **Keep screen awake**, **Full-screen reading**, **Volume-button page turning**, and **Reading brightness** (or **Use system brightness**) to their device.
 - **Observable acceptance criteria:**
   - Save composite `ReaderLocation` checkpoints on a bounded interval during reading and immediately on `onPause`/`onStop` backgrounding; record and meet the measured checkpoint-loss bound under abrupt process kill.
   - Returning to an ongoing reading task after app switching, screen lock/unlock, configuration recreation, or Android process death restores the active book and passage, whereas a fresh cold app launch after closing the task opens the browse shell.
-  - Implement and persist all four optional reading conveniences (**Keep screen awake**, **Full-screen reading**, and **Reading brightness / Use system brightness** in both **Settings** and **Reader settings**; **Volume-button page turning** only in **Settings**):
-    1. **Keep screen awake** (both **Settings** and **Reader settings**): applies `FLAG_KEEP_SCREEN_ON` only while actively in the reader view and releases it on exit/backgrounding.
-    2. **Full-screen reading** (both **Settings** and **Reader settings**): hides Android status/navigation bars immersively while reading, reveals system bars/reader controls predictably when needed, and respects display cutouts/insets without shifting the passage.
-    3. **Volume-button page turning** (**Settings** only): when enabled, move one page in paginated mode or one screenful with overlap in continuous mode. Keep system volume behavior in browse screens, overlays, and outside Leaf.
-    4. **Reading brightness** (both **Settings** and **Reader settings**): provides an explicit **Use system brightness** toggle (`screenBrightness = BRIGHTNESS_OVERRIDE_NONE`) plus a Leaf reading brightness slider scoped strictly to Leaf's window so brightness outside Leaf and system settings are never altered.
+  - Implement and persist all four optional reading conveniences (**Keep screen awake**, **Full-screen reading**, and **Reading brightness / Use system brightness** in both **Settings** and **Reader settings**; **Volume-button page turning** only in **Settings**; fresh-install defaults **Keep screen awake OFF**, **Full-screen reading OFF**, **Volume-button page turning OFF**, **Use system brightness ON**):
+    1. **Keep screen awake** (both **Settings** and **Reader settings**, default **OFF**): applies `FLAG_KEEP_SCREEN_ON` only while actively in the reader view and releases it on exit/backgrounding.
+    2. **Full-screen reading** (both **Settings** and **Reader settings**, default **OFF**): hides Android status/navigation bars immersively while reading, reveals system bars/reader controls predictably when needed, and respects display cutouts/insets without shifting the passage.
+    3. **Volume-button page turning** (**Settings** only, default **OFF**): when enabled, move one page in paginated mode or one screenful with overlap in continuous mode. Keep system volume behavior in browse screens, overlays, and outside Leaf.
+    4. **Reading brightness** (both **Settings** and **Reader settings**, default **Use system brightness ON**): provides an explicit **Use system brightness** toggle (`screenBrightness = BRIGHTNESS_OVERRIDE_NONE`) plus a Leaf reading brightness slider scoped strictly to Leaf's window so brightness outside Leaf and system settings are never altered.
 - **Required verification & review evidence:** Process-death/task-restoration instrumentation tests, window-flag/brightness-scoping verification (confirming system brightness setting unchanged before/during/after override), physical-device hardware volume/brightness/sleep checks, and independent review.
 
 ---
@@ -637,9 +637,9 @@ Intended Android 12+ phone and tablet support is a target scope, not a qualifica
   3. **Library filters & Share-to-Leaf (`A07`, `A08`):** Automatic filter derivation from progress (`0%` = **To read**, `1–99%` = **Reading**, `100%` = **Finished**); after **Share to Leaf**, stay in **Library** with confirmation.
   4. **Personal APK updates (`A19`, `A20`):** Explicit user-triggered **Check for updates** button in Settings that checks for a newer signed APK release, downloads it, and opens Android's installer (with Obtainium noted as an optional zero-permission external alternative).
   5. **Reading-convenience placement (`A13`, 2026-12-09):** Expose **Keep screen awake**, **Full-screen reading**, and **Reading brightness / Use system brightness** in both **Settings** and **Reader settings**; keep **Volume-button page turning** in **Settings** only.
+  6. **Page-turn switches & convenience defaults (`A12`, `A13`, 2026-12-09):** Expose **Swipe** and **Edge-tap** as two separate independent switches in both **Settings** and **Reader settings** (default both **ON**); default **Keep screen awake OFF**, **Full-screen reading OFF**, **Volume-button page turning OFF**, and **Use system brightness ON**.
 - **Still open:**
-  1. **Swipe/edge-tap placement & convenience defaults (`A12`, `A13`):** Confirm **Settings** vs. **Reader settings** placement for the `A12` independent swipe/edge-tap switches and confirm initial on/off defaults for `A12`/`A13` controls (**Keep screen awake**, **Full-screen reading**, **Volume-button page turning**, **Use system brightness**, swipe/edge-tap switches).
-  2. **Physical tablet test execution (`A05`/`A20`):** Run the full diagnostic suite on the owner's physical tablet once connected.
+  1. **Physical tablet test execution (`A05`/`A20`):** Run the full diagnostic suite on the owner's physical tablet once connected.
 
 ### Open technical decisions (owned by `EA01` / `A05`)
 
