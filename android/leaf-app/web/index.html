@@ -1,0 +1,58 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta
+      http-equiv="Content-Security-Policy"
+      content="default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data: blob:; font-src 'self' data:; connect-src 'self'; frame-src 'self' blob:; object-src 'none'; base-uri 'none'; form-action 'none'"
+    />
+    <link rel="icon" href="data:image/png;base64,iVBORw0KGgo=" />
+    <title>Leaf</title>
+    <link rel="stylesheet" href="./styles.css" />
+  </head>
+  <body>
+    <main class="app-shell">
+      <header class="app-header">
+        <p class="eyebrow">Leaf for Android</p>
+        <h1 class="app-title">Library</h1>
+        <p class="app-subtitle">A calm, local-first reading foundation.</p>
+      </header>
+
+      <section class="panel" aria-labelledby="bridge-status-heading">
+        <div class="panel-heading">
+          <h2 id="bridge-status-heading">A06 bridge status</h2>
+          <p class="panel-note">Live contract snapshot from the native bridge.</p>
+        </div>
+        <dl class="status-grid">
+          <div class="status-item">
+            <dt>Cold launch</dt>
+            <dd id="launch-state">Pending</dd>
+          </div>
+          <div class="status-item">
+            <dt>Persisted books</dt>
+            <dd id="book-count">Pending</dd>
+          </div>
+          <div class="status-item">
+            <dt>Active settings</dt>
+            <dd id="settings-state">Pending</dd>
+          </div>
+          <div class="status-item">
+            <dt>Guard counters</dt>
+            <dd id="guard-state">Pending</dd>
+          </div>
+        </dl>
+      </section>
+
+      <section class="panel" aria-labelledby="self-check-heading">
+        <div class="panel-heading">
+          <h2 id="self-check-heading">Bridge &amp; store self-check</h2>
+          <p class="panel-note">Exercises typed requests and rejects malformed native payloads.</p>
+        </div>
+        <button id="verify-bridge" class="action-button" type="button">Verify bridge &amp; store</button>
+        <p id="verify-result" class="verify-result" role="status" aria-live="polite">Not run.</p>
+      </section>
+    </main>
+    <script type="module" src="./generated/app.js"></script>
+  </body>
+</html>

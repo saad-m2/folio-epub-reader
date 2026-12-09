@@ -1,0 +1,9 @@
+web/generated/
+android/app/src/main/assets/public/
+core-java/out/
+android/build/
+android/.gradle/
+android/app/build/
+android/local.properties
+node_modules/
+

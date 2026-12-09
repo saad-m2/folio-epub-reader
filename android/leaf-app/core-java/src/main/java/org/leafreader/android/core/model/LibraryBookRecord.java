@@ -1,0 +1,237 @@
+package org.leafreader.android.core.model;
+
+import java.util.Objects;
+import java.util.regex.Pattern;
+
+/**
+ * Immutable library book record stored in the main library store.
+ *
+ * <p>Redacted toString: never prints raw locator quote or URI.
+ */
+public final class LibraryBookRecord {
+
+    private static final Pattern UUID_PATTERN = Pattern.compile(
+            "^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$");
+    private static final Pattern SHA256_PATTERN = Pattern.compile("^[0-9a-f]{64}$");
+
+    private final String bookId;
+    private final String title;
+    private final String author;
+    private final String packageIdHint;
+    private final String contentSha256;
+    private final long byteLength;
+    private final double progress;
+    private final BookAvailability availability;
+    private final int accessGeneration;
+    private final String locatorJson;
+    private final String coverMime;
+    private final String coverKey;
+    private final long addedAtEpochMs;
+    private final long lastOpenedAtEpochMs;
+    private final long updatedAtEpochMs;
+
+    public LibraryBookRecord(
+            String bookId,
+            String title,
+            String author,
+            String packageIdHint,
+            String contentSha256,
+            long byteLength,
+            double progress,
+            BookAvailability availability,
+            int accessGeneration,
+            String locatorJson,
+            String coverMime,
+            String coverKey,
+            long addedAtEpochMs,
+            long lastOpenedAtEpochMs,
+            long updatedAtEpochMs) {
+        this.bookId = requireUuid(bookId, "bookId");
+        this.title = requireBoundedText(title, "title", 500);
+        this.author = requireBoundedText(author, "author", 500);
+        this.packageIdHint = normalizeNullable(packageIdHint);
+        this.contentSha256 = requireSha256(contentSha256);
+        if (byteLength <= 0L) {
+            throw new IllegalArgumentException("byteLength must be > 0");
+        }
+        this.byteLength = byteLength;
+        if (Double.isNaN(progress) || progress < 0.0 || progress > 1.0) {
+            throw new IllegalArgumentException("progress must be between 0.0 and 1.0");
+        }
+        this.progress = progress;
+        this.availability = Objects.requireNonNull(availability, "availability");
+        if (accessGeneration < 1) {
+            throw new IllegalArgumentException("accessGeneration must be >= 1");
+        }
+        this.accessGeneration = accessGeneration;
+        this.locatorJson = normalizeNullable(locatorJson);
+        this.coverMime = normalizeNullable(coverMime);
+        this.coverKey = normalizeNullable(coverKey);
+        if (addedAtEpochMs < 0L) {
+            throw new IllegalArgumentException("addedAtEpochMs must be >= 0");
+        }
+        this.addedAtEpochMs = addedAtEpochMs;
+        if (lastOpenedAtEpochMs < 0L) {
+            throw new IllegalArgumentException("lastOpenedAtEpochMs must be >= 0");
+        }
+        this.lastOpenedAtEpochMs = lastOpenedAtEpochMs;
+        if (updatedAtEpochMs < 0L) {
+            throw new IllegalArgumentException("updatedAtEpochMs must be >= 0");
+        }
+        this.updatedAtEpochMs = updatedAtEpochMs;
+    }
+
+    public String bookId() {
+        return bookId;
+    }
+
+    public String title() {
+        return title;
+    }
+
+    public String author() {
+        return author;
+    }
+
+    public String packageIdHint() {
+        return packageIdHint;
+    }
+
+    public String contentSha256() {
+        return contentSha256;
+    }
+
+    public long byteLength() {
+        return byteLength;
+    }
+
+    public double progress() {
+        return progress;
+    }
+
+    public BookAvailability availability() {
+        return availability;
+    }
+
+    public int accessGeneration() {
+        return accessGeneration;
+    }
+
+    public String locatorJson() {
+        return locatorJson;
+    }
+
+    public String coverMime() {
+        return coverMime;
+    }
+
+    public String coverKey() {
+        return coverKey;
+    }
+
+    public long addedAtEpochMs() {
+        return addedAtEpochMs;
+    }
+
+    public long lastOpenedAtEpochMs() {
+        return lastOpenedAtEpochMs;
+    }
+
+    public long updatedAtEpochMs() {
+        return updatedAtEpochMs;
+    }
+
+    public LibraryBookRecord withAvailability(BookAvailability newAvailability, long nowMs) {
+        return new LibraryBookRecord(bookId, title, author, packageIdHint, contentSha256, byteLength,
+                progress, newAvailability, accessGeneration, locatorJson, coverMime, coverKey,
+                addedAtEpochMs, lastOpenedAtEpochMs, nowMs);
+    }
+
+    public LibraryBookRecord withLocatorAndProgress(String newLocatorJson, double newProgress, long nowMs) {
+        return new LibraryBookRecord(bookId, title, author, packageIdHint, contentSha256, byteLength,
+                newProgress, availability, accessGeneration, newLocatorJson, coverMime, coverKey,
+                addedAtEpochMs, lastOpenedAtEpochMs, nowMs);
+    }
+
+    public LibraryBookRecord withLastOpened(long nowMs) {
+        return new LibraryBookRecord(bookId, title, author, packageIdHint, contentSha256, byteLength,
+                progress, availability, accessGeneration, locatorJson, coverMime, coverKey,
+                addedAtEpochMs, nowMs, nowMs);
+    }
+
+    public LibraryBookRecord withRelinkedBindingPreservedProgress(int newAccessGeneration, long nowMs) {
+        return new LibraryBookRecord(bookId, title, author, packageIdHint, contentSha256, byteLength,
+                progress, BookAvailability.READABLE, newAccessGeneration, locatorJson, coverMime, coverKey,
+                addedAtEpochMs, lastOpenedAtEpochMs, nowMs);
+    }
+
+    public LibraryBookRecord withReplacement(
+            String newTitle,
+            String newAuthor,
+            String newPackageIdHint,
+            String newSha256,
+            long newByteLength,
+            String preservedLocatorJson,
+            double preservedProgress,
+            int newAccessGeneration,
+            long nowMs) {
+        return new LibraryBookRecord(bookId, newTitle, newAuthor, newPackageIdHint, newSha256,
+                newByteLength, preservedProgress, BookAvailability.READABLE, newAccessGeneration,
+                preservedLocatorJson, coverMime, coverKey, addedAtEpochMs, lastOpenedAtEpochMs, nowMs);
+    }
+
+    @Override
+    public String toString() {
+        // Redacted: never prints raw locator quote or URI. locatorJson is omitted entirely.
+        return "LibraryBookRecord{bookId=" + bookId
+                + ", title=" + title
+                + ", author=" + author
+                + ", packageIdHint=" + (packageIdHint == null ? "null" : "<present>")
+                + ", contentSha256=" + contentSha256
+                + ", byteLength=" + byteLength
+                + ", progress=" + progress
+                + ", availability=" + availability
+                + ", accessGeneration=" + accessGeneration
+                + ", locatorJson=" + (locatorJson == null ? "null" : "<present>")
+                + ", coverMime=" + coverMime
+                + ", coverKey=" + (coverKey == null ? "null" : "<present>")
+                + ", addedAtEpochMs=" + addedAtEpochMs
+                + ", lastOpenedAtEpochMs=" + lastOpenedAtEpochMs
+                + ", updatedAtEpochMs=" + updatedAtEpochMs
+                + "}";
+    }
+
+    private static String requireUuid(String value, String name) {
+        Objects.requireNonNull(value, name);
+        if (!UUID_PATTERN.matcher(value).matches()) {
+            throw new IllegalArgumentException(name + " must be a valid UUID");
+        }
+        return value;
+    }
+
+    private static String requireSha256(String value) {
+        Objects.requireNonNull(value, "contentSha256");
+        if (!SHA256_PATTERN.matcher(value).matches()) {
+            throw new IllegalArgumentException("contentSha256 must be 64 lowercase hex chars");
+        }
+        return value;
+    }
+
+    private static String requireBoundedText(String value, String name, int maxLen) {
+        Objects.requireNonNull(value, name);
+        if (value.isBlank() || value.length() > maxLen) {
+            throw new IllegalArgumentException(name + " must be non-blank and <= " + maxLen + " chars");
+        }
+        return value;
+    }
+
+    private static String normalizeNullable(String value) {
+        if (value == null) {
+            return null;
+        }
+        if (value.isBlank()) {
+            throw new IllegalArgumentException("optional string must be null or non-blank");
+        }
+        return value;
+    }
+}

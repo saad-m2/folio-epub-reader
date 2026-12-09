@@ -1,0 +1,96 @@
+import fs from "node:fs/promises";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+
+const scriptDir = path.dirname(fileURLToPath(import.meta.url));
+const appDir = path.resolve(scriptDir, "..");
+const webDir = path.join(appDir, "web");
+const generatedDir = path.join(webDir, "generated");
+const entryFile = path.join(appDir, "src", "main.ts");
+const targetBundle = path.join(generatedDir, "app.js");
+const androidAssetsDir = path.join(appDir, "android", "app", "src", "main", "assets");
+
+async function assertReadable(filePath, description) {
+  try {
+    await fs.access(filePath);
+  } catch {
+    throw new Error(`Missing ${description}: ${filePath}`);
+  }
+}
+
+async function assertNonEmpty(filePath, description) {
+  const stats = await fs.stat(filePath).catch(() => undefined);
+  if (!stats || !stats.isFile() || stats.size === 0) {
+    throw new Error(`Expected non-empty ${description} at ${filePath}`);
+  }
+  return stats.size;
+}
+
+async function copyWebToAndroidAssets() {
+  const assetsStats = await fs.stat(androidAssetsDir).catch(() => undefined);
+  if (!assetsStats || !assetsStats.isDirectory()) {
+    return false;
+  }
+
+  const publicDir = path.join(androidAssetsDir, "public");
+  await fs.rm(publicDir, { recursive: true, force: true });
+  await fs.mkdir(publicDir, { recursive: true });
+  await fs.cp(webDir, publicDir, { recursive: true });
+
+  const capacitorConfigSrc = path.join(appDir, "capacitor.config.json");
+  const capacitorConfigDest = path.join(androidAssetsDir, "capacitor.config.json");
+  await fs.copyFile(capacitorConfigSrc, capacitorConfigDest);
+  return true;
+}
+
+async function main() {
+  await assertReadable(entryFile, "web entry source");
+
+  const vite = await import("vite").catch((error) => {
+    throw new Error(
+      "Could not load root Vite. Run the repository's pinned install at the repo root.",
+      { cause: error },
+    );
+  });
+
+  // Clean generated output first so a failed build never leaves stale assets behind.
+  await fs.rm(generatedDir, { recursive: true, force: true });
+  await fs.mkdir(generatedDir, { recursive: true });
+
+  await vite.build({
+    configFile: false,
+    root: appDir,
+    logLevel: "warn",
+    resolve: {
+      preserveSymlinks: false,
+    },
+    build: {
+      outDir: generatedDir,
+      emptyOutDir: false,
+      sourcemap: false,
+      minify: false,
+      target: "es2022",
+      lib: {
+        entry: entryFile,
+        formats: ["es"],
+        fileName: () => "app.js",
+      },
+      rollupOptions: {
+        output: {
+          inlineDynamicImports: true,
+        },
+      },
+    },
+  });
+
+  const bundleBytes = await assertNonEmpty(targetBundle, "bundled app.js");
+  const copied = await copyWebToAndroidAssets();
+  const suffix = copied ? " and copied web assets into android/app/src/main/assets" : "";
+  console.log(`Generated leaf-android-app web bundle: app.js (${bundleBytes} bytes)${suffix}`);
+}
+
+main().catch(async (error) => {
+  await fs.rm(generatedDir, { recursive: true, force: true }).catch(() => undefined);
+  console.error(`leaf-android-app web build failed: ${error instanceof Error ? error.message : String(error)}`);
+  process.exitCode = 1;
+});

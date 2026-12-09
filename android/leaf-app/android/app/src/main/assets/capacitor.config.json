@@ -1,0 +1,9 @@
+{
+  "appId": "org.leafreader.android",
+  "appName": "Leaf",
+  "webDir": "web",
+  "android": {
+    "useLegacyBridge": false,
+    "resolveServiceWorkerRequests": false
+  }
+}

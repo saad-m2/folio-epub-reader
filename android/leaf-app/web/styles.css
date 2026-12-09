@@ -1,0 +1,148 @@
+:root {
+  color-scheme: dark;
+  --charcoal: #141615;
+  --charcoal-raised: #1c1f1d;
+  --charcoal-border: #2a2f2c;
+  --sage: #8fa896;
+  --sage-muted: #7f9488;
+  --text: #e6ece8;
+  --text-muted: #b7c3bc;
+  --danger: #d8a5a5;
+  --radius: 10px;
+}
+
+* {
+  box-sizing: border-box;
+}
+
+html,
+body {
+  margin: 0;
+  min-height: 100%;
+  background: var(--charcoal);
+  color: var(--text);
+  font-family: "Segoe UI", "Noto Sans", "Helvetica Neue", Arial, sans-serif;
+  font-size: 14px;
+  line-height: 1.5;
+}
+
+body {
+  padding: 24px;
+}
+
+.app-shell {
+  max-width: 760px;
+  margin: 0 auto;
+  display: flex;
+  flex-direction: column;
+  gap: 20px;
+}
+
+.app-header {
+  padding: 8px 4px 4px;
+}
+
+.eyebrow {
+  margin: 0 0 8px;
+  font-size: 13px;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--sage);
+}
+
+.app-title {
+  margin: 0;
+  font-size: 28px;
+  font-weight: 600;
+  line-height: 1.2;
+  color: var(--text);
+}
+
+.app-subtitle {
+  margin: 10px 0 0;
+  font-size: 14px;
+  color: var(--text-muted);
+}
+
+.panel {
+  background: var(--charcoal-raised);
+  border: 1px solid var(--charcoal-border);
+  border-radius: var(--radius);
+  padding: 20px;
+}
+
+.panel-heading {
+  margin-bottom: 16px;
+}
+
+.panel-heading h2 {
+  margin: 0;
+  font-size: 16px;
+  font-weight: 600;
+  color: var(--text);
+}
+
+.panel-note {
+  margin: 6px 0 0;
+  font-size: 13px;
+  color: var(--text-muted);
+}
+
+.status-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+  gap: 14px;
+  margin: 0;
+}
+
+.status-item {
+  padding: 14px;
+  border: 1px solid var(--charcoal-border);
+  border-radius: 8px;
+  background: #181b19;
+}
+
+.status-item dt {
+  margin: 0 0 6px;
+  font-size: 13px;
+  color: var(--sage-muted);
+}
+
+.status-item dd {
+  margin: 0;
+  font-size: 14px;
+  color: var(--text);
+  word-break: break-word;
+}
+
+.action-button {
+  appearance: none;
+  border: 1px solid #6f877a;
+  background: #24302a;
+  color: var(--text);
+  font: inherit;
+  font-size: 14px;
+  padding: 10px 16px;
+  border-radius: 8px;
+  cursor: pointer;
+}
+
+.action-button:hover {
+  background: #2b3a33;
+}
+
+.action-button:focus-visible {
+  outline: 2px solid var(--sage);
+  outline-offset: 2px;
+}
+
+.verify-result {
+  margin: 14px 0 0;
+  min-height: 1.5em;
+  font-size: 13px;
+  color: var(--sage);
+}
+
+.verify-result[data-state="error"] {
+  color: var(--danger);
+}

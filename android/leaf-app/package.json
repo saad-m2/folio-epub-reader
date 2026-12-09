@@ -1,0 +1,9 @@
+{
+  "name": "leaf-android-app",
+  "version": "0.0.0",
+  "private": true,
+  "scripts": {
+    "check:web": "node ../../node_modules/typescript/bin/tsc --noEmit -p tsconfig.json",
+    "build:web": "node scripts/build-web.mjs"
+  }
+}

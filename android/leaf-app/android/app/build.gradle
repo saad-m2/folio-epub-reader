@@ -1,0 +1,67 @@
+def leafFaultInjectAllowedModes = ["none", "listener_unavailable", "listener_registration_failed"]
+def leafFaultInjectMode = project.hasProperty("leafFaultInject")
+    ? project.getProperty("leafFaultInject").toString()
+    : "none"
+if (!leafFaultInjectAllowedModes.contains(leafFaultInjectMode)) {
+    throw new GradleException(
+        "Unsupported -PleafFaultInject value '${leafFaultInjectMode}'. " +
+        "Allowed values: ${leafFaultInjectAllowedModes.join(', ')}."
+    )
+}
+def nonDebugBuildRequested = gradle.startParameter.taskNames.any {
+    def lower = it.toLowerCase()
+    lower.contains("release") || lower == "assemble" || lower.endsWith(":assemble") || lower == "bundle" || lower.endsWith(":bundle")
+}
+if (leafFaultInjectMode != "none" && nonDebugBuildRequested) {
+    throw new GradleException(
+        "Non-none -PleafFaultInject ('${leafFaultInjectMode}') is only allowed for explicit debug tasks."
+    )
+}
+
+apply plugin: 'com.android.application'
+
+android {
+    namespace = "org.leafreader.android"
+    compileSdk = rootProject.ext.compileSdkVersion
+    buildToolsVersion = rootProject.ext.buildToolsVersion
+    buildFeatures {
+        buildConfig true
+    }
+    defaultConfig {
+        applicationId "org.leafreader.android"
+        minSdkVersion rootProject.ext.minSdkVersion
+        targetSdkVersion rootProject.ext.targetSdkVersion
+        versionCode 1
+        versionName "0.1.0-alpha"
+        buildConfigField "String", "LEAF_FAULT_INJECT_MODE", "\"${leafFaultInjectMode}\""
+        aaptOptions {
+            ignoreAssetsPattern = '!.svn:!.git:!.ds_store:!*.scc:.*:!CVS:!thumbs.db:!picasa.ini:!*~'
+        }
+    }
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_17
+        targetCompatibility JavaVersion.VERSION_17
+    }
+    buildTypes {
+        release {
+            minifyEnabled false
+            proguardFiles getDefaultProguardFile('proguard-android.txt'), 'proguard-rules.pro'
+        }
+    }
+    sourceSets {
+        main {
+            java.srcDirs += [ file('../../core-java/src/main/java') ]
+        }
+    }
+}
+
+dependencies {
+    implementation project(':capacitor-android')
+    implementation "androidx.appcompat:appcompat:$androidxAppCompatVersion"
+    implementation "androidx.webkit:webkit:$androidxWebkitVersion"
+    implementation "androidx.core:core-splashscreen:$coreSplashScreenVersion"
+}
+
+tasks.withType(JavaCompile).configureEach {
+    options.compilerArgs.addAll(['-Xlint:all', '-Werror'])
+}
