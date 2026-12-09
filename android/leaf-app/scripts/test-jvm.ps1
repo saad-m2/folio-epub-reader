@@ -38,3 +38,8 @@ if ($LASTEXITCODE -ne 0) {
 if ($LASTEXITCODE -ne 0) {
     throw "LeafCoreContractAndStoreTest failed with exit code $LASTEXITCODE"
 }
+
+& $java -cp $out org.leafreader.android.core.EpubValidationAndImportTest
+if ($LASTEXITCODE -ne 0) {
+    throw "EpubValidationAndImportTest failed with exit code $LASTEXITCODE"
+}

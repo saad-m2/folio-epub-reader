@@ -1,11 +1,16 @@
 package org.leafreader.android;
 
+import android.content.Intent;
+import android.net.Uri;
 import android.os.Bundle;
 import android.webkit.DownloadListener;
 import android.widget.TextView;
 import androidx.activity.OnBackPressedCallback;
 import androidx.webkit.WebViewFeature;
 import com.getcapacitor.BridgeActivity;
+import java.util.ArrayList;
+import java.util.List;
+import org.leafreader.android.core.importflow.ImportEntryPoint;
 
 public class MainActivity extends BridgeActivity {
 
@@ -13,6 +18,9 @@ public class MainActivity extends BridgeActivity {
     private static final String REASON_FAULT_LISTENER_UNAVAILABLE = "fault_injection:listener_unavailable";
     private static final String REASON_FAULT_LISTENER_REGISTRATION_FAILED = "fault_injection:listener_registration_failed";
     private static final String REASON_LEGACY_BRIDGE_REQUESTED = "legacy_bridge_requested";
+
+    private final Object pendingImportLock = new Object();
+    private final List<PendingExternalImport> pendingExternalImports = new ArrayList<PendingExternalImport>();
 
     private LeafBridgeWebView blockedWebView;
     private boolean hasSavedInstanceStateOnCreate;
@@ -24,6 +32,12 @@ public class MainActivity extends BridgeActivity {
         this.hasSavedInstanceStateOnCreate = savedInstanceState != null;
         registerPlugin(LeafBridgePlugin.class);
         super.onCreate(savedInstanceState);
+        Intent launchIntent = getIntent();
+        boolean launchedFromHistory = launchIntent != null
+                && (launchIntent.getFlags() & Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY) != 0;
+        if (savedInstanceState == null && !launchedFromHistory) {
+            enqueueExternalIntent(launchIntent);
+        }
 
         backPressedCallback = new OnBackPressedCallback(true) {
             @Override
@@ -69,6 +83,34 @@ public class MainActivity extends BridgeActivity {
     }
 
     @Override
+    protected void onNewIntent(Intent intent) {
+        super.onNewIntent(intent);
+        setIntent(intent);
+        if (enqueueExternalIntent(intent)) {
+            notifyWebViewPendingImports();
+        }
+    }
+
+    private void notifyWebViewPendingImports() {
+        if (blockedWebView != null || isFinishing() || isDestroyed()) {
+            return;
+        }
+        if (getBridge() == null || getBridge().getWebView() == null) {
+            return;
+        }
+        runOnUiThread(() -> {
+            if (blockedWebView != null || isFinishing() || isDestroyed()) {
+                return;
+            }
+            if (getBridge() != null && getBridge().getWebView() != null) {
+                getBridge().getWebView().evaluateJavascript(
+                        "(function(){ window.dispatchEvent(new Event('leaf-pending-imports')); })();",
+                        null);
+            }
+        });
+    }
+
+    @Override
     public void onResume() {
         super.onResume();
         backEvaluationInFlight = false;
@@ -76,6 +118,46 @@ public class MainActivity extends BridgeActivity {
 
     boolean hasSavedInstanceStateOnCreate() {
         return hasSavedInstanceStateOnCreate;
+    }
+
+    List<PendingExternalImport> drainPendingExternalImports() {
+        synchronized (pendingImportLock) {
+            if (pendingExternalImports.isEmpty()) {
+                return java.util.Collections.emptyList();
+            }
+            List<PendingExternalImport> copy = new ArrayList<PendingExternalImport>(pendingExternalImports);
+            pendingExternalImports.clear();
+            return copy;
+        }
+    }
+
+    private boolean enqueueExternalIntent(Intent intent) {
+        if (intent == null) {
+            return false;
+        }
+        String action = intent.getAction();
+        if (action == null) {
+            return false;
+        }
+        Uri uri = null;
+        ImportEntryPoint entryPoint = null;
+        if (Intent.ACTION_VIEW.equals(action)) {
+            uri = intent.getData();
+            entryPoint = ImportEntryPoint.OPEN_WITH;
+        } else if (Intent.ACTION_SEND.equals(action)) {
+            uri = intent.getParcelableExtra(Intent.EXTRA_STREAM, Uri.class);
+            entryPoint = ImportEntryPoint.SHARE_TO_LEAF;
+        } else {
+            return false;
+        }
+        if (uri == null || entryPoint == null || !"content".equalsIgnoreCase(uri.getScheme())) {
+            return false;
+        }
+        boolean persistableOffered = (intent.getFlags() & Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION) != 0;
+        synchronized (pendingImportLock) {
+            pendingExternalImports.add(new PendingExternalImport(uri, entryPoint, persistableOffered));
+        }
+        return true;
     }
 
     @Override
@@ -135,6 +217,30 @@ public class MainActivity extends BridgeActivity {
         super.onDestroy();
         if (toDestroy != null) {
             toDestroy.destroy();
+        }
+    }
+
+    static final class PendingExternalImport {
+        private final Uri uri;
+        private final ImportEntryPoint entryPoint;
+        private final boolean persistableFlagOffered;
+
+        PendingExternalImport(Uri uri, ImportEntryPoint entryPoint, boolean persistableFlagOffered) {
+            this.uri = uri;
+            this.entryPoint = entryPoint;
+            this.persistableFlagOffered = persistableFlagOffered;
+        }
+
+        Uri uri() {
+            return uri;
+        }
+
+        ImportEntryPoint entryPoint() {
+            return entryPoint;
+        }
+
+        boolean persistableFlagOffered() {
+            return persistableFlagOffered;
         }
     }
 }

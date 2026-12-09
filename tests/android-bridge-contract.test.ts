@@ -106,6 +106,38 @@ function makePlugin(overrides: Partial<LeafBridgePlugin> = {}): LeafBridgePlugin
       ok: true,
       value: { blockedNavigations: 2, blockedResources: 3, blockedDownloads: 1 },
     })),
+    pickBooks: vi.fn(async () => ({
+      ok: true,
+      value: { cancelled: false, entryPoint: "picker", items: [] },
+    })),
+    consumePendingImports: vi.fn(async () => ({
+      ok: true,
+      value: { cancelled: false, entryPoint: "open_with", items: [] },
+    })),
+    resolveImportConflict: vi.fn(async () => ({
+      ok: true,
+      value: {
+        outcome: "cancelled",
+        book: null,
+        shouldOpenReader: false,
+        pendingToken: null,
+        existingBookId: null,
+        existingTitle: null,
+        candidateTitle: null,
+        canAddSeparately: false,
+        locatorReset: false,
+        errorCode: null,
+        message: "Cancelled.",
+      },
+    })),
+    recoverTemporaryGrant: vi.fn(async () => ({
+      ok: true,
+      value: { cancelled: true, item: null },
+    })),
+    getBookCover: vi.fn(async () => ({
+      ok: true,
+      value: { bookId: BOOK_ID, dataUrl: null },
+    })),
   };
   return { ...base, ...overrides };
 }
@@ -421,5 +453,301 @@ describe("android bridge contract", () => {
       expect(result.error.code).toBe("SERVICE_UNAVAILABLE");
       expectUuid(result.error.correlationId);
     }
+  });
+
+  it("pickBooks returns typed batch and rejects leaked documentUri inside items", async () => {
+    const plugin = makePlugin({
+      pickBooks: vi.fn(async () => ({
+        ok: true,
+        value: {
+          cancelled: false,
+          entryPoint: "picker",
+          items: [
+            {
+              outcome: "imported",
+              book: {
+                id: BOOK_ID,
+                title: "Dune",
+                author: "Frank Herbert",
+                progress: 0,
+                missing: false,
+                availability: "readable",
+                accessGeneration: 1,
+                hasCover: true,
+                lastOpenedAt: 1000,
+              },
+              shouldOpenReader: false,
+              pendingToken: null,
+              existingBookId: null,
+              existingTitle: null,
+              candidateTitle: "Dune",
+              canAddSeparately: false,
+              locatorReset: false,
+              errorCode: null,
+              message: "Imported.",
+            },
+          ],
+        },
+      })),
+    });
+    const bridge = createLeafAndroidBridge(plugin);
+    const ok = await bridge.pickBooks();
+    expect(ok.ok).toBe(true);
+    if (ok.ok) {
+      expect(ok.value.entryPoint).toBe("picker");
+      expect(ok.value.items[0].outcome).toBe("imported");
+      expect(ok.value.items[0].book?.id).toBe(BOOK_ID);
+    }
+
+    const leaking = createLeafAndroidBridge(makePlugin({
+      pickBooks: vi.fn(async () => ({
+        ok: true,
+        value: {
+          cancelled: false,
+          entryPoint: "picker",
+          items: [
+            {
+              outcome: "imported",
+              book: {
+                id: BOOK_ID,
+                title: "Dune",
+                author: "Frank Herbert",
+                progress: 0,
+                missing: false,
+                availability: "readable",
+                accessGeneration: 1,
+                hasCover: false,
+                lastOpenedAt: 1000,
+              },
+              shouldOpenReader: false,
+              pendingToken: null,
+              existingBookId: null,
+              existingTitle: null,
+              candidateTitle: "Dune",
+              canAddSeparately: false,
+              locatorReset: false,
+              errorCode: null,
+              message: "Imported.",
+              documentUri: "content://secret/book.epub",
+            },
+          ],
+        },
+      })),
+    }));
+    const bad = await leaking.pickBooks();
+    expect(bad.ok).toBe(false);
+    if (!bad.ok) expect(bad.error.code).toBe("SERVICE_UNAVAILABLE");
+  });
+
+  it("consumePendingImports returns typed batch", async () => {
+    const plugin = makePlugin({
+      consumePendingImports: vi.fn(async () => ({
+        ok: true,
+        value: {
+          cancelled: false,
+          entryPoint: "open_with",
+          items: [
+            {
+              outcome: "duplicate_preserved",
+              book: {
+                id: BOOK_ID,
+                title: "Dune",
+                author: "Frank Herbert",
+                progress: 0.25,
+                missing: false,
+                availability: "readable",
+                accessGeneration: 1,
+                hasCover: false,
+                lastOpenedAt: 1000,
+              },
+              shouldOpenReader: true,
+              pendingToken: null,
+              existingBookId: BOOK_ID,
+              existingTitle: "Dune",
+              candidateTitle: "Dune",
+              canAddSeparately: false,
+              locatorReset: false,
+              errorCode: null,
+              message: "Already in library.",
+            },
+          ],
+        },
+      })),
+    });
+    const bridge = createLeafAndroidBridge(plugin);
+    const result = await bridge.consumePendingImports();
+    expect(result.ok).toBe(true);
+    if (result.ok) {
+      expect(result.value.entryPoint).toBe("open_with");
+      expect(result.value.items[0].shouldOpenReader).toBe(true);
+      expect(result.value.items[0].outcome).toBe("duplicate_preserved");
+    }
+  });
+
+  it("resolveImportConflict validates action and pendingToken before calling native", async () => {
+    const plugin = makePlugin();
+    const bridge = createLeafAndroidBridge(plugin);
+
+    const badAction = await bridge.resolveImportConflict({
+      pendingToken: "44444444-4444-4444-8444-444444444444",
+      action: "delete" as unknown as "replace",
+    });
+    expect(badAction.ok).toBe(false);
+    if (!badAction.ok) expect(badAction.error.code).toBe("INVALID_REQUEST");
+    expect(plugin.resolveImportConflict).not.toHaveBeenCalled();
+
+    const badToken = await bridge.resolveImportConflict({
+      pendingToken: "not-a-uuid",
+      action: "replace",
+    });
+    expect(badToken.ok).toBe(false);
+    if (!badToken.ok) expect(badToken.error.code).toBe("INVALID_REQUEST");
+    expect(plugin.resolveImportConflict).not.toHaveBeenCalled();
+  });
+
+  it("resolveImportConflict accepts valid actions and rejects leaked documentUri in response", async () => {
+    const plugin = makePlugin({
+      resolveImportConflict: vi.fn(async () => ({
+        ok: true,
+        value: {
+          outcome: "imported",
+          book: {
+            id: BOOK_ID,
+            title: "Dune",
+            author: "Frank Herbert",
+            progress: 0,
+            missing: false,
+            availability: "readable",
+            accessGeneration: 2,
+            hasCover: false,
+            lastOpenedAt: 1000,
+          },
+          shouldOpenReader: true,
+          pendingToken: null,
+          existingBookId: BOOK_ID,
+          existingTitle: "Dune",
+          candidateTitle: "Dune",
+          canAddSeparately: false,
+          locatorReset: true,
+          errorCode: null,
+          message: "Replaced.",
+        },
+      })),
+    });
+    const bridge = createLeafAndroidBridge(plugin);
+    const ok = await bridge.resolveImportConflict({ pendingToken: "44444444-4444-4444-8444-444444444444", action: "replace" });
+    expect(ok.ok).toBe(true);
+    if (ok.ok) {
+      expect(ok.value.outcome).toBe("imported");
+      expect(ok.value.locatorReset).toBe(true);
+    }
+
+    const leaking = createLeafAndroidBridge(makePlugin({
+      resolveImportConflict: vi.fn(async () => ({
+        ok: true,
+        value: {
+          outcome: "imported",
+          book: null,
+          shouldOpenReader: false,
+          pendingToken: null,
+          existingBookId: null,
+          existingTitle: null,
+          candidateTitle: null,
+          canAddSeparately: false,
+          locatorReset: false,
+          errorCode: null,
+          message: "ok",
+          documentUri: "content://leak",
+        },
+      })),
+    }));
+    const bad = await leaking.resolveImportConflict({ pendingToken: "44444444-4444-4444-8444-444444444444", action: "cancel" });
+    expect(bad.ok).toBe(false);
+    if (!bad.ok) expect(bad.error.code).toBe("SERVICE_UNAVAILABLE");
+  });
+
+  it("recoverTemporaryGrant validates pendingToken and returns typed response", async () => {
+    const plugin = makePlugin({
+      recoverTemporaryGrant: vi.fn(async () => ({
+        ok: true,
+        value: {
+          cancelled: false,
+          item: {
+            outcome: "error",
+            book: null,
+            shouldOpenReader: false,
+            pendingToken: "44444444-4444-4444-8444-444444444444",
+            existingBookId: null,
+            existingTitle: null,
+            candidateTitle: "Dune",
+            canAddSeparately: false,
+            locatorReset: false,
+            errorCode: "SOURCE_CHANGED",
+            message: "Wrong file.",
+          },
+        },
+      })),
+    });
+    const bridge = createLeafAndroidBridge(plugin);
+
+    const bad = await bridge.recoverTemporaryGrant({ pendingToken: "nope" as unknown as string });
+    expect(bad.ok).toBe(false);
+    if (!bad.ok) expect(bad.error.code).toBe("INVALID_REQUEST");
+    expect(plugin.recoverTemporaryGrant).not.toHaveBeenCalled();
+
+    const ok = await bridge.recoverTemporaryGrant({ pendingToken: "44444444-4444-4444-8444-444444444444" });
+    expect(ok.ok).toBe(true);
+    if (ok.ok) {
+      expect(ok.value.cancelled).toBe(false);
+      expect(ok.value.item?.errorCode).toBe("SOURCE_CHANGED");
+    }
+  });
+
+  it("getBookCover validates request and rejects non-image or javascript data URLs", async () => {
+    const plugin = makePlugin({
+      getBookCover: vi.fn(async () => ({
+        ok: true,
+        value: { bookId: BOOK_ID, dataUrl: "data:image/png;base64,AAAA" },
+      })),
+    });
+    const bridge = createLeafAndroidBridge(plugin);
+
+    const ok = await bridge.getBookCover({ bookId: BOOK_ID });
+    expect(ok.ok).toBe(true);
+    if (ok.ok) expect(ok.value.dataUrl).toMatch(/^data:image\/png;base64,/);
+
+    const badId = await bridge.getBookCover({ bookId: "bad" });
+    expect(badId.ok).toBe(false);
+    if (!badId.ok) expect(badId.error.code).toBe("INVALID_REQUEST");
+
+    const jsUrl = createLeafAndroidBridge(makePlugin({
+      getBookCover: vi.fn(async () => ({
+        ok: true,
+        value: { bookId: BOOK_ID, dataUrl: "javascript:alert(1)" },
+      })),
+    }));
+    const badJs = await jsUrl.getBookCover({ bookId: BOOK_ID });
+    expect(badJs.ok).toBe(false);
+    if (!badJs.ok) expect(badJs.error.code).toBe("SERVICE_UNAVAILABLE");
+
+    const nonImage = createLeafAndroidBridge(makePlugin({
+      getBookCover: vi.fn(async () => ({
+        ok: true,
+        value: { bookId: BOOK_ID, dataUrl: "data:text/html;base64,PGgxPmgxPC9oMT4=" },
+      })),
+    }));
+    const badNonImage = await nonImage.getBookCover({ bookId: BOOK_ID });
+    expect(badNonImage.ok).toBe(false);
+    if (!badNonImage.ok) expect(badNonImage.error.code).toBe("SERVICE_UNAVAILABLE");
+
+    const leaking = createLeafAndroidBridge(makePlugin({
+      getBookCover: vi.fn(async () => ({
+        ok: true,
+        value: { bookId: BOOK_ID, dataUrl: null, documentUri: "content://leak" },
+      })),
+    }));
+    const badLeak = await leaking.getBookCover({ bookId: BOOK_ID });
+    expect(badLeak.ok).toBe(false);
+    if (!badLeak.ok) expect(badLeak.error.code).toBe("SERVICE_UNAVAILABLE");
   });
 });

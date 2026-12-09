@@ -142,6 +142,80 @@ export const AndroidRemoveBookResponseSchema = z
   })
   .strict();
 
+export const AndroidImportEntryPointSchema = z.enum(["picker", "open_with", "share_to_leaf"]);
+export type AndroidImportEntryPoint = z.infer<typeof AndroidImportEntryPointSchema>;
+
+export const AndroidImportOutcomeSchema = z.enum([
+  "imported",
+  "duplicate_preserved",
+  "needs_replacement_confirmation",
+  "needs_package_conflict_choice",
+  "needs_persistent_pick",
+  "cancelled",
+  "error",
+]);
+export type AndroidImportOutcome = z.infer<typeof AndroidImportOutcomeSchema>;
+
+export const AndroidImportItemSchema = z
+  .object({
+    outcome: AndroidImportOutcomeSchema,
+    book: AndroidLibraryBookSchema.nullable(),
+    shouldOpenReader: z.boolean(),
+    pendingToken: UuidSchema.nullable(),
+    existingBookId: UuidSchema.nullable(),
+    existingTitle: z.string().nullable(),
+    candidateTitle: z.string().nullable(),
+    canAddSeparately: z.boolean(),
+    locatorReset: z.boolean(),
+    errorCode: SafeErrorSchema.shape.code.nullable(),
+    message: z.string(),
+  })
+  .strict();
+export type AndroidImportItem = z.infer<typeof AndroidImportItemSchema>;
+
+export const AndroidImportBatchResponseSchema = z
+  .object({
+    cancelled: z.boolean(),
+    entryPoint: AndroidImportEntryPointSchema,
+    items: z.array(AndroidImportItemSchema),
+  })
+  .strict();
+export type AndroidImportBatchResponse = z.infer<typeof AndroidImportBatchResponseSchema>;
+
+export const AndroidResolveImportConflictRequestSchema = z
+  .object({
+    pendingToken: UuidSchema,
+    action: z.enum(["replace", "add_separately", "cancel"]),
+  })
+  .strict();
+export type AndroidResolveImportConflictRequest = z.infer<typeof AndroidResolveImportConflictRequestSchema>;
+
+export const AndroidRecoverTemporaryGrantRequestSchema = z
+  .object({
+    pendingToken: UuidSchema,
+  })
+  .strict();
+export type AndroidRecoverTemporaryGrantRequest = z.infer<typeof AndroidRecoverTemporaryGrantRequestSchema>;
+
+export const AndroidRecoverTemporaryGrantResponseSchema = z
+  .object({
+    cancelled: z.boolean(),
+    item: AndroidImportItemSchema.nullable(),
+  })
+  .strict();
+export type AndroidRecoverTemporaryGrantResponse = z.infer<typeof AndroidRecoverTemporaryGrantResponseSchema>;
+
+export const AndroidBookCoverResponseSchema = z
+  .object({
+    bookId: UuidSchema,
+    dataUrl: z
+      .string()
+      .regex(/^data:image\/(png|jpeg|webp);base64,[A-Za-z0-9+/=]+$/)
+      .nullable(),
+  })
+  .strict();
+export type AndroidBookCoverResponse = z.infer<typeof AndroidBookCoverResponseSchema>;
+
 export type LeafBridgeResult<T> = { ok: true; value: T } | { ok: false; error: SafeError };
 
 export interface LeafBridgePlugin {
@@ -156,6 +230,11 @@ export interface LeafBridgePlugin {
   saveSettings(request: unknown): Promise<unknown>;
   listFonts(request?: Record<string, never>): Promise<unknown>;
   getGuardStats(request?: Record<string, never>): Promise<unknown>;
+  pickBooks(request?: Record<string, never>): Promise<unknown>;
+  consumePendingImports(request?: Record<string, never>): Promise<unknown>;
+  resolveImportConflict(request: unknown): Promise<unknown>;
+  recoverTemporaryGrant(request: unknown): Promise<unknown>;
+  getBookCover(request: unknown): Promise<unknown>;
 }
 
 export interface LeafAndroidBridge {
@@ -170,6 +249,11 @@ export interface LeafAndroidBridge {
   saveSettings(request: Settings): Promise<LeafBridgeResult<Settings>>;
   listFonts(): Promise<LeafBridgeResult<AndroidFontRecord[]>>;
   getGuardStats(): Promise<LeafBridgeResult<AndroidGuardStats>>;
+  pickBooks(): Promise<LeafBridgeResult<AndroidImportBatchResponse>>;
+  consumePendingImports(): Promise<LeafBridgeResult<AndroidImportBatchResponse>>;
+  resolveImportConflict(request: AndroidResolveImportConflictRequest): Promise<LeafBridgeResult<AndroidImportItem>>;
+  recoverTemporaryGrant(request: AndroidRecoverTemporaryGrantRequest): Promise<LeafBridgeResult<AndroidRecoverTemporaryGrantResponse>>;
+  getBookCover(request: { bookId: string }): Promise<LeafBridgeResult<AndroidBookCoverResponse>>;
 }
 
 const EmptyRequestSchema = z.object({}).strict();
@@ -294,6 +378,45 @@ export function createLeafAndroidBridge(rawPlugin?: unknown): LeafAndroidBridge 
     getGuardStats() {
       return callPlugin(rawPlugin, "getGuardStats", EmptyRequestSchema, AndroidGuardStatsSchema, {});
     },
+    pickBooks() {
+      return callPlugin(rawPlugin, "pickBooks", EmptyRequestSchema, AndroidImportBatchResponseSchema, {});
+    },
+    consumePendingImports() {
+      return callPlugin(
+        rawPlugin,
+        "consumePendingImports",
+        EmptyRequestSchema,
+        AndroidImportBatchResponseSchema,
+        {},
+      );
+    },
+    resolveImportConflict(request: AndroidResolveImportConflictRequest) {
+      return callPlugin(
+        rawPlugin,
+        "resolveImportConflict",
+        AndroidResolveImportConflictRequestSchema,
+        AndroidImportItemSchema,
+        request,
+      );
+    },
+    recoverTemporaryGrant(request: AndroidRecoverTemporaryGrantRequest) {
+      return callPlugin(
+        rawPlugin,
+        "recoverTemporaryGrant",
+        AndroidRecoverTemporaryGrantRequestSchema,
+        AndroidRecoverTemporaryGrantResponseSchema,
+        request,
+      );
+    },
+    getBookCover(request: { bookId: string }) {
+      return callPlugin(
+        rawPlugin,
+        "getBookCover",
+        AndroidBookIdRequestSchema,
+        AndroidBookCoverResponseSchema,
+        request,
+      );
+    },
   };
 }
 
@@ -306,6 +429,14 @@ export const AndroidBridgeContract = {
   RemoveBookRequestSchema: AndroidRemoveBookRequestSchema,
   FontRecordSchema: AndroidFontRecordSchema,
   GuardStatsSchema: AndroidGuardStatsSchema,
+  ImportEntryPointSchema: AndroidImportEntryPointSchema,
+  ImportOutcomeSchema: AndroidImportOutcomeSchema,
+  ImportItemSchema: AndroidImportItemSchema,
+  ImportBatchResponseSchema: AndroidImportBatchResponseSchema,
+  ResolveImportConflictRequestSchema: AndroidResolveImportConflictRequestSchema,
+  RecoverTemporaryGrantRequestSchema: AndroidRecoverTemporaryGrantRequestSchema,
+  RecoverTemporaryGrantResponseSchema: AndroidRecoverTemporaryGrantResponseSchema,
+  BookCoverResponseSchema: AndroidBookCoverResponseSchema,
   // Re-exported shared schemas used by the Android bridge contract.
   ReaderLocationSchema,
   AppearanceSchema,

@@ -1,6 +1,9 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type {
   AndroidGuardStats,
+  AndroidImportBatchResponse,
+  AndroidImportEntryPoint,
+  AndroidImportItem,
   AndroidLaunchState,
   AndroidLibraryBook,
   AndroidOpenSessionResponse,
@@ -38,6 +41,12 @@ const FILTERS: Array<{ id: ReadingStateFilter; label: string }> = [
   { id: "finished", label: "Finished" },
 ];
 
+type ImportPrompt =
+  | { kind: "conflict"; item: AndroidImportItem }
+  | { kind: "recover"; item: AndroidImportItem; recoveryError: string | null };
+
+type ImportBanner = { tone: "info" | "error"; lines: string[] } | null;
+
 function byFilterLabel(filter: ReadingStateFilter): string {
   return FILTERS.find((item) => item.id === filter)?.label ?? "All";
 }
@@ -58,7 +67,7 @@ function availabilityLabel(availability: AndroidLibraryBook["availability"]): st
 function availabilityMessage(availability: AndroidLibraryBook["availability"]): string {
   switch (availability) {
     case "permission_lost":
-      return "Leaf no longer has permission to read this file. The original EPUB stays untouched in its folder. Re-linking the file will connect in a later Android slice.";
+      return "Leaf no longer has permission to read this file. The original EPUB stays untouched in its folder. Re-add the same EPUB to restore access without losing your place.";
     case "temporarily_unavailable":
       return "This book is temporarily unavailable (for example, its storage is offline). The original EPUB stays untouched in its folder.";
     case "restored_needs_relink":
@@ -84,6 +93,70 @@ function getFocusable(container: HTMLElement | null): HTMLElement[] {
     'button:not([disabled]), [href], input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])',
   );
   return Array.from(nodes).filter((node) => !node.hasAttribute("hidden") && node.getAttribute("aria-hidden") !== "true");
+}
+
+function friendlyImportError(item: AndroidImportItem): string {
+  const title = item.candidateTitle ?? item.existingTitle;
+  const prefix = title ? `"${title}": ` : "";
+  switch (item.errorCode) {
+    case "UNSUPPORTED_EPUB":
+      return `${prefix}This file isn't a supported EPUB.`;
+    case "INVALID_EPUB":
+      return `${prefix}This EPUB file looks invalid or incomplete.`;
+    case "SOURCE_UNREADABLE":
+      return `${prefix}Leaf couldn't read that file. The original was left untouched.`;
+    case "QUOTA_EXCEEDED":
+      return `${prefix}Leaf couldn't keep this book because local storage is full.`;
+    case "SOURCE_CHANGED":
+      return `${prefix}That file doesn't match the book Leaf was asked to keep. Pick the saved original EPUB.`;
+    case "CANCELLED":
+      return `${prefix}Import was cancelled.`;
+    default:
+      return item.message || `${prefix}This book couldn't be added.`;
+  }
+}
+
+function summarizeImportBatch(items: AndroidImportItem[], entryPoint: AndroidImportEntryPoint): ImportBanner {
+  let added = 0;
+  let duplicates = 0;
+  const errors: string[] = [];
+  for (const item of items) {
+    if (item.outcome === "imported") added += 1;
+    else if (item.outcome === "duplicate_preserved") duplicates += 1;
+    else if (item.outcome === "error") errors.push(friendlyImportError(item));
+    else if (item.outcome === "cancelled") {
+      // Ignore explicit user-cancelled item rows in summary.
+    }
+  }
+
+  const parts: string[] = [];
+  if (added === 1) parts.push("Added 1 book");
+  if (added > 1) parts.push(`Added ${added} books`);
+  if (duplicates === 1) parts.push("1 already in your library");
+  if (duplicates > 1) parts.push(`${duplicates} already in your library`);
+  if (errors.length === 1) parts.push("1 could not be added");
+  if (errors.length > 1) parts.push(`${errors.length} could not be added`);
+
+  if (parts.length === 0) return null;
+
+  const lines: string[] = [parts.join(" · ") + "."];
+  if (entryPoint === "share_to_leaf" && (added > 0 || duplicates > 0) && errors.length === 0) {
+    lines.push("Shared to Leaf. The original file stays where it is.");
+  } else if (entryPoint === "share_to_leaf" && (added > 0 || duplicates > 0)) {
+    lines.push("Shared to Leaf. The original files stay where they are.");
+  }
+  for (const err of errors) {
+    lines.push(err);
+  }
+  return { tone: errors.length > 0 ? "error" : "info", lines };
+}
+
+function isPromptOutcome(outcome: AndroidImportItem["outcome"]): boolean {
+  return (
+    outcome === "needs_replacement_confirmation" ||
+    outcome === "needs_package_conflict_choice" ||
+    outcome === "needs_persistent_pick"
+  );
 }
 
 function LeafMark(): JSX.Element {
@@ -150,6 +223,42 @@ function FallbackCover({ title, author, className }: { title: string; author: st
       </div>
     </div>
   );
+}
+
+function BookCover({
+  book,
+  className,
+  coverUrls,
+  onCoverResolved,
+}: {
+  book: AndroidLibraryBook;
+  className?: string;
+  coverUrls: Record<string, string | null | undefined>;
+  onCoverResolved: (key: string, url: string | null) => void;
+}): JSX.Element {
+  const key = `${book.id}:${book.accessGeneration}`;
+  const cached = coverUrls[key];
+  const [broken, setBroken] = useState(false);
+
+  useEffect(() => {
+    setBroken(false);
+  }, [key]);
+
+  const showImage = book.hasCover && typeof cached === "string" && cached.length > 0 && !broken;
+  if (showImage) {
+    return (
+      <img
+        className={["book-cover-img", className].filter(Boolean).join(" ")}
+        src={cached}
+        alt=""
+        onError={() => {
+          setBroken(true);
+          onCoverResolved(key, null);
+        }}
+      />
+    );
+  }
+  return <FallbackCover title={book.title} author={book.author} className={className} />;
 }
 
 function ModalShell({
@@ -231,10 +340,14 @@ function BookCard({
   book,
   onOpen,
   onMore,
+  coverUrls,
+  onCoverResolved,
 }: {
   book: AndroidLibraryBook;
   onOpen: (book: AndroidLibraryBook) => void;
   onMore: (book: AndroidLibraryBook, trigger: HTMLButtonElement) => void;
+  coverUrls: Record<string, string | null | undefined>;
+  onCoverResolved: (key: string, url: string | null) => void;
 }): JSX.Element {
   const pct = formatProgressPercent(book.progress);
   const state = getBookReadingState(book.progress);
@@ -244,7 +357,7 @@ function BookCard({
     <article className="book-card" data-book-id={book.id}>
       <button type="button" className="book-card-open" onClick={() => onOpen(book)} aria-label={`Open ${book.title}`}>
         <div className="book-cover-wrap">
-          <FallbackCover title={book.title} author={book.author} />
+          <BookCover book={book} coverUrls={coverUrls} onCoverResolved={onCoverResolved} />
         </div>
         <div className="book-card-body">
           <h3 className="book-title">{book.title}</h3>
@@ -285,7 +398,6 @@ export function LeafApp({ bridge, onRegisterBackHandler }: LeafAppProps): JSX.El
   const [filter, setFilter] = useState<ReadingStateFilter>("all");
   const [detailsBookId, setDetailsBookId] = useState<string | null>(null);
   const [confirmRemoveBookId, setConfirmRemoveBookId] = useState<string | null>(null);
-  const [showAddBook, setShowAddBook] = useState(false);
   const [activeSession, setActiveSession] = useState<AndroidOpenSessionResponse | null>(null);
   const [activeBook, setActiveBook] = useState<AndroidLibraryBook | null>(null);
   const [readerError, setReaderError] = useState<string | null>(null);
@@ -294,16 +406,32 @@ export function LeafApp({ bridge, onRegisterBackHandler }: LeafAppProps): JSX.El
   const [diagnosticsOpen, setDiagnosticsOpen] = useState(false);
   const [verifyResult, setVerifyResult] = useState<VerifyResult>({ message: "Not run.", state: "idle" });
 
+  const [coverUrls, setCoverUrls] = useState<Record<string, string | null | undefined>>({});
+  const [importBanner, setImportBanner] = useState<ImportBanner>(null);
+  const [importNotice, setImportNotice] = useState<string | null>(null);
+  const [isImporting, setIsImporting] = useState(false);
+  const [importPrompts, setImportPrompts] = useState<ImportPrompt[]>([]);
+  const [isResolvingPrompt, setIsResolvingPrompt] = useState(false);
+
   const detailsTriggerRef = useRef<HTMLElement | null>(null);
+  const importPromptTriggerRef = useRef<HTMLElement | null>(null);
   const addBookTriggerRef = useRef<HTMLElement | null>(null);
   const removeTriggerRef = useRef<HTMLButtonElement | null>(null);
   const confirmCancelRef = useRef<HTMLButtonElement | null>(null);
-  const addBookCloseRef = useRef<HTMLButtonElement | null>(null);
+  const conflictCancelRef = useRef<HTMLButtonElement | null>(null);
+  const recoverCancelRef = useRef<HTMLButtonElement | null>(null);
   const mainContentRef = useRef<HTMLElement | null>(null);
   const activeSessionRef = useRef<AndroidOpenSessionResponse | null>(null);
   const openRequestSeqRef = useRef(0);
   const removingRef = useRef(false);
-  const pendingFocusRestoreRef = useRef<"after_remove" | "details_trigger" | "add_book_trigger" | null>(null);
+  const pickInFlightRef = useRef(false);
+  const consumeInFlightRef = useRef(false);
+  const coverFetchesRef = useRef<Set<string>>(new Set());
+  const pendingFocusRestoreRef = useRef<
+    "after_remove" | "details_trigger" | "add_book_trigger" | "import_prompt_trigger" | null
+  >(null);
+
+  const activeImportPrompt = importPrompts[0] ?? null;
 
   const focusConnectedOrFallback = useCallback((preferred: HTMLElement | null) => {
     if (preferred && preferred.isConnected && typeof preferred.focus === "function") {
@@ -324,6 +452,32 @@ export function LeafApp({ bridge, onRegisterBackHandler }: LeafAppProps): JSX.El
     container?.focus();
   }, []);
 
+  const refreshLibrary = useCallback(async () => {
+    const [libraryRes, launchRes] = await Promise.all([bridge.listLibrary(), bridge.getLaunchState()]);
+    if (libraryRes.ok) {
+      setBooks(libraryRes.value);
+      const validKeys = new Set(libraryRes.value.map((book) => `${book.id}:${book.accessGeneration}`));
+      setCoverUrls((prev) => {
+        let changed = false;
+        const next: Record<string, string | null | undefined> = {};
+        for (const [key, value] of Object.entries(prev)) {
+          if (validKeys.has(key)) {
+            next[key] = value;
+          } else {
+            changed = true;
+          }
+        }
+        if (!changed && Object.keys(next).length === Object.keys(prev).length) return prev;
+        return next;
+      });
+      for (const key of Array.from(coverFetchesRef.current)) {
+        if (!validKeys.has(key)) coverFetchesRef.current.delete(key);
+      }
+    }
+    if (launchRes.ok) setLaunch(launchRes.value);
+    return { libraryRes, launchRes };
+  }, [bridge]);
+
   const refreshAll = useCallback(async () => {
     const [launchRes, libraryRes, settingsRes, fontsRes, guardRes] = await Promise.all([
       bridge.getLaunchState(),
@@ -333,41 +487,22 @@ export function LeafApp({ bridge, onRegisterBackHandler }: LeafAppProps): JSX.El
       bridge.getGuardStats(),
     ]);
     if (launchRes.ok) setLaunch(launchRes.value);
-    if (libraryRes.ok) setBooks(libraryRes.value);
+    if (libraryRes.ok) {
+      setBooks(libraryRes.value);
+      const validKeys = new Set(libraryRes.value.map((book) => `${book.id}:${book.accessGeneration}`));
+      setCoverUrls((prev) => {
+        const next: Record<string, string | null | undefined> = {};
+        for (const [key, value] of Object.entries(prev)) {
+          if (validKeys.has(key)) next[key] = value;
+        }
+        return next;
+      });
+    }
     if (settingsRes.ok) setSettings(settingsRes.value);
     if (fontsRes.ok) setFonts(fontsRes.value);
     if (guardRes.ok) setGuard(guardRes.value);
     return { launchRes, libraryRes };
   }, [bridge]);
-
-  useEffect(() => {
-    let mounted = true;
-    void (async () => {
-      setIsLoading(true);
-      await refreshAll();
-      if (!mounted) return;
-      // Cold launch always opens Library (A07 acceptance criterion).
-      setActiveTab("library");
-      setLastBrowseTab("library");
-      setIsLoading(false);
-    })();
-    return () => {
-      mounted = false;
-    };
-  }, [refreshAll]);
-
-  const sortedBooks = useMemo(() => sortBooksByMostRecentlyOpened(books), [books]);
-  const counts = useMemo(() => countBooksByFilter(books), [books]);
-  const visibleBooks = useMemo(() => filterBooks(books, filter), [books, filter]);
-  const continueBook = useMemo(() => getContinueReadingBook(books), [books]);
-  const recentBooks = useMemo(() => sortedBooks.slice(0, 6), [sortedBooks]);
-  const detailsBook = useMemo(() => (detailsBookId ? books.find((book) => book.id === detailsBookId) ?? null : null), [books, detailsBookId]);
-  const confirmBook = useMemo(() => (confirmRemoveBookId ? books.find((book) => book.id === confirmRemoveBookId) ?? null : null), [books, confirmRemoveBookId]);
-
-  const goToTab = useCallback((tab: Tab) => {
-    setActiveTab(tab);
-    if (tab === "home" || tab === "library") setLastBrowseTab(tab);
-  }, []);
 
   const openBook = useCallback(async (book: AndroidLibraryBook) => {
     const seq = ++openRequestSeqRef.current;
@@ -403,14 +538,182 @@ export function LeafApp({ bridge, onRegisterBackHandler }: LeafAppProps): JSX.El
     }
   }, [bridge]);
 
-  const openAddBook = useCallback((trigger: HTMLElement | null) => {
-    addBookTriggerRef.current = trigger;
-    setShowAddBook(true);
-  }, []);
+  const pendingOpenAfterPromptsRef = useRef<AndroidLibraryBook | null>(null);
 
-  const closeAddBook = useCallback(() => {
-    pendingFocusRestoreRef.current = "add_book_trigger";
-    setShowAddBook(false);
+  const processImportItems = useCallback(async (items: AndroidImportItem[], entryPoint: AndroidImportEntryPoint) => {
+    if (items.length === 0) return;
+
+    const succeeded = items.some((item) => item.outcome === "imported" || item.outcome === "duplicate_preserved");
+    if (succeeded) {
+      await refreshLibrary();
+    }
+
+    const prompts: ImportPrompt[] = [];
+    for (const item of items) {
+      if (item.outcome === "needs_replacement_confirmation" || item.outcome === "needs_package_conflict_choice") {
+        prompts.push({ kind: "conflict", item });
+      } else if (item.outcome === "needs_persistent_pick") {
+        prompts.push({ kind: "recover", item, recoveryError: null });
+      }
+    }
+
+    const openItem = items.find((item) => item.shouldOpenReader && item.book && !isPromptOutcome(item.outcome));
+    if (openItem && openItem.book) {
+      if (prompts.length === 0) {
+        await openBook(openItem.book);
+      } else {
+        pendingOpenAfterPromptsRef.current = openItem.book;
+      }
+    } else {
+      const banner = summarizeImportBatch(items, entryPoint);
+      if (banner) {
+        setImportBanner(banner);
+      }
+      if (entryPoint === "share_to_leaf" && (succeeded || items.some((i) => i.outcome !== "cancelled"))) {
+        setActiveTab((prev) => {
+          if (prev === "home" || prev === "library") {
+            setLastBrowseTab(prev);
+            return prev;
+          }
+          setLastBrowseTab("library");
+          return "library";
+        });
+      }
+      // Picker mixed batches: stay in Library (or current browse screen -> Library on import)
+      if (entryPoint === "picker" && (succeeded || items.some((i) => i.outcome === "error"))) {
+        setActiveTab((prev) => {
+          if (prev === "home" || prev === "library") {
+            setLastBrowseTab(prev);
+            return prev;
+          }
+          setLastBrowseTab("library");
+          return "library";
+        });
+      }
+    }
+
+    if (prompts.length > 0) {
+      if (!importPromptTriggerRef.current) {
+        importPromptTriggerRef.current = (document.activeElement as HTMLElement | null) ?? null;
+      }
+      setImportPrompts((prev) => [...prev, ...prompts]);
+    }
+  }, [openBook, refreshLibrary]);
+
+  const handleImportBatchResult = useCallback(async (result: { ok: true; value: AndroidImportBatchResponse } | { ok: false; error: { code: string } }) => {
+    if (!result.ok) {
+      setImportBanner({ tone: "error", lines: [`Couldn't import books (${result.error.code}).`] });
+      return;
+    }
+    if (result.value.cancelled) return;
+    await processImportItems(result.value.items, result.value.entryPoint);
+  }, [processImportItems]);
+
+  const onAddBook = useCallback(async (trigger: HTMLElement | null) => {
+    if (pickInFlightRef.current) return;
+    addBookTriggerRef.current = trigger;
+    importPromptTriggerRef.current = trigger;
+    pickInFlightRef.current = true;
+    setIsImporting(true);
+    setImportNotice(null);
+    try {
+      const result = await bridge.pickBooks();
+      await handleImportBatchResult(result);
+    } finally {
+      pickInFlightRef.current = false;
+      setIsImporting(false);
+    }
+  }, [bridge, handleImportBatchResult]);
+
+  const consumePendingQueuedRef = useRef(false);
+
+  const consumePendingImports = useCallback(async () => {
+    if (consumeInFlightRef.current) {
+      consumePendingQueuedRef.current = true;
+      return;
+    }
+    consumeInFlightRef.current = true;
+    try {
+      do {
+        consumePendingQueuedRef.current = false;
+        const result = await bridge.consumePendingImports();
+        if (!result.ok) {
+          // Silent on background consume failure to avoid noisy startup; picker path reports errors.
+          continue;
+        }
+        if (result.value.cancelled || result.value.items.length === 0) continue;
+        await processImportItems(result.value.items, result.value.entryPoint);
+      } while (consumePendingQueuedRef.current);
+    } finally {
+      consumeInFlightRef.current = false;
+    }
+  }, [bridge, processImportItems]);
+
+  useEffect(() => {
+    let mounted = true;
+    void (async () => {
+      setIsLoading(true);
+      await refreshAll();
+      if (!mounted) return;
+      setActiveTab("library");
+      setLastBrowseTab("library");
+      setIsLoading(false);
+      await consumePendingImports();
+    })();
+    return () => {
+      mounted = false;
+    };
+  }, [consumePendingImports, refreshAll]);
+
+  useEffect(() => {
+    const onFocus = () => { void consumePendingImports(); };
+    const onPendingImports = () => { void consumePendingImports(); };
+    const onVisibility = () => {
+      if (document.visibilityState === "visible") {
+        void consumePendingImports();
+      }
+    };
+    window.addEventListener("focus", onFocus);
+    window.addEventListener("leaf-pending-imports", onPendingImports);
+    document.addEventListener("visibilitychange", onVisibility);
+    return () => {
+      window.removeEventListener("focus", onFocus);
+      window.removeEventListener("leaf-pending-imports", onPendingImports);
+      document.removeEventListener("visibilitychange", onVisibility);
+    };
+  }, [consumePendingImports]);
+
+  // Cover fetching for visible books
+  useEffect(() => {
+    const wanted = books.filter((book) => book.hasCover);
+    for (const book of wanted) {
+      const key = `${book.id}:${book.accessGeneration}`;
+      if (coverUrls[key] !== undefined) continue;
+      if (coverFetchesRef.current.has(key)) continue;
+      coverFetchesRef.current.add(key);
+      void (async () => {
+        const result = await bridge.getBookCover({ bookId: book.id });
+        if (!result.ok) {
+          setCoverUrls((prev) => (prev[key] !== undefined ? prev : { ...prev, [key]: null }));
+          return;
+        }
+        const url = result.value.dataUrl;
+        setCoverUrls((prev) => ({ ...prev, [key]: url }));
+      })();
+    }
+  }, [books, bridge, coverUrls]);
+
+  const sortedBooks = useMemo(() => sortBooksByMostRecentlyOpened(books), [books]);
+  const counts = useMemo(() => countBooksByFilter(books), [books]);
+  const visibleBooks = useMemo(() => filterBooks(books, filter), [books, filter]);
+  const continueBook = useMemo(() => getContinueReadingBook(books), [books]);
+  const recentBooks = useMemo(() => sortedBooks.slice(0, 6), [sortedBooks]);
+  const detailsBook = useMemo(() => (detailsBookId ? books.find((book) => book.id === detailsBookId) ?? null : null), [books, detailsBookId]);
+  const confirmBook = useMemo(() => (confirmRemoveBookId ? books.find((book) => book.id === confirmRemoveBookId) ?? null : null), [books, confirmRemoveBookId]);
+
+  const goToTab = useCallback((tab: Tab) => {
+    setActiveTab(tab);
+    if (tab === "home" || tab === "library") setLastBrowseTab(tab);
   }, []);
 
   const closeDetails = useCallback(() => {
@@ -422,17 +725,202 @@ export function LeafApp({ bridge, onRegisterBackHandler }: LeafAppProps): JSX.El
     setConfirmRemoveBookId(null);
   }, []);
 
+  const dismissImportBanner = useCallback(() => {
+    setImportBanner(null);
+    setImportNotice(null);
+  }, []);
+
+  const closeImportPrompt = useCallback((restoreFocus: boolean) => {
+    setImportPrompts((prev) => prev.slice(1));
+    if (restoreFocus) {
+      pendingFocusRestoreRef.current = "import_prompt_trigger";
+    }
+  }, []);
+
+  const onCancelImportPrompt = useCallback(async () => {
+    if (!activeImportPrompt || isResolvingPrompt) return;
+    const token = activeImportPrompt.item.pendingToken;
+    if (token) {
+      setIsResolvingPrompt(true);
+      try {
+        await bridge.resolveImportConflict({ pendingToken: token, action: "cancel" });
+      } finally {
+        setIsResolvingPrompt(false);
+      }
+    }
+    pendingOpenAfterPromptsRef.current = null;
+    closeImportPrompt(true);
+  }, [activeImportPrompt, bridge, closeImportPrompt, isResolvingPrompt]);
+
+  const onResolveConflict = useCallback(async (action: "replace" | "add_separately" | "cancel") => {
+    if (!activeImportPrompt || activeImportPrompt.kind !== "conflict" || isResolvingPrompt) return;
+    const token = activeImportPrompt.item.pendingToken;
+    if (!token) {
+      closeImportPrompt(true);
+      return;
+    }
+    if (action === "cancel") {
+      await onCancelImportPrompt();
+      return;
+    }
+    setIsResolvingPrompt(true);
+    try {
+      const result = await bridge.resolveImportConflict({ pendingToken: token, action });
+      if (!result.ok) {
+        setImportBanner({ tone: "error", lines: [`Couldn't resolve the import (${result.error.code}).`] });
+        closeImportPrompt(true);
+        return;
+      }
+      const resolved = result.value;
+      if (resolved.outcome === "imported" || resolved.outcome === "duplicate_preserved") {
+        await refreshLibrary();
+        if (resolved.locatorReset) {
+          setImportNotice("The original file changed. Reading position was reset to the beginning.");
+        }
+        if (action === "replace") {
+          const replacedId = activeImportPrompt.item.existingBookId ?? resolved.book?.id ?? null;
+          if (replacedId && activeBook?.id === replacedId) {
+            activeSessionRef.current = null;
+            setActiveSession(null);
+            setActiveBook(null);
+            setReaderError(null);
+          }
+        }
+        if (resolved.shouldOpenReader && resolved.book) {
+          pendingOpenAfterPromptsRef.current = null;
+          closeImportPrompt(false);
+          // Restore focus target will be handled by reader view shift; clear trigger.
+          importPromptTriggerRef.current = null;
+          await openBook(resolved.book);
+          return;
+        }
+        // Share-to-leaf / picker success: stay on library.
+        if (resolved.book && !resolved.shouldOpenReader) {
+          setImportBanner({ tone: "info", lines: [`"${resolved.book.title}" is ready in your library.`] });
+          setActiveTab((prev) => (prev === "reader" ? "library" : prev));
+        }
+      } else if (resolved.outcome === "error") {
+        setImportBanner({ tone: "error", lines: [friendlyImportError(resolved)] });
+      } else if (isPromptOutcome(resolved.outcome)) {
+        // Should not normally happen; queue it.
+        setImportPrompts((prev) => {
+          const rest = prev.slice(1);
+          const next: ImportPrompt = resolved.outcome === "needs_persistent_pick"
+            ? { kind: "recover", item: resolved, recoveryError: null }
+            : { kind: "conflict", item: resolved };
+          return [next, ...rest];
+        });
+        return;
+      }
+
+      const rest = importPrompts.slice(1);
+      closeImportPrompt(rest.length === 0);
+      if (rest.length === 0 && pendingOpenAfterPromptsRef.current) {
+        const book = pendingOpenAfterPromptsRef.current;
+        pendingOpenAfterPromptsRef.current = null;
+        await openBook(book);
+      }
+    } finally {
+      setIsResolvingPrompt(false);
+    }
+  }, [activeBook?.id, activeImportPrompt, bridge, closeImportPrompt, importPrompts, isResolvingPrompt, onCancelImportPrompt, openBook, refreshLibrary]);
+
+  const onRecoverTemporaryGrant = useCallback(async () => {
+    if (!activeImportPrompt || activeImportPrompt.kind !== "recover" || isResolvingPrompt) return;
+    const token = activeImportPrompt.item.pendingToken;
+    if (!token) {
+      closeImportPrompt(true);
+      return;
+    }
+    setIsResolvingPrompt(true);
+    try {
+      const result = await bridge.recoverTemporaryGrant({ pendingToken: token });
+      if (!result.ok) {
+        setImportPrompts((prev) => {
+          if (prev.length === 0) return prev;
+          const current = prev[0];
+          if (!current || current.kind !== "recover") return prev;
+          const next: ImportPrompt = { ...current, recoveryError: `Couldn't check that file (${result.error.code}). Try again.` };
+          return [next, ...prev.slice(1)];
+        });
+        return;
+      }
+      if (result.value.cancelled) {
+        // User cancelled the picker - keep the prompt open so they can retry or cancel cleanly.
+        return;
+      }
+      const item = result.value.item;
+      if (!item) {
+        setImportPrompts((prev) => {
+          if (prev.length === 0) return prev;
+          const current = prev[0];
+          if (!current || current.kind !== "recover") return prev;
+          return [{ ...current, recoveryError: "Leaf couldn't finish linking that file. Try again." }, ...prev.slice(1)];
+        });
+        return;
+      }
+      if (item.outcome === "error") {
+        const msg = item.errorCode === "SOURCE_CHANGED"
+          ? "That file doesn't match the book Leaf was asked to keep. Pick the saved original EPUB, or cancel."
+          : friendlyImportError(item);
+        setImportPrompts((prev) => {
+          if (prev.length === 0) return prev;
+          const current = prev[0];
+          if (!current || current.kind !== "recover") return prev;
+          return [{ ...current, recoveryError: msg }, ...prev.slice(1)];
+        });
+        return;
+      }
+      if (item.outcome === "imported" || item.outcome === "duplicate_preserved") {
+        await refreshLibrary();
+        const rest = importPrompts.slice(1);
+        closeImportPrompt(rest.length === 0);
+        if (item.shouldOpenReader && item.book) {
+          pendingOpenAfterPromptsRef.current = null;
+          importPromptTriggerRef.current = null;
+          await openBook(item.book);
+          return;
+        }
+        if (item.book) {
+          setImportBanner({ tone: "info", lines: [`"${item.book.title}" is ready in your library. The original file stays where it is.`] });
+        }
+        setActiveTab((prev) => (prev === "reader" ? "library" : prev));
+        if (rest.length === 0 && pendingOpenAfterPromptsRef.current) {
+          const book = pendingOpenAfterPromptsRef.current;
+          pendingOpenAfterPromptsRef.current = null;
+          await openBook(book);
+        }
+        return;
+      }
+      if (isPromptOutcome(item.outcome)) {
+        // e.g. needs conflict choice after recovery
+        setImportPrompts((prev) => {
+          const rest = prev.slice(1);
+          const next: ImportPrompt = item.outcome === "needs_persistent_pick"
+            ? { kind: "recover", item, recoveryError: null }
+            : { kind: "conflict", item };
+          return [next, ...rest];
+        });
+        return;
+      }
+      // cancelled or other
+      closeImportPrompt(importPrompts.length <= 1);
+    } finally {
+      setIsResolvingPrompt(false);
+    }
+  }, [activeImportPrompt, bridge, closeImportPrompt, importPrompts, isResolvingPrompt, openBook, refreshLibrary]);
+
   const handleBack = useCallback((): boolean => {
     if (confirmRemoveBookId) {
       closeConfirmRemove();
       return true;
     }
-    if (detailsBookId) {
-      closeDetails();
+    if (activeImportPrompt) {
+      void onCancelImportPrompt();
       return true;
     }
-    if (showAddBook) {
-      closeAddBook();
+    if (detailsBookId) {
+      closeDetails();
       return true;
     }
     if (activeTab === "reader") {
@@ -445,7 +933,7 @@ export function LeafApp({ bridge, onRegisterBackHandler }: LeafAppProps): JSX.El
       return true;
     }
     return false;
-  }, [activeTab, closeAddBook, closeConfirmRemove, closeDetails, confirmRemoveBookId, detailsBookId, lastBrowseTab, showAddBook]);
+  }, [activeImportPrompt, activeTab, closeConfirmRemove, closeDetails, confirmRemoveBookId, detailsBookId, lastBrowseTab, onCancelImportPrompt]);
 
   useEffect(() => {
     if (!onRegisterBackHandler) return;
@@ -461,7 +949,7 @@ export function LeafApp({ bridge, onRegisterBackHandler }: LeafAppProps): JSX.El
   }, [handleBack]);
 
   useEffect(() => {
-    if (confirmRemoveBookId || detailsBookId || showAddBook) {
+    if (confirmRemoveBookId || detailsBookId || activeImportPrompt) {
       return;
     }
     const mode = pendingFocusRestoreRef.current;
@@ -473,10 +961,12 @@ export function LeafApp({ bridge, onRegisterBackHandler }: LeafAppProps): JSX.El
       focusConnectedOrFallback(addBookTriggerRef.current);
     } else if (mode === "details_trigger") {
       focusConnectedOrFallback(detailsTriggerRef.current);
+    } else if (mode === "import_prompt_trigger") {
+      focusConnectedOrFallback(importPromptTriggerRef.current ?? addBookTriggerRef.current);
     } else if (mode === "after_remove") {
       focusConnectedOrFallback(null);
     }
-  }, [books, confirmRemoveBookId, detailsBookId, focusConnectedOrFallback, showAddBook]);
+  }, [activeImportPrompt, books, confirmRemoveBookId, detailsBookId, focusConnectedOrFallback]);
 
   useEffect(() => {
     if (detailsBookId && !books.some((book) => book.id === detailsBookId)) {
@@ -503,7 +993,17 @@ export function LeafApp({ bridge, onRegisterBackHandler }: LeafAppProps): JSX.El
         setConfirmRemoveBookId(null);
         setDetailsBookId(null);
         const libraryRes = await bridge.listLibrary();
-        if (libraryRes.ok) setBooks(libraryRes.value);
+        if (libraryRes.ok) {
+          setBooks(libraryRes.value);
+          const validKeys = new Set(libraryRes.value.map((book) => `${book.id}:${book.accessGeneration}`));
+          setCoverUrls((prev) => {
+            const next: Record<string, string | null | undefined> = {};
+            for (const [key, value] of Object.entries(prev)) {
+              if (validKeys.has(key)) next[key] = value;
+            }
+            return next;
+          });
+        }
         if (activeBook?.id === bookId) {
           activeSessionRef.current = null;
           setActiveSession(null);
@@ -591,6 +1091,10 @@ export function LeafApp({ bridge, onRegisterBackHandler }: LeafAppProps): JSX.El
   const browseLabel = lastBrowseTab === "home" ? "Home" : "Library";
   const currentBookForReader = activeBook;
 
+  const onCoverResolved = useCallback((key: string, url: string | null) => {
+    setCoverUrls((prev) => ({ ...prev, [key]: url }));
+  }, []);
+
   return (
     <div className="app-shell">
       <aside className="side-rail" aria-label="Primary">
@@ -628,15 +1132,30 @@ export function LeafApp({ bridge, onRegisterBackHandler }: LeafAppProps): JSX.El
           </div>
           <div className="topbar-actions">
             {(activeTab === "home" || activeTab === "library") ? (
-              <button type="button" className="btn-primary header-add-btn" onClick={(event) => openAddBook(event.currentTarget)}>
+              <button type="button" className="btn-primary header-add-btn" onClick={(event) => { void onAddBook(event.currentTarget); }} disabled={isImporting} aria-busy={isImporting}>
                 <svg className="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14" /></svg>
-                <span>Add book</span>
+                <span>{isImporting ? "Adding…" : "Add book"}</span>
               </button>
             ) : null}
           </div>
         </header>
 
         <main className="content" id="main-content" tabIndex={-1} ref={mainContentRef}>
+          {importBanner ? (
+            <div className={["import-banner", importBanner.tone === "error" ? "is-error" : "is-info"].join(" ")} role="status" aria-live="polite">
+              <div className="import-banner-lines">
+                {importBanner.lines.map((line, index) => (
+                  <p key={index} className="import-banner-line">{line}</p>
+                ))}
+              </div>
+              <button type="button" className="btn-ghost import-banner-dismiss" onClick={dismissImportBanner} aria-label="Dismiss import message">Dismiss</button>
+            </div>
+          ) : null}
+
+          {importNotice ? (
+            <div className="inline-error" role="status" aria-live="polite">{importNotice}</div>
+          ) : null}
+
           {readerError && activeTab !== "reader" ? (
             <div className="inline-error" role="status" aria-live="polite">{readerError}</div>
           ) : null}
@@ -650,9 +1169,9 @@ export function LeafApp({ bridge, onRegisterBackHandler }: LeafAppProps): JSX.El
                   <p className="empty-kicker">Your shelf</p>
                   <h2 id="home-empty-title" className="empty-title">A quiet place for your books</h2>
                   <p className="empty-copy">Add an EPUB you already have on this device. Leaf keeps the original file where it is and remembers your place locally.</p>
-                  <button type="button" className="btn-primary" onClick={(event) => openAddBook(event.currentTarget)}>
+                  <button type="button" className="btn-primary" onClick={(event) => { void onAddBook(event.currentTarget); }} disabled={isImporting}>
                     <svg className="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14" /></svg>
-                    <span>Add book</span>
+                    <span>{isImporting ? "Adding…" : "Add book"}</span>
                   </button>
                 </section>
               ) : null}
@@ -660,7 +1179,7 @@ export function LeafApp({ bridge, onRegisterBackHandler }: LeafAppProps): JSX.El
               {!isLoading && continueBook ? (
                 <section className="continue-card" aria-labelledby="continue-reading-title">
                   <div className="continue-cover-wrap">
-                    <FallbackCover title={continueBook.title} author={continueBook.author} className="continue-cover" />
+                    <BookCover book={continueBook} coverUrls={coverUrls} onCoverResolved={onCoverResolved} className="continue-cover" />
                   </div>
                   <div className="continue-body">
                     <p className="continue-kicker">Continue reading</p>
@@ -697,6 +1216,8 @@ export function LeafApp({ bridge, onRegisterBackHandler }: LeafAppProps): JSX.El
                       <BookCard
                         key={book.id}
                         book={book}
+                        coverUrls={coverUrls}
+                        onCoverResolved={onCoverResolved}
                         onOpen={(item) => { void openBook(item); }}
                         onMore={(item, trigger) => { detailsTriggerRef.current = trigger; setDetailsBookId(item.id); }}
                       />
@@ -741,9 +1262,9 @@ export function LeafApp({ bridge, onRegisterBackHandler }: LeafAppProps): JSX.El
                   <p className="empty-kicker">Empty shelf</p>
                   <h2 id="library-empty-title" className="empty-title">No books in Leaf yet</h2>
                   <p className="empty-copy">Add an EPUB from your device. Leaf will keep a local reading entry and leave the original file untouched in its folder.</p>
-                  <button type="button" className="btn-primary" onClick={(event) => openAddBook(event.currentTarget)}>
+                  <button type="button" className="btn-primary" onClick={(event) => { void onAddBook(event.currentTarget); }} disabled={isImporting}>
                     <svg className="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14" /></svg>
-                    <span>Add book</span>
+                    <span>{isImporting ? "Adding…" : "Add book"}</span>
                   </button>
                 </section>
               ) : null}
@@ -763,6 +1284,8 @@ export function LeafApp({ bridge, onRegisterBackHandler }: LeafAppProps): JSX.El
                     <BookCard
                       key={book.id}
                       book={book}
+                      coverUrls={coverUrls}
+                      onCoverResolved={onCoverResolved}
                       onOpen={(item) => { void openBook(item); }}
                       onMore={(item, trigger) => { detailsTriggerRef.current = trigger; setDetailsBookId(item.id); }}
                     />
@@ -771,6 +1294,7 @@ export function LeafApp({ bridge, onRegisterBackHandler }: LeafAppProps): JSX.El
               ) : null}
             </div>
           ) : null}
+
           {activeTab === "reader" ? (
             <div className="view-reader">
               {activeSession && currentBookForReader ? (
@@ -927,7 +1451,7 @@ export function LeafApp({ bridge, onRegisterBackHandler }: LeafAppProps): JSX.El
       </nav>
 
       {showFab ? (
-        <button type="button" className="fab-add" aria-label="Add book" onClick={(event) => openAddBook(event.currentTarget)}>
+        <button type="button" className="fab-add" aria-label="Add book" onClick={(event) => { void onAddBook(event.currentTarget); }} disabled={isImporting} aria-busy={isImporting}>
           <svg className="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14" /></svg>
         </button>
       ) : null}
@@ -948,6 +1472,64 @@ export function LeafApp({ bridge, onRegisterBackHandler }: LeafAppProps): JSX.El
             <button type="button" className="btn-danger" onClick={() => { void onConfirmRemove(); }} disabled={isRemoving}>Remove from Leaf</button>
           </div>
         </ModalShell>
+      ) : activeImportPrompt?.kind === "conflict" ? (
+        <ModalShell
+          title={activeImportPrompt.item.outcome === "needs_package_conflict_choice" ? "Different file, same book" : "Replace this book?"}
+          labelledBy="import-conflict-title"
+          onClose={() => { void onCancelImportPrompt(); }}
+          initialFocusRef={conflictCancelRef}
+          dialogClassName="import-conflict-dialog"
+        >
+          <p className="confirm-copy">
+            {activeImportPrompt.item.outcome === "needs_package_conflict_choice"
+              ? "This EPUB looks like the same book as one already in your library, but it’s a different file."
+              : "A different version of this file is already in your library."}
+          </p>
+          <dl className="import-conflict-details">
+            <div>
+              <dt>In your library</dt>
+              <dd>{activeImportPrompt.item.existingTitle ?? "Existing book"}</dd>
+            </div>
+            <div>
+              <dt>Selected file</dt>
+              <dd>{activeImportPrompt.item.candidateTitle ?? "Selected EPUB"}</dd>
+            </div>
+          </dl>
+          <p className="confirm-copy subtle">
+            {activeImportPrompt.item.outcome === "needs_package_conflict_choice"
+              ? "You can replace the existing entry, keep both as separate library entries, or cancel. The original files stay where they are."
+              : "Replacing keeps one library entry for this file. The original EPUB stays where it is."}
+          </p>
+          <div className="modal-actions">
+            <button ref={conflictCancelRef} type="button" className="btn-secondary" onClick={() => { void onCancelImportPrompt(); }} disabled={isResolvingPrompt}>Cancel</button>
+            {activeImportPrompt.item.canAddSeparately ? (
+              <button type="button" className="btn-secondary" onClick={() => { void onResolveConflict("add_separately"); }} disabled={isResolvingPrompt}>Add separately</button>
+            ) : null}
+            <button type="button" className="btn-primary" onClick={() => { void onResolveConflict("replace"); }} disabled={isResolvingPrompt}>Replace</button>
+          </div>
+        </ModalShell>
+      ) : activeImportPrompt?.kind === "recover" ? (
+        <ModalShell
+          title="Choose the saved file"
+          labelledBy="import-recover-title"
+          onClose={() => { void onCancelImportPrompt(); }}
+          initialFocusRef={recoverCancelRef}
+          dialogClassName="import-recover-dialog"
+        >
+          <p className="confirm-copy">
+            The sending app only shared temporary read access. To keep <strong>{activeImportPrompt.item.candidateTitle ?? "this book"}</strong> in Leaf, choose the saved EPUB file from your device.
+          </p>
+          <p className="confirm-copy subtle">
+            Leaf keeps a reference to the original file. It does not copy the EPUB into the app.
+          </p>
+          {activeImportPrompt.recoveryError ? (
+            <div className="inline-error" role="status" aria-live="polite">{activeImportPrompt.recoveryError}</div>
+          ) : null}
+          <div className="modal-actions">
+            <button ref={recoverCancelRef} type="button" className="btn-secondary" onClick={() => { void onCancelImportPrompt(); }} disabled={isResolvingPrompt}>Cancel</button>
+            <button type="button" className="btn-primary" onClick={() => { void onRecoverTemporaryGrant(); }} disabled={isResolvingPrompt}>Choose saved original</button>
+          </div>
+        </ModalShell>
       ) : detailsBook ? (
         <ModalShell
           title="Book details & actions"
@@ -958,7 +1540,7 @@ export function LeafApp({ bridge, onRegisterBackHandler }: LeafAppProps): JSX.El
         >
           <div className="details-layout">
             <div className="details-cover">
-              <FallbackCover title={detailsBook.title} author={detailsBook.author} />
+              <BookCover book={detailsBook} coverUrls={coverUrls} onCoverResolved={onCoverResolved} />
             </div>
             <div className="details-meta">
               <p className="details-book-title">{detailsBook.title}</p>
@@ -990,24 +1572,6 @@ export function LeafApp({ bridge, onRegisterBackHandler }: LeafAppProps): JSX.El
           {detailsBook.availability !== "readable" ? (
             <p className="details-note">This book can't be opened right now. You can still remove the Leaf entry; the original file stays untouched.</p>
           ) : null}
-        </ModalShell>
-      ) : showAddBook ? (
-        <ModalShell
-          title="Add a book"
-          labelledBy="add-book-title"
-          onClose={closeAddBook}
-          initialFocusRef={addBookCloseRef}
-          dialogClassName="add-book-dialog"
-        >
-          <p className="confirm-copy">
-            Leaf will open Android’s document picker so you can choose an EPUB that’s already on this device. The original file stays in the folder you picked.
-          </p>
-          <p className="confirm-copy subtle">
-            Android document-picker import (<code>ACTION_OPEN_DOCUMENT</code>) connects in the next slice (A08). No sample books are added here.
-          </p>
-          <div className="modal-actions">
-            <button ref={addBookCloseRef} type="button" className="btn-primary" onClick={closeAddBook}>Close</button>
-          </div>
         </ModalShell>
       ) : null}
     </div>

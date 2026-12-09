@@ -5,9 +5,12 @@ import fs from "node:fs";
 import path from "node:path";
 import { LeafApp } from "../android/leaf-app/src/LeafApp";
 import type {
+  AndroidImportBatchResponse,
+  AndroidImportItem,
   AndroidLaunchState,
   AndroidLibraryBook,
   AndroidOpenSessionResponse,
+  AndroidRecoverTemporaryGrantResponse,
   LeafAndroidBridge,
   Settings,
 } from "../android/leaf-app/src/bridge/android-bridge";
@@ -104,9 +107,45 @@ function makeBridge(overrides: Partial<LeafAndroidBridge> & { books?: AndroidLib
     async getGuardStats() {
       return { ok: true, value: { blockedNavigations: 0, blockedResources: 0, blockedDownloads: 0 } };
     },
+    async pickBooks() {
+      return { ok: true, value: { cancelled: true, entryPoint: "picker" as const, items: [] } };
+    },
+    async consumePendingImports() {
+      return { ok: true, value: { cancelled: false, entryPoint: "open_with" as const, items: [] } };
+    },
+    async resolveImportConflict() {
+      return {
+        ok: true,
+        value: {
+          outcome: "cancelled" as const,
+          book: null,
+          shouldOpenReader: false,
+          pendingToken: null,
+          existingBookId: null,
+          existingTitle: null,
+          candidateTitle: null,
+          canAddSeparately: false,
+          locatorReset: false,
+          errorCode: null,
+          message: "Cancelled.",
+        },
+      };
+    },
+    async recoverTemporaryGrant() {
+      return { ok: true, value: { cancelled: true, item: null } };
+    },
+    async getBookCover(request) {
+      return { ok: true, value: { bookId: request.bookId, dataUrl: null } };
+    },
   };
 
   return Object.assign(base, overrides);
+}
+
+async function flush() {
+  await act(async () => {
+    await Promise.resolve();
+  });
 }
 
 async function renderApp(bridge: LeafAndroidBridge) {
@@ -117,12 +156,10 @@ async function renderApp(bridge: LeafAndroidBridge) {
     root.render(React.createElement(LeafApp, { bridge }));
   });
   // allow async bootstrap to settle
-  await act(async () => {
-    await Promise.resolve();
-  });
-  await act(async () => {
-    await Promise.resolve();
-  });
+  await flush();
+  await flush();
+  await flush();
+  await flush();
   return { container, root };
 }
 
@@ -482,12 +519,29 @@ describe("Android shell (A07)", () => {
     expect(emptyAddBtn).toBeTruthy();
     emptyAddBtn.focus();
     await act(async () => { emptyAddBtn.click(); });
+    await act(async () => { await Promise.resolve(); }); await act(async () => { await Promise.resolve(); });
+
+    // A08: Add book now invokes the picker directly (no placeholder dialog). Focus remains on the trigger.
+    expect(bridge.openSessionCalls.length).toBe(0);
+    expect(container.querySelector('[role="dialog"]')).toBeNull();
+    expect(document.activeElement).toBe(emptyAddBtn);
+
+    // Focus trap coverage: open a details dialog from a book card.
+    if (root) await act(async () => { root.unmount(); });
+    container.remove();
+    const books = [makeBook({ id: "11111111-1111-4111-8111-111111111111", title: "Focus Book", author: "Author A", progress: 0.1, lastOpenedAt: 100 })];
+    const bridge2 = makeBridge({ books });
+    ({ container, root } = await renderApp(bridge2));
+    const moreBtn = container.querySelector(".book-more-btn") as HTMLButtonElement;
+    expect(moreBtn).toBeTruthy();
+    moreBtn.focus();
+    await act(async () => { moreBtn.click(); });
     const dialog = container.querySelector('[role="dialog"]') as HTMLElement;
     expect(dialog).not.toBeNull();
     expect(container.querySelectorAll('[role="dialog"]').length).toBe(1);
 
     const focusable = Array.from(dialog.querySelectorAll<HTMLElement>("button:not([disabled])"));
-    expect(focusable.length).toBe(2);
+    expect(focusable.length).toBeGreaterThanOrEqual(2);
     const first = focusable[0]!;
     const last = focusable[focusable.length - 1]!;
 
@@ -505,13 +559,13 @@ describe("Android shell (A07)", () => {
     });
     expect(document.activeElement).toBe(last);
 
-    // Escape closes Add a book and restores focus to triggering button
+    // Escape closes dialog and restores focus to triggering button
     await act(async () => {
       dialog.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }));
     });
     await act(async () => { await Promise.resolve(); });
     expect(container.querySelector('[role="dialog"]')).toBeNull();
-    expect(document.activeElement).toBe(emptyAddBtn);
+    expect(document.activeElement).toBe(moreBtn);
   });
 
   it("responsive CSS contract: tokens, tablet rail/nav/fab rules, 5-col wide grid, title clamp, 48px menu target", () => {
@@ -551,5 +605,470 @@ describe("Android shell (A07)", () => {
 
     // 48px menu target
     expect(css).toMatch(/\.book-more-btn\s*\{[\s\S]*?min-width:\s*48px;[\s\S]*?min-height:\s*48px;[\s\S]*?\}/);
+  });
+});
+
+
+describe("Android shell (A08)", () => {
+  let container: HTMLElement;
+  let root: Root;
+
+  beforeEach(() => {
+    document.body.innerHTML = "";
+  });
+
+  afterEach(async () => {
+    if (root) {
+      await act(async () => {
+        root.unmount();
+      });
+    }
+    if (container?.parentNode) container.parentNode.removeChild(container);
+    document.body.innerHTML = "";
+    vi.restoreAllMocks();
+  });
+
+  it("Add book invokes pickBooks, handles mixed batch with summary/errors, refreshes library, and shows extracted cover image", async () => {
+    const books: AndroidLibraryBook[] = [];
+    const added1 = makeBook({ id: "11111111-1111-4111-8111-111111111111", title: "Imported One", author: "Author A", hasCover: true, lastOpenedAt: 100 });
+    const added2 = makeBook({ id: "22222222-2222-4222-8222-222222222222", title: "Imported Two", author: "Author B", hasCover: false, lastOpenedAt: 200 });
+    const dup = makeBook({ id: "33333333-3333-4333-8333-333333333333", title: "Already There", author: "Author C", hasCover: false, lastOpenedAt: 50 });
+    const pickBooks = vi.fn(async () => {
+      books.push(added1, added2, dup);
+      const value: AndroidImportBatchResponse = {
+        cancelled: false,
+        entryPoint: "picker",
+        items: [
+          { outcome: "imported", book: added1, shouldOpenReader: false, pendingToken: null, existingBookId: null, existingTitle: null, candidateTitle: "Imported One", canAddSeparately: false, locatorReset: false, errorCode: null, message: "Imported." },
+          { outcome: "imported", book: added2, shouldOpenReader: false, pendingToken: null, existingBookId: null, existingTitle: null, candidateTitle: "Imported Two", canAddSeparately: false, locatorReset: false, errorCode: null, message: "Imported." },
+          { outcome: "duplicate_preserved", book: dup, shouldOpenReader: false, pendingToken: null, existingBookId: dup.id, existingTitle: dup.title, candidateTitle: dup.title, canAddSeparately: false, locatorReset: false, errorCode: null, message: "Already in library." },
+          { outcome: "error", book: null, shouldOpenReader: false, pendingToken: null, existingBookId: null, existingTitle: null, candidateTitle: "Broken Book", canAddSeparately: false, locatorReset: false, errorCode: "UNSUPPORTED_EPUB", message: "Unsupported." },
+          { outcome: "error", book: null, shouldOpenReader: false, pendingToken: null, existingBookId: null, existingTitle: null, candidateTitle: "Big Book", canAddSeparately: false, locatorReset: false, errorCode: "QUOTA_EXCEEDED", message: "Too big." },
+        ],
+      };
+      return { ok: true as const, value };
+    });
+    const getBookCover = vi.fn(async (request: { bookId: string }) => ({
+      ok: true as const,
+      value: { bookId: request.bookId, dataUrl: request.bookId === added1.id ? "data:image/png;base64,AAAA" : null },
+    }));
+    const bridge = makeBridge({
+      books,
+      pickBooks,
+      getBookCover,
+      listLibrary: async () => ({ ok: true, value: [...books] }),
+      getLaunchState: async () => ({ ok: true, value: { hasSavedInstanceState: false, coldLaunchOpensLibrary: true, bookCount: books.length } }),
+    });
+
+    ({ container, root } = await renderApp(bridge));
+
+    const addBtn = getButtonByText(container, "Add book");
+    await act(async () => { addBtn.click(); });
+    await act(async () => { await Promise.resolve(); }); await act(async () => { await Promise.resolve(); }); await act(async () => { await Promise.resolve(); }); await act(async () => { await Promise.resolve(); });
+
+    expect(pickBooks).toHaveBeenCalledTimes(1);
+    expect(container.textContent).toContain("Added 2 books");
+    expect(container.textContent).toContain("1 already in your library");
+    expect(container.textContent).toContain("2 could not be added");
+    expect(container.textContent).toContain("isn't a supported EPUB");
+    expect(container.textContent).toContain("local storage is full");
+    expect(container.textContent).not.toContain("content://");
+    expect(container.textContent).not.toContain("/storage/");
+
+    // library refreshed and cover image rendered
+    expect(container.textContent).toContain("Imported One");
+    const imgs = Array.from(container.querySelectorAll("img.book-cover-img")) as HTMLImageElement[];
+    expect(imgs.some((img) => img.getAttribute("src") === "data:image/png;base64,AAAA")).toBe(true);
+
+    // dismiss banner
+    const dismiss = getButtonByText(container, "Dismiss");
+    await act(async () => { dismiss.click(); });
+    expect(container.querySelector(".import-banner")).toBeNull();
+  });
+
+  it("package-ID conflict shows Replace/Add separately/Cancel, replace resets locator, and add separately works", async () => {
+    const existing = makeBook({ id: "11111111-1111-4111-8111-111111111111", title: "Existing Book", author: "Author A", progress: 0.6, lastOpenedAt: 100 });
+    const books: AndroidLibraryBook[] = [existing];
+    const resolveCalls: Array<{ pendingToken: string; action: string }> = [];
+    const replacement = { ...existing, accessGeneration: 2, progress: 0, hasCover: false, lastOpenedAt: 200 };
+
+    const pickBooks = vi.fn(async () => ({
+      ok: true as const,
+      value: {
+        cancelled: false,
+        entryPoint: "picker" as const,
+        items: [
+          {
+            outcome: "needs_package_conflict_choice" as const,
+            book: null,
+            shouldOpenReader: false,
+            pendingToken: "44444444-4444-4444-8444-444444444444",
+            existingBookId: existing.id,
+            existingTitle: existing.title,
+            candidateTitle: "Incoming Book",
+            canAddSeparately: true,
+            locatorReset: false,
+            errorCode: null,
+            message: "Conflict.",
+          },
+        ],
+      },
+    }));
+
+    const resolveImportConflict = vi.fn(async (request: { pendingToken: string; action: "replace" | "add_separately" | "cancel" }) => {
+      resolveCalls.push(request);
+      if (request.action === "replace") {
+        books.splice(0, books.length, replacement);
+        return {
+          ok: true as const,
+          value: {
+            outcome: "imported" as const,
+            book: replacement,
+            shouldOpenReader: false,
+            pendingToken: null,
+            existingBookId: existing.id,
+            existingTitle: existing.title,
+            candidateTitle: "Incoming Book",
+            canAddSeparately: false,
+            locatorReset: true,
+            errorCode: null,
+            message: "Replaced.",
+          },
+        };
+      }
+      if (request.action === "add_separately") {
+        const added = makeBook({ id: "55555555-5555-4555-8555-555555555555", title: "Incoming Book", author: "Author A", progress: 0, lastOpenedAt: 300 });
+        books.push(added);
+        return {
+          ok: true as const,
+          value: {
+            outcome: "imported" as const,
+            book: added,
+            shouldOpenReader: false,
+            pendingToken: null,
+            existingBookId: existing.id,
+            existingTitle: existing.title,
+            candidateTitle: "Incoming Book",
+            canAddSeparately: false,
+            locatorReset: false,
+            errorCode: null,
+            message: "Added separately.",
+          },
+        };
+      }
+      return {
+        ok: true as const,
+        value: {
+          outcome: "cancelled" as const,
+          book: null,
+          shouldOpenReader: false,
+          pendingToken: null,
+          existingBookId: existing.id,
+          existingTitle: existing.title,
+          candidateTitle: "Incoming Book",
+          canAddSeparately: false,
+          locatorReset: false,
+          errorCode: null,
+          message: "Cancelled.",
+        },
+      };
+    });
+
+    const bridge = makeBridge({
+      books,
+      pickBooks,
+      resolveImportConflict,
+      listLibrary: async () => ({ ok: true, value: [...books] }),
+      getLaunchState: async () => ({ ok: true, value: { hasSavedInstanceState: false, coldLaunchOpensLibrary: true, bookCount: books.length } }),
+    });
+    ({ container, root } = await renderApp(bridge));
+
+    // trigger import
+    await act(async () => { getButtonByText(container, "Add book").click(); });
+    await act(async () => { await Promise.resolve(); }); await act(async () => { await Promise.resolve(); }); await act(async () => { await Promise.resolve(); }); await act(async () => { await Promise.resolve(); });
+
+    // one dialog, three choices
+    expect(container.querySelectorAll('[role="dialog"]').length).toBe(1);
+    expect(container.textContent).toContain("Different file, same book");
+    expect(queryButtonByText(container, "Replace")).not.toBeNull();
+    expect(queryButtonByText(container, "Add separately")).not.toBeNull();
+    expect(queryButtonByText(container, "Cancel")).not.toBeNull();
+
+    // Replace
+    await act(async () => { getButtonByText(container, "Replace").click(); });
+    await act(async () => { await Promise.resolve(); }); await act(async () => { await Promise.resolve(); }); await act(async () => { await Promise.resolve(); }); await act(async () => { await Promise.resolve(); });
+
+    expect(resolveCalls[0]).toEqual({ pendingToken: "44444444-4444-4444-8444-444444444444", action: "replace" });
+    expect(container.textContent).toContain("Reading position was reset to the beginning");
+    expect(container.querySelector('[role="dialog"]')).toBeNull();
+
+    // Now test add separately flow
+    if (root) await act(async () => { root.unmount(); });
+    container.remove();
+    const books2: AndroidLibraryBook[] = [makeBook({ id: "11111111-1111-4111-8111-111111111111", title: "Existing Book", author: "Author A", progress: 0.2, lastOpenedAt: 100 })];
+    const resolveCalls2: Array<{ pendingToken: string; action: string }> = [];
+    const bridge2 = makeBridge({
+      books: books2,
+      pickBooks: vi.fn(async () => ({
+        ok: true as const,
+        value: {
+          cancelled: false,
+          entryPoint: "picker" as const,
+          items: [{
+            outcome: "needs_package_conflict_choice" as const,
+            book: null,
+            shouldOpenReader: false,
+            pendingToken: "55555555-5555-4555-8555-555555555555",
+            existingBookId: books2[0].id,
+            existingTitle: "Existing Book",
+            candidateTitle: "Incoming Book",
+            canAddSeparately: true,
+            locatorReset: false,
+            errorCode: null,
+            message: "Conflict.",
+          }],
+        },
+      })),
+      resolveImportConflict: vi.fn(async (request: { pendingToken: string; action: "replace" | "add_separately" | "cancel" }) => {
+        resolveCalls2.push(request);
+        const added = makeBook({ id: "66666666-6666-4666-8666-666666666666", title: "Incoming Book", author: "Author A", progress: 0, lastOpenedAt: 300 });
+        books2.push(added);
+        return { ok: true as const, value: { outcome: "imported" as const, book: added, shouldOpenReader: false, pendingToken: null, existingBookId: books2[0].id, existingTitle: "Existing Book", candidateTitle: "Incoming Book", canAddSeparately: false, locatorReset: false, errorCode: null, message: "Added separately." } };
+      }),
+      listLibrary: async () => ({ ok: true, value: [...books2] }),
+      getLaunchState: async () => ({ ok: true, value: { hasSavedInstanceState: false, coldLaunchOpensLibrary: true, bookCount: books2.length } }),
+    });
+    ({ container, root } = await renderApp(bridge2));
+    await act(async () => { getButtonByText(container, "Add book").click(); });
+    await act(async () => { await Promise.resolve(); }); await act(async () => { await Promise.resolve(); }); await act(async () => { await Promise.resolve(); }); await act(async () => { await Promise.resolve(); });
+    expect(queryButtonByText(container, "Add separately")).not.toBeNull();
+    await act(async () => { getButtonByText(container, "Add separately").click(); });
+    await act(async () => { await Promise.resolve(); }); await act(async () => { await Promise.resolve(); }); await act(async () => { await Promise.resolve(); }); await act(async () => { await Promise.resolve(); });
+    expect(resolveCalls2[0]).toEqual({ pendingToken: "55555555-5555-4555-8555-555555555555", action: "add_separately" });
+    expect(container.textContent).toContain("Incoming Book");
+  });
+
+  it("same-URI changed-bytes conflict hides Add separately and offers only Replace and Cancel", async () => {
+    const existing = makeBook({ id: "11111111-1111-4111-8111-111111111111", title: "Existing Book", author: "Author A", progress: 0.2, lastOpenedAt: 100 });
+    const books: AndroidLibraryBook[] = [existing];
+    const resolveImportConflict = vi.fn(async (request: { pendingToken: string; action: "replace" | "add_separately" | "cancel" }) => ({
+      ok: true as const,
+      value: {
+        outcome: "cancelled" as const,
+        book: null,
+        shouldOpenReader: false,
+        pendingToken: null,
+        existingBookId: existing.id,
+        existingTitle: existing.title,
+        candidateTitle: "Existing Book",
+        canAddSeparately: false,
+        locatorReset: false,
+        errorCode: null,
+        message: "Cancelled.",
+      },
+    }));
+    const bridge = makeBridge({
+      books,
+      pickBooks: vi.fn(async () => ({
+        ok: true as const,
+        value: {
+          cancelled: false,
+          entryPoint: "picker" as const,
+          items: [{
+            outcome: "needs_replacement_confirmation" as const,
+            book: null,
+            shouldOpenReader: false,
+            pendingToken: "77777777-7777-4777-8777-777777777777",
+            existingBookId: existing.id,
+            existingTitle: existing.title,
+            candidateTitle: "Existing Book",
+            canAddSeparately: false,
+            locatorReset: false,
+            errorCode: null,
+            message: "Needs confirmation.",
+          }],
+        },
+      })),
+      resolveImportConflict,
+    });
+
+    ({ container, root } = await renderApp(bridge));
+    await act(async () => { getButtonByText(container, "Add book").click(); });
+    await act(async () => { await Promise.resolve(); }); await act(async () => { await Promise.resolve(); }); await act(async () => { await Promise.resolve(); }); await act(async () => { await Promise.resolve(); });
+
+    expect(container.querySelectorAll('[role="dialog"]').length).toBe(1);
+    expect(container.textContent).toContain("Replace this book?");
+    expect(queryButtonByText(container, "Replace")).not.toBeNull();
+    expect(queryButtonByText(container, "Cancel")).not.toBeNull();
+    expect(queryButtonByText(container, "Add separately")).toBeNull();
+
+    await act(async () => { getButtonByText(container, "Cancel").click(); });
+    await act(async () => { await Promise.resolve(); }); await act(async () => { await Promise.resolve(); }); await act(async () => { await Promise.resolve(); }); await act(async () => { await Promise.resolve(); });
+    expect(resolveImportConflict).toHaveBeenCalledWith({ pendingToken: "77777777-7777-4777-8777-777777777777", action: "cancel" });
+    expect(container.querySelector('[role="dialog"]')).toBeNull();
+  });
+
+  it("OPEN_WITH opens Reader when shouldOpenReader is true; SHARE_TO_LEAF stays in Library with confirmation banner", async () => {
+    const openWithBook = makeBook({ id: "11111111-1111-4111-8111-111111111111", title: "Opened Book", author: "Author A", progress: 0, lastOpenedAt: 100 });
+    const sharedBook = makeBook({ id: "22222222-2222-4222-8222-222222222222", title: "Shared Book", author: "Author B", progress: 0, lastOpenedAt: 200 });
+
+    // OPEN_WITH case
+    const books1: AndroidLibraryBook[] = [openWithBook];
+    const bridge1 = makeBridge({
+      books: books1,
+      consumePendingImports: vi.fn(async () => ({
+        ok: true as const,
+        value: {
+          cancelled: false,
+          entryPoint: "open_with" as const,
+          items: [{
+            outcome: "imported" as const,
+            book: openWithBook,
+            shouldOpenReader: true,
+            pendingToken: null,
+            existingBookId: null,
+            existingTitle: null,
+            candidateTitle: "Opened Book",
+            canAddSeparately: false,
+            locatorReset: false,
+            errorCode: null,
+            message: "Imported.",
+          }],
+        },
+      })),
+    });
+    ({ container, root } = await renderApp(bridge1));
+    await act(async () => { await Promise.resolve(); }); await act(async () => { await Promise.resolve(); }); await act(async () => { await Promise.resolve(); }); await act(async () => { await Promise.resolve(); });
+    expect(text(container.querySelector(".page-title"))).toBe("Reader");
+    expect(container.textContent).toContain("Opened Book");
+
+    // SHARE_TO_LEAF case
+    if (root) await act(async () => { root.unmount(); });
+    container.remove();
+    const books2: AndroidLibraryBook[] = [sharedBook];
+    const bridge2 = makeBridge({
+      books: books2,
+      consumePendingImports: vi.fn(async () => ({
+        ok: true as const,
+        value: {
+          cancelled: false,
+          entryPoint: "share_to_leaf" as const,
+          items: [{
+            outcome: "imported" as const,
+            book: sharedBook,
+            shouldOpenReader: false,
+            pendingToken: null,
+            existingBookId: null,
+            existingTitle: null,
+            candidateTitle: "Shared Book",
+            canAddSeparately: false,
+            locatorReset: false,
+            errorCode: null,
+            message: "Imported.",
+          }],
+        },
+      })),
+    });
+    ({ container, root } = await renderApp(bridge2));
+    await act(async () => { await Promise.resolve(); }); await act(async () => { await Promise.resolve(); }); await act(async () => { await Promise.resolve(); }); await act(async () => { await Promise.resolve(); });
+    expect(text(container.querySelector(".page-title"))).toBe("Library");
+    expect(container.querySelector(".import-banner")).not.toBeNull();
+    expect(container.textContent).toContain("Shared to Leaf");
+  });
+
+  it("temporary-grant recovery shows recovery modal, handles SOURCE_CHANGED, and succeeds on matching pick", async () => {
+    const books: AndroidLibraryBook[] = [];
+    const recoveredBook = makeBook({ id: "88888888-8888-4888-8888-888888888888", title: "Recovered Book", author: "Author R", progress: 0, lastOpenedAt: 500 });
+    let recoverCalls = 0;
+    const recoverTemporaryGrant = vi.fn(async (request: { pendingToken: string }) => {
+      recoverCalls += 1;
+      if (recoverCalls === 1) {
+        const value: AndroidRecoverTemporaryGrantResponse = {
+          cancelled: false,
+          item: {
+            outcome: "error",
+            book: null,
+            shouldOpenReader: false,
+            pendingToken: request.pendingToken,
+            existingBookId: null,
+            existingTitle: null,
+            candidateTitle: "Recovered Book",
+            canAddSeparately: false,
+            locatorReset: false,
+            errorCode: "SOURCE_CHANGED",
+            message: "Wrong file.",
+          },
+        };
+        return { ok: true as const, value };
+      }
+      books.push(recoveredBook);
+      const value: AndroidRecoverTemporaryGrantResponse = {
+        cancelled: false,
+        item: {
+          outcome: "imported",
+          book: recoveredBook,
+          shouldOpenReader: false,
+          pendingToken: null,
+          existingBookId: null,
+          existingTitle: null,
+          candidateTitle: "Recovered Book",
+          canAddSeparately: false,
+          locatorReset: false,
+          errorCode: null,
+          message: "Imported.",
+        },
+      };
+      return { ok: true as const, value };
+    });
+
+    const bridge = makeBridge({
+      books,
+      pickBooks: vi.fn(async () => ({
+        ok: true as const,
+        value: {
+          cancelled: false,
+          entryPoint: "picker" as const,
+          items: [{
+            outcome: "needs_persistent_pick" as const,
+            book: null,
+            shouldOpenReader: false,
+            pendingToken: "99999999-9999-4999-8999-999999999999",
+            existingBookId: null,
+            existingTitle: null,
+            candidateTitle: "Recovered Book",
+            canAddSeparately: false,
+            locatorReset: false,
+            errorCode: null,
+            message: "Needs persistent pick.",
+          }],
+        },
+      })),
+      recoverTemporaryGrant,
+      listLibrary: async () => ({ ok: true, value: [...books] }),
+      getLaunchState: async () => ({ ok: true, value: { hasSavedInstanceState: false, coldLaunchOpensLibrary: true, bookCount: books.length } }),
+    });
+
+    ({ container, root } = await renderApp(bridge));
+    await act(async () => { getButtonByText(container, "Add book").click(); });
+    await act(async () => { await Promise.resolve(); }); await act(async () => { await Promise.resolve(); }); await act(async () => { await Promise.resolve(); }); await act(async () => { await Promise.resolve(); });
+
+    expect(container.querySelectorAll('[role="dialog"]').length).toBe(1);
+    expect(container.textContent).toContain("Choose the saved file");
+    expect(container.textContent).toContain("Recovered Book");
+
+    // wrong file
+    await act(async () => { getButtonByText(container, "Choose saved original").click(); });
+    await act(async () => { await Promise.resolve(); }); await act(async () => { await Promise.resolve(); }); await act(async () => { await Promise.resolve(); }); await act(async () => { await Promise.resolve(); });
+    expect(recoverTemporaryGrant).toHaveBeenCalledWith({ pendingToken: "99999999-9999-4999-8999-999999999999" });
+    expect(container.textContent).toContain("doesn't match the book Leaf was asked to keep");
+    expect(container.querySelector('[role="dialog"]')).not.toBeNull(); // still open
+    expect(container.textContent).not.toContain("Recovered Book is ready"); // not added
+
+    // success
+    await act(async () => { getButtonByText(container, "Choose saved original").click(); });
+    await act(async () => { await Promise.resolve(); }); await act(async () => { await Promise.resolve(); }); await act(async () => { await Promise.resolve(); }); await act(async () => { await Promise.resolve(); });
+    expect(container.querySelector('[role="dialog"]')).toBeNull();
+    expect(container.textContent).toContain("Recovered Book");
+    expect(container.querySelectorAll(".book-card").length).toBe(1);
   });
 });

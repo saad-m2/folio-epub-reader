@@ -1,10 +1,10 @@
-# Leaf Android App (A06–A07 foundation & shell)
+# Leaf Android App (A06–A08 foundation, shell & EPUB entry points)
 
-This folder contains the production Android host and responsive UI shell for Leaf:
+This folder contains the production Android host, responsive UI shell, and guarded EPUB import pipeline for Leaf:
 
-- `src/` + `web/`: Capacitor React 18 web bundle (typed bridge contract, Play Books / ReadEra charcoal-and-sage shell, Home, Library, Reader pick-a-book, Settings)
-- `core-java/`: domain/storage contracts and logic shared by the Android host
-- `android/`: Android host app (Capacitor WebView + typed bridge + dual-DB SQLite store + AndroidX `OnBackPressedCallback`)
+- `src/` + `web/`: Capacitor React 18 web bundle (typed bridge contract, Play Books / ReadEra charcoal-and-sage shell, Home, Library, Reader pick-a-book, Settings, import/conflict/recovery/cover flows)
+- `core-java/`: domain/storage contracts, guarded streaming EPUB validator, image bounds prober, and import/conflict/recovery coordinator
+- `android/`: Android host app (Capacitor WebView + typed bridge + dual-DB SQLite store + no-backup cover store + `ACTION_OPEN_DOCUMENT`/`ACTION_VIEW`/`ACTION_SEND` entry points + AndroidX `OnBackPressedCallback`)
 - `scripts/build-apk.ps1`: offline build + manifest verification
 
 ## What this slice includes
@@ -18,6 +18,10 @@ This folder contains the production Android host and responsive UI shell for Lea
 - Versioned schema migrations (`schema_migrations`, schema version 1)
 - Backup/transfer exclusions and manifest hardening (no `INTERNET`, no storage permissions)
 - Charcoal-and-sage responsive shell (`A07`): phone sticky bottom navigation bar + Add book FAB (`<760dp`), tablet sticky `240px` side rail (`>=760dp`, ending cleanly with Settings), wide 5-column grid & conditional 2-column Home layout (`>=1120dp`), real persisted Home & Library reading-state views (`All`, `Reading`, `To read`, `Finished` derived from progress), separate `48px` card action button opening an accessible focus-trapped Book details sheet with two-step confirmed removal, Reader pick-a-book state, Settings with collapsible Host diagnostics, and Android hardware Back unwinding (`MainActivity` `OnBackPressedCallback` -> `window.__leafHandleBack`).
+- Three source-preserving EPUB entry points & guarded validation (`A08`):
+  - **Add books inside Leaf** (`ACTION_OPEN_DOCUMENT`, multi-select), **Open with Leaf** (`ACTION_VIEW`, `content://`), and **Share to Leaf** (`ACTION_SEND`, `content://`, staying in Library with confirmation per owner decision).
+  - Pre-allocation streaming archive & image validation (`GuardedEpubValidator` + `HeaderImageBoundsProber` + Android `BitmapFactory(inJustDecodeBounds=true)`): enforces provisional archive/entry/expanded/cover bounds, rejects DRM `encryption.xml`, fixed-layout `pre-paginated`, `scripted` items, SMIL/`media-overlay`, XML `DOCTYPE`/`ENTITY`, path traversal, and corrupt archives; keeps originals untouched.
+  - Content-based duplicate preservation/relinking, same-URI changed-bytes replacement confirmation, distinct-URI `packageIdHint` conflict choices (**Replace**, **Add separately**, **Cancel**), temporary-grant recovery (`ACTION_OPEN_DOCUMENT` SHA-256 verification before committing lasting DB rows), versioned no-backup cover keys (`AndroidCoverStore`), and bounded TTL/capacity pending tokens (`ImportCoordinator`).
 
 ## Verification
 

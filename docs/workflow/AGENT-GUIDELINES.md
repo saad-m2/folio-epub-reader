@@ -80,6 +80,8 @@ Use repository documentation as the source of truth for product requirements, ar
 
 ### When the orchestrator is an Antigravity model
 
+> **Temporary owner directive (2026-12-09, active until lifted by the owner):** Do **not** spawn any Antigravity subagents (neither workers nor reviewers). Use **only free OpenCode models** for all subagents until the owner explicitly instructs that Antigravity subagents may be used again.
+
 When the orchestrator runs on an Antigravity model, apply these subagent and quota-order rules (overriding the general Codex escalation rule above unless the owner explicitly authorizes OpenAI/Codex for that session):
 
 - **Do not spawn OpenAI/Codex subagents.** Never delegate workers or reviewers to OpenAI/Codex subscription models.

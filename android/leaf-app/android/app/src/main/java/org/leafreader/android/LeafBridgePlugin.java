@@ -1,20 +1,42 @@
 package org.leafreader.android;
 
+import android.content.ClipData;
+import android.content.Intent;
+import android.graphics.BitmapFactory;
+import android.net.Uri;
+import androidx.activity.result.ActivityResult;
 import com.getcapacitor.Bridge;
 import com.getcapacitor.JSArray;
 import com.getcapacitor.JSObject;
 import com.getcapacitor.Plugin;
 import com.getcapacitor.PluginCall;
 import com.getcapacitor.PluginMethod;
+import com.getcapacitor.annotation.ActivityCallback;
 import com.getcapacitor.annotation.CapacitorPlugin;
+import java.io.IOException;
+import java.io.InputStream;
+import java.util.ArrayList;
 import java.util.Iterator;
 import java.util.List;
 import java.util.Locale;
 import java.util.UUID;
-import org.json.JSONArray;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.TimeUnit;
 import org.json.JSONException;
 import org.json.JSONObject;
 import org.leafreader.android.core.bridge.BridgeRequestValidator;
+import org.leafreader.android.core.epub.BoundedInputSupplier;
+import org.leafreader.android.core.epub.EpubBudgetLimits;
+import org.leafreader.android.core.epub.EpubValidationResult;
+import org.leafreader.android.core.epub.GuardedEpubValidator;
+import org.leafreader.android.core.epub.HeaderImageBoundsProber;
+import org.leafreader.android.core.epub.ImageBoundsProber;
+import org.leafreader.android.core.epub.ValidatedEpub;
+import org.leafreader.android.core.importflow.CoverPersistCallback;
+import org.leafreader.android.core.importflow.ImportCoordinator;
+import org.leafreader.android.core.importflow.ImportEntryPoint;
+import org.leafreader.android.core.importflow.ImportEvaluationOutcome;
 import org.leafreader.android.core.model.AppSettingsRecord;
 import org.leafreader.android.core.model.BookAvailability;
 import org.leafreader.android.core.model.BridgeResult;
@@ -23,36 +45,62 @@ import org.leafreader.android.core.model.LibraryBookRecord;
 import org.leafreader.android.core.model.ReaderSession;
 import org.leafreader.android.core.model.SafeErrorCode;
 import org.leafreader.android.core.store.LeafLibraryService;
+import org.leafreader.android.storage.AndroidCoverStore;
 import org.leafreader.android.storage.SqliteLeafStoreBackend;
 
 @CapacitorPlugin(name = "LeafBridge")
 public class LeafBridgePlugin extends Plugin {
 
+    private static final String ACTION_PICK_BOOKS = "pickBooksResult";
+    private static final String ACTION_RECOVER_TEMP_GRANT = "recoverTemporaryGrantResult";
+
     private final Object lock = new Object();
     private SqliteLeafStoreBackend store;
     private LeafLibraryService libraryService;
+    private ImportCoordinator importCoordinator;
+    private AndroidCoverStore coverStore;
+    private ExecutorService ioExecutor;
 
     @Override
     public void load() {
         synchronized (lock) {
             store = new SqliteLeafStoreBackend(getContext());
             libraryService = new LeafLibraryService(store);
+            coverStore = new AndroidCoverStore(getContext(), EpubBudgetLimits.DEFAULT_MAX_COVER_BYTES);
+            importCoordinator = new ImportCoordinator(libraryService, store);
+            ioExecutor = Executors.newSingleThreadExecutor();
             libraryService.reconcileRestoredRecords(System.currentTimeMillis());
         }
     }
 
     @Override
     protected void handleOnDestroy() {
+        ExecutorService executorToShutdown = null;
         synchronized (lock) {
+            executorToShutdown = ioExecutor;
+            ioExecutor = null;
+            importCoordinator = null;
+            coverStore = null;
+            libraryService = null;
             SqliteLeafStoreBackend toClose = store;
             store = null;
-            libraryService = null;
             if (toClose != null) {
                 try {
                     toClose.close();
                 } catch (RuntimeException ignored) {
                     // Never leak sensitive details to logs.
                 }
+            }
+        }
+        if (executorToShutdown != null) {
+            executorToShutdown.shutdown();
+            try {
+                if (!executorToShutdown.awaitTermination(2, TimeUnit.SECONDS)) {
+                    executorToShutdown.shutdownNow();
+                }
+            } catch (InterruptedException e) {
+                executorToShutdown.shutdownNow();
+                Thread.currentThread().interrupt();
             }
         }
         super.handleOnDestroy();
@@ -335,10 +383,19 @@ public class LeafBridgePlugin extends Plugin {
             return;
         }
         try {
+            LibraryBookRecord existing;
+            AndroidCoverStore covers;
+            synchronized (lock) {
+                existing = store == null ? null : store.getBook(bookId);
+                covers = coverStore;
+            }
             BridgeResult<Void> result = service.removeBook(bookId, true);
             if (!result.ok()) {
                 resolveBridgeError(call, result);
                 return;
+            }
+            if (existing != null && covers != null) {
+                covers.deleteCoverIfPresent(existing.bookId(), existing.coverKey());
             }
             JSObject value = new JSObject();
             value.put("removed", true);
@@ -367,7 +424,7 @@ public class LeafBridgePlugin extends Plugin {
                 resolveBridgeError(call, result);
                 return;
             }
-            resolveOk(call, settingsToJson(result.value(), call));
+            resolveOk(call, settingsToJson(result.value()));
         } catch (RuntimeException e) {
             resolveServiceUnavailable(call);
         }
@@ -454,7 +511,7 @@ public class LeafBridgePlugin extends Plugin {
                 resolveBridgeError(call, result);
                 return;
             }
-            resolveOk(call, settingsToJson(result.value(), call));
+            resolveOk(call, settingsToJson(result.value()));
         } catch (RuntimeException e) {
             resolveServiceUnavailable(call);
         }
@@ -523,6 +580,494 @@ public class LeafBridgePlugin extends Plugin {
             resolveServiceUnavailable(call);
         }
     }
+
+    @PluginMethod
+    public void pickBooks(PluginCall call) {
+        if (!authorize(call)) {
+            return;
+        }
+        if (!requireEmptyRequest(call)) {
+            return;
+        }
+        if (serviceOrUnavailable(call) == null) {
+            return;
+        }
+        Intent intent = new Intent(Intent.ACTION_OPEN_DOCUMENT);
+        intent.addCategory(Intent.CATEGORY_OPENABLE);
+        intent.setType("*/*");
+        intent.putExtra(Intent.EXTRA_MIME_TYPES, new String[] { "application/epub+zip", "application/octet-stream" });
+        intent.putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true);
+        intent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION);
+        startActivityForResult(call, intent, ACTION_PICK_BOOKS);
+    }
+
+    @ActivityCallback
+    private void pickBooksResult(PluginCall call, ActivityResult result) {
+        if (call == null) {
+            return;
+        }
+        if (!authorize(call)) {
+            return;
+        }
+        if (serviceOrUnavailable(call) == null) {
+            return;
+        }
+        if (result == null || result.getResultCode() != android.app.Activity.RESULT_OK || result.getData() == null) {
+            resolveOk(call, buildBatchResult(true, ImportEntryPoint.PICKER, new JSArray()));
+            return;
+        }
+        List<Uri> uris = collectUris(result.getData());
+        if (uris.isEmpty()) {
+            resolveOk(call, buildBatchResult(true, ImportEntryPoint.PICKER, new JSArray()));
+            return;
+        }
+        executeIo(call, () -> {
+            JSArray items = new JSArray();
+            for (Uri uri : uris) {
+                items.put(processImportUri(uri, ImportEntryPoint.PICKER, true));
+            }
+            resolveOk(call, buildBatchResult(false, ImportEntryPoint.PICKER, items));
+        });
+    }
+
+    @PluginMethod
+    public void consumePendingImports(PluginCall call) {
+        if (!authorize(call)) {
+            return;
+        }
+        if (!requireEmptyRequest(call)) {
+            return;
+        }
+        if (serviceOrUnavailable(call) == null) {
+            return;
+        }
+        final List<MainActivity.PendingExternalImport> pending;
+        if (getActivity() instanceof MainActivity) {
+            pending = ((MainActivity) getActivity()).drainPendingExternalImports();
+        } else {
+            pending = java.util.Collections.emptyList();
+        }
+        if (pending.isEmpty()) {
+            resolveOk(call, buildBatchResult(false, ImportEntryPoint.OPEN_WITH, new JSArray()));
+            return;
+        }
+        executeIo(call, () -> {
+            JSArray items = new JSArray();
+            ImportEntryPoint lastEntryPoint = ImportEntryPoint.OPEN_WITH;
+            for (MainActivity.PendingExternalImport item : pending) {
+                lastEntryPoint = item.entryPoint();
+                items.put(processImportUri(item.uri(), item.entryPoint(), item.persistableFlagOffered()));
+            }
+            resolveOk(call, buildBatchResult(false, lastEntryPoint, items));
+        });
+    }
+
+    @PluginMethod
+    public void resolveImportConflict(PluginCall call) {
+        if (!authorize(call)) {
+            return;
+        }
+        String pendingToken = requireUuidField(call, "pendingToken");
+        if (pendingToken == null) {
+            return;
+        }
+        if (!rejectUnknownKeys(call, new String[] { "pendingToken", "action" })) {
+            return;
+        }
+        String action = call.getString("action");
+        if (action == null || (!"replace".equals(action) && !"add_separately".equals(action) && !"cancel".equals(action))) {
+            resolveInvalidRequest(call);
+            return;
+        }
+        final ImportCoordinator coordinator;
+        final AndroidCoverStore covers;
+        synchronized (lock) {
+            coordinator = importCoordinator;
+            covers = coverStore;
+        }
+        if (coordinator == null || covers == null || serviceOrUnavailable(call) == null) {
+            return;
+        }
+        executeIo(call, () -> {
+            ImportEvaluationOutcome outcome = coordinator.resolveConflict(
+                    pendingToken,
+                    action,
+                    coverCallback(covers),
+                    System.currentTimeMillis());
+            resolveOk(call, outcomeToJson(outcome));
+        });
+    }
+
+    @PluginMethod
+    public void recoverTemporaryGrant(PluginCall call) {
+        if (!authorize(call)) {
+            return;
+        }
+        String pendingToken = requireUuidField(call, "pendingToken");
+        if (pendingToken == null) {
+            return;
+        }
+        if (!rejectUnknownKeys(call, new String[] { "pendingToken" })) {
+            return;
+        }
+        if (serviceOrUnavailable(call) == null) {
+            return;
+        }
+        Intent intent = new Intent(Intent.ACTION_OPEN_DOCUMENT);
+        intent.addCategory(Intent.CATEGORY_OPENABLE);
+        intent.setType("*/*");
+        intent.putExtra(Intent.EXTRA_MIME_TYPES, new String[] { "application/epub+zip", "application/octet-stream" });
+        intent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION);
+        // Stash token in call extra data is not supported; use plugin call data (already present).
+        startActivityForResult(call, intent, ACTION_RECOVER_TEMP_GRANT);
+    }
+
+    @ActivityCallback
+    private void recoverTemporaryGrantResult(PluginCall call, ActivityResult result) {
+        if (call == null) {
+            return;
+        }
+        if (!authorize(call)) {
+            return;
+        }
+        final ImportCoordinator coordinator;
+        final AndroidCoverStore covers;
+        synchronized (lock) {
+            coordinator = importCoordinator;
+            covers = coverStore;
+        }
+        if (coordinator == null || covers == null || serviceOrUnavailable(call) == null) {
+            return;
+        }
+        String pendingToken = call.getString("pendingToken");
+        if (!BridgeRequestValidator.isValidUuid(pendingToken)) {
+            resolveInvalidRequest(call);
+            return;
+        }
+        if (result == null || result.getResultCode() != android.app.Activity.RESULT_OK || result.getData() == null) {
+            JSObject value = new JSObject();
+            value.put("cancelled", true);
+            value.put("item", JSObject.NULL);
+            resolveOk(call, value);
+            return;
+        }
+        Uri uri = result.getData().getData();
+        if (uri == null) {
+            JSObject value = new JSObject();
+            value.put("cancelled", true);
+            value.put("item", JSObject.NULL);
+            resolveOk(call, value);
+            return;
+        }
+        if (!"content".equalsIgnoreCase(uri.getScheme())) {
+            JSObject value = new JSObject();
+            value.put("cancelled", false);
+            value.put("item", errorItem(SafeErrorCode.INVALID_REQUEST, "Only Android content URIs are supported."));
+            resolveOk(call, value);
+            return;
+        }
+        executeIo(call, () -> {
+            ImportEvaluationOutcome outcome = recoverTemporaryGrantInternal(coordinator, covers, pendingToken, uri);
+            JSObject value = new JSObject();
+            value.put("cancelled", false);
+            value.put("item", outcomeToJson(outcome));
+            resolveOk(call, value);
+        });
+    }
+
+    @PluginMethod
+    public void getBookCover(PluginCall call) {
+        if (!authorize(call)) {
+            return;
+        }
+        String bookId = requireUuidField(call, "bookId");
+        if (bookId == null) {
+            return;
+        }
+        if (!rejectUnknownKeys(call, new String[] { "bookId" })) {
+            return;
+        }
+        final AndroidCoverStore covers;
+        synchronized (lock) {
+            covers = coverStore;
+        }
+        if (covers == null || serviceOrUnavailable(call) == null) {
+            return;
+        }
+        executeIo(call, () -> {
+            LibraryBookRecord book;
+            synchronized (lock) {
+                book = store == null ? null : store.getBook(bookId);
+            }
+            if (book == null) {
+                resolveError(call, SafeErrorCode.NOT_FOUND);
+                return;
+            }
+            String dataUrl = null;
+            if (book.coverKey() != null && book.coverMime() != null) {
+                try {
+                    dataUrl = covers.readCoverDataUrl(book.bookId(), book.coverMime(), book.coverKey());
+                } catch (Exception e) {
+                    dataUrl = null;
+                }
+            }
+            JSObject value = new JSObject();
+            value.put("bookId", book.bookId());
+            if (dataUrl == null) {
+                value.put("dataUrl", JSObject.NULL);
+            } else {
+                value.put("dataUrl", dataUrl);
+            }
+            resolveOk(call, value);
+        });
+    }
+
+    private ImportEvaluationOutcome recoverTemporaryGrantInternal(
+            ImportCoordinator coordinator,
+            AndroidCoverStore covers,
+            String pendingToken,
+            Uri uri) {
+        boolean persisted = takePersistableReadPermission(uri);
+        if (!persisted) {
+            return ImportEvaluationOutcome.error(SafeErrorCode.SOURCE_UNREADABLE, "Leaf needs persistent access to keep this book in your library.");
+        }
+        GuardedEpubValidator validator = newValidator();
+        EpubValidationResult validation = validateUri(validator, uri);
+        if (!validation.ok()) {
+            SafeErrorCode code = validation.errorCode() == null ? SafeErrorCode.INVALID_EPUB : validation.errorCode();
+            return ImportEvaluationOutcome.error(code, validation.message());
+        }
+        String authority = uri.getAuthority() == null ? "unknown" : uri.getAuthority();
+        return coordinator.completeTemporaryGrantRecovery(
+                pendingToken,
+                validation.value(),
+                uri.toString(),
+                authority,
+                true,
+                coverCallback(covers),
+                System.currentTimeMillis());
+    }
+
+    private JSObject processImportUri(Uri uri, ImportEntryPoint entryPoint, boolean persistableOffered) {
+        if (uri == null || !"content".equalsIgnoreCase(uri.getScheme())) {
+            return errorItem(SafeErrorCode.INVALID_REQUEST, "Only Android content URIs are supported.");
+        }
+        boolean grantPersisted = false;
+        if (persistableOffered) {
+            grantPersisted = takePersistableReadPermission(uri);
+        }
+        GuardedEpubValidator validator = newValidator();
+        EpubValidationResult validation = validateUri(validator, uri);
+        if (!validation.ok()) {
+            return errorItem(validation.errorCode(), validation.message());
+        }
+        ValidatedEpub epub = validation.value();
+        String authority = uri.getAuthority() == null ? "unknown" : uri.getAuthority();
+        ImportCoordinator coordinator;
+        AndroidCoverStore covers;
+        synchronized (lock) {
+            coordinator = importCoordinator;
+            covers = coverStore;
+        }
+        if (coordinator == null || covers == null) {
+            return errorItem(SafeErrorCode.SERVICE_UNAVAILABLE, "Leaf is not ready to import books.");
+        }
+        ImportEvaluationOutcome outcome = coordinator.evaluateValidatedImport(
+                epub,
+                uri.toString(),
+                authority,
+                grantPersisted,
+                entryPoint,
+                System.currentTimeMillis(),
+                coverCallback(covers));
+        return outcomeToJson(outcome);
+    }
+
+    private GuardedEpubValidator newValidator() {
+        ImageBoundsProber prober = new AndroidImageBoundsProber(new HeaderImageBoundsProber());
+        return new GuardedEpubValidator(EpubBudgetLimits.defaults(), prober);
+    }
+
+    private EpubValidationResult validateUri(GuardedEpubValidator validator, Uri uri) {
+        try {
+            return validator.validate(new BoundedInputSupplier() {
+                @Override
+                public InputStream open() throws IOException {
+                    InputStream in = getContext().getContentResolver().openInputStream(uri);
+                    if (in == null) {
+                        throw new IOException("Unable to open source.");
+                    }
+                    return in;
+                }
+            });
+        } catch (RuntimeException e) {
+            return EpubValidationResult.failure(SafeErrorCode.SOURCE_UNREADABLE, "The selected file could not be read.");
+        }
+    }
+
+    private boolean takePersistableReadPermission(Uri uri) {
+        try {
+            getContext().getContentResolver().takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION);
+            return true;
+        } catch (Exception e) {
+            return false;
+        }
+    }
+
+    private static List<Uri> collectUris(Intent data) {
+        List<Uri> out = new ArrayList<Uri>();
+        ClipData clip = data.getClipData();
+        if (clip != null) {
+            for (int i = 0; i < clip.getItemCount(); i++) {
+                ClipData.Item item = clip.getItemAt(i);
+                if (item == null) {
+                    continue;
+                }
+                Uri uri = item.getUri();
+                if (uri != null) {
+                    out.add(uri);
+                }
+            }
+        }
+        if (out.isEmpty()) {
+            Uri single = data.getData();
+            if (single != null) {
+                out.add(single);
+            }
+        }
+        return out;
+    }
+
+    private CoverPersistCallback coverCallback(final AndroidCoverStore covers) {
+        return new CoverPersistCallback() {
+            @Override
+            public String saveCover(String bookId, String mime, byte[] bytes) throws IOException {
+                return covers.saveCover(bookId, mime, bytes);
+            }
+
+            @Override
+            public void deleteCover(String bookId, String coverKey) throws IOException {
+                covers.deleteCover(bookId, coverKey);
+            }
+        };
+    }
+
+    private void executeIo(PluginCall call, Runnable task) {
+        ExecutorService executor;
+        synchronized (lock) {
+            executor = ioExecutor;
+        }
+        if (executor == null) {
+            resolveServiceUnavailable(call);
+            return;
+        }
+        try {
+            executor.execute(() -> {
+                try {
+                    task.run();
+                } catch (RuntimeException e) {
+                    resolveServiceUnavailable(call);
+                }
+            });
+        } catch (RuntimeException e) {
+            resolveServiceUnavailable(call);
+        }
+    }
+
+    private static JSObject buildBatchResult(boolean cancelled, ImportEntryPoint entryPoint, JSArray items) {
+        JSObject value = new JSObject();
+        value.put("cancelled", cancelled);
+        value.put("entryPoint", entryPointName(entryPoint));
+        value.put("items", items);
+        return value;
+    }
+
+    private static String entryPointName(ImportEntryPoint entryPoint) {
+        if (entryPoint == null) {
+            return "picker";
+        }
+        switch (entryPoint) {
+            case OPEN_WITH:
+                return "open_with";
+            case SHARE_TO_LEAF:
+                return "share_to_leaf";
+            case PICKER:
+            default:
+                return "picker";
+        }
+    }
+
+    private static JSObject outcomeToJson(ImportEvaluationOutcome outcome) {
+        JSObject obj = new JSObject();
+        obj.put("outcome", outcomeStatusName(outcome.status()));
+        if (outcome.book() != null) {
+            obj.put("book", bookToJson(outcome.book()));
+        } else {
+            obj.put("book", JSObject.NULL);
+        }
+        obj.put("shouldOpenReader", outcome.shouldOpenReader());
+        putNullableString(obj, "pendingToken", outcome.pendingToken());
+        putNullableString(obj, "existingBookId", outcome.existingBookId());
+        putNullableString(obj, "existingTitle", outcome.existingTitle());
+        putNullableString(obj, "candidateTitle", outcome.candidateTitle());
+        obj.put("canAddSeparately", outcome.canAddSeparately());
+        obj.put("locatorReset", outcome.locatorReset());
+        if (outcome.errorCode() == null) {
+            obj.put("errorCode", JSObject.NULL);
+        } else {
+            obj.put("errorCode", outcome.errorCode().name());
+        }
+        putNullableString(obj, "message", outcome.message());
+        return obj;
+    }
+
+    private static JSObject errorItem(SafeErrorCode code, String message) {
+        JSObject obj = new JSObject();
+        obj.put("outcome", "error");
+        obj.put("book", JSObject.NULL);
+        obj.put("shouldOpenReader", false);
+        obj.put("pendingToken", JSObject.NULL);
+        obj.put("existingBookId", JSObject.NULL);
+        obj.put("existingTitle", JSObject.NULL);
+        obj.put("candidateTitle", JSObject.NULL);
+        obj.put("canAddSeparately", false);
+        obj.put("locatorReset", false);
+        obj.put("errorCode", code == null ? SafeErrorCode.INVALID_EPUB.name() : code.name());
+        obj.put("message", message == null ? "The selected file could not be imported." : message);
+        return obj;
+    }
+
+    private static String outcomeStatusName(ImportEvaluationOutcome.Status status) {
+        if (status == null) {
+            return "error";
+        }
+        switch (status) {
+            case IMPORTED:
+                return "imported";
+            case DUPLICATE_PRESERVED:
+                return "duplicate_preserved";
+            case NEEDS_PERSISTENT_PICK:
+                return "needs_persistent_pick";
+            case NEEDS_REPLACEMENT_CONFIRMATION:
+                return "needs_replacement_confirmation";
+            case NEEDS_PACKAGE_CONFLICT_CHOICE:
+                return "needs_package_conflict_choice";
+            case CANCELLED:
+                return "cancelled";
+            case ERROR:
+            default:
+                return "error";
+        }
+    }
+
+    private static void putNullableString(JSObject obj, String key, String value) {
+        if (value == null) {
+            obj.put(key, JSObject.NULL);
+        } else {
+            obj.put(key, value);
+        }
+    }
+    // ---- existing helper methods (origin/auth/validation/json) ----
 
     private boolean authorize(PluginCall call) {
         Bridge bridge = getBridge();
@@ -627,7 +1172,7 @@ public class LeafBridgePlugin extends Plugin {
         return obj;
     }
 
-    private static JSObject settingsToJson(AppSettingsRecord record, PluginCall call) {
+    private static JSObject settingsToJson(AppSettingsRecord record) {
         JSObject out = new JSObject();
         out.put("mode", record.mode());
         out.put("pageLayout", record.pageLayout());
@@ -672,7 +1217,6 @@ public class LeafBridgePlugin extends Plugin {
     }
 
     private static boolean isValidLocator(JSONObject location) throws JSONException {
-        // Strict subset aligned to ReaderLocationSchema: href required, optional cfi/quote/quotePrefix/quoteSuffix/navId/navProgress/resourceProgress.
         String[] allowed = new String[] {
                 "href", "cfi", "quote", "quotePrefix", "quoteSuffix", "navId", "navProgress", "resourceProgress"
         };
@@ -901,5 +1445,29 @@ public class LeafBridgePlugin extends Plugin {
 
     private static void resolveServiceUnavailable(PluginCall call) {
         resolveError(call, SafeErrorCode.SERVICE_UNAVAILABLE);
+    }
+
+    private static final class AndroidImageBoundsProber implements ImageBoundsProber {
+        private final HeaderImageBoundsProber header;
+
+        AndroidImageBoundsProber(HeaderImageBoundsProber header) {
+            this.header = header;
+        }
+
+        @Override
+        public ImageDimensions probe(byte[] bytes, String mimeType) {
+            ImageDimensions headerDims = header.probe(bytes, mimeType);
+            if (headerDims == null) {
+                return null;
+            }
+            BitmapFactory.Options options = new BitmapFactory.Options();
+            options.inJustDecodeBounds = true;
+            BitmapFactory.decodeByteArray(bytes, 0, bytes.length, options);
+            if (options.outWidth <= 0 || options.outHeight <= 0) {
+                return null;
+            }
+            // Prefer BitmapFactory's bounds when available; require consistency is not necessary, but both must be sane.
+            return new ImageDimensions(options.outWidth, options.outHeight);
+        }
     }
 }

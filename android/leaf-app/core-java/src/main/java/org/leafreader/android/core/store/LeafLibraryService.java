@@ -222,6 +222,65 @@ public final class LeafLibraryService {
             String preservedLocatorJson,
             double preservedProgress,
             long nowMs) {
+        return commitReplacement(
+                bookId,
+                newTitle,
+                newAuthor,
+                newPackageIdHint,
+                newSha256,
+                newByteLength,
+                newUriBinding,
+                preservedLocatorJson,
+                preservedProgress,
+                nowMs,
+                null,
+                null,
+                false);
+    }
+
+    public BridgeResult<LibraryBookRecord> commitReplacement(
+            String bookId,
+            String newTitle,
+            String newAuthor,
+            String newPackageIdHint,
+            String newSha256,
+            long newByteLength,
+            UriBindingRecord newUriBinding,
+            String preservedLocatorJson,
+            double preservedProgress,
+            long nowMs,
+            String newCoverMime,
+            String newCoverKey) {
+        return commitReplacement(
+                bookId,
+                newTitle,
+                newAuthor,
+                newPackageIdHint,
+                newSha256,
+                newByteLength,
+                newUriBinding,
+                preservedLocatorJson,
+                preservedProgress,
+                nowMs,
+                newCoverMime,
+                newCoverKey,
+                true);
+    }
+
+    private BridgeResult<LibraryBookRecord> commitReplacement(
+            String bookId,
+            String newTitle,
+            String newAuthor,
+            String newPackageIdHint,
+            String newSha256,
+            long newByteLength,
+            UriBindingRecord newUriBinding,
+            String preservedLocatorJson,
+            double preservedProgress,
+            long nowMs,
+            String newCoverMime,
+            String newCoverKey,
+            boolean updateCover) {
         synchronized (lock) {
             String cid = newCorrelationId();
             try {
@@ -246,6 +305,11 @@ public final class LeafLibraryService {
                 if (finalLocator == null) {
                     finalProgress = 0.0;
                 }
+                String normalizedCoverMime = normalizeOptional(newCoverMime);
+                String normalizedCoverKey = normalizeOptional(newCoverKey);
+                if ((normalizedCoverMime == null) != (normalizedCoverKey == null)) {
+                    return BridgeResult.error(SafeErrorCode.INVALID_REQUEST, cid);
+                }
 
                 LibraryBookRecord existing = store.getBook(bookId);
                 if (existing == null) {
@@ -263,6 +327,24 @@ public final class LeafLibraryService {
                         finalProgress,
                         newGeneration,
                         nowMs);
+                if (updateCover) {
+                    replacement = new LibraryBookRecord(
+                            replacement.bookId(),
+                            replacement.title(),
+                            replacement.author(),
+                            replacement.packageIdHint(),
+                            replacement.contentSha256(),
+                            replacement.byteLength(),
+                            replacement.progress(),
+                            replacement.availability(),
+                            replacement.accessGeneration(),
+                            replacement.locatorJson(),
+                            normalizedCoverMime,
+                            normalizedCoverKey,
+                            replacement.addedAtEpochMs(),
+                            replacement.lastOpenedAtEpochMs(),
+                            replacement.updatedAtEpochMs());
+                }
                 UriBindingRecord binding = new UriBindingRecord(
                         bookId,
                         newUriBinding.documentUri(),
