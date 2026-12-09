@@ -9,13 +9,15 @@ import { appearanceColors } from "./appearance";
 import { captureQuoteAtOffset, resolveReplacementLocation, type ReplacementBook } from "./reader-location";
 
 export type TocItem = { id: string; label: string; href: string; children: TocItem[] };
-export type ReaderSnapshot = { title: string; toc: TocItem[]; location: ReaderLocation; label: string; progress: number; hasNavigation: boolean };
+export type ReaderSnapshot = { title: string; toc: TocItem[]; location: ReaderLocation; label: string; progress: number; overallProgress: number; hasNavigation: boolean };
 export type ReaderRect = { x: number; y: number; width: number; height: number };
 export type ReaderSelection = { text: string; cfi?: string; rects: ReaderRect[] };
 export type ReaderInteraction =
   | { kind: "reader-click"; zone: "left" | "center" | "right" }
   | { kind: "key"; key: string; shiftKey: boolean }
   | { kind: "wheel"; deltaY: number };
+export type ReflowPolicy = "section-start" | "preserve-passage";
+export type ReaderAdapterOptions = { reflowPolicy?: ReflowPolicy; hideScrollbars?: boolean };
 type Listener = (snapshot: ReaderSnapshot) => void;
 type FrameContents = { document: Document; window?: Window; cfiFromRange?: (range: Range) => string };
 
@@ -137,6 +139,8 @@ export class ReaderAdapter {
   private interactionListeners = new Set<(interaction: ReaderInteraction) => void>();
   private externalLinkListeners = new Set<(url: string) => void>();
   private frameCleanups = new Map<Document, () => void>();
+  private readonly reflowPolicy: ReflowPolicy;
+  private readonly hideScrollbars: boolean;
   private readonly onHostClick = (event: MouseEvent): void => {
     if (!this.book || event.button !== 0) return;
     this.selectionDocument?.getSelection()?.removeAllRanges();
@@ -144,7 +148,10 @@ export class ReaderAdapter {
     this.emitReaderClick(event.clientX);
   };
 
-  constructor(private readonly host: HTMLElement) {}
+  constructor(private readonly host: HTMLElement, options?: ReaderAdapterOptions) {
+    this.reflowPolicy = options?.reflowPolicy ?? "section-start";
+    this.hideScrollbars = options?.hideScrollbars ?? false;
+  }
 
   static async inspect(archiveBytes: ArrayBuffer): Promise<{ title: string; author: string; packageId?: string }> {
     const book = ePub(archiveBytes, { encoding: "binary", replacements: "blobUrl" });
@@ -212,7 +219,7 @@ export class ReaderAdapter {
   async setMode(mode: ReaderMode, appearance: Appearance, pageLayout: PageLayout = this.pageLayout): Promise<ReaderSnapshot> {
     this.clearSelection();
     return this.queueLayout(async () => {
-      const marker = this.captureLocation();
+      const marker = this.reflowPolicy === "preserve-passage" ? this.captureLocationWithQuote() : this.captureLocation();
       await this.createRendition(mode, appearance, pageLayout);
       const resolved = await this.resolveLocation(marker);
       await this.restore(resolved);
@@ -227,6 +234,20 @@ export class ReaderAdapter {
   async applyAppearance(appearance: Appearance): Promise<ReaderSnapshot> {
     this.clearSelection();
     return this.queueLayout(async () => {
+      if (this.reflowPolicy === "preserve-passage") {
+        const marker = this.captureLocationWithQuote();
+        this.currentAppearance = appearance;
+        this.currentStylesheet = await this.style(appearance);
+        for (const frame of this.host.querySelectorAll("iframe")) {
+          if (frame.contentDocument) this.styleFrame(frame.contentDocument);
+        }
+        if (this.host.clientWidth > 0 && this.host.clientHeight > 0) {
+          this.rendition?.resize?.(this.host.clientWidth, this.host.clientHeight);
+        }
+        await this.restore(marker);
+        return this.updateSnapshot();
+      }
+
       const fallback = this.reflowFallback();
       this.currentAppearance = appearance;
       this.currentStylesheet = await this.style(appearance);
@@ -518,7 +539,10 @@ export class ReaderAdapter {
     }
     // Scrolled contents.size() gives the body the full frame width. Let it
     // shrink around our horizontal margins rather than overflow to the right.
-    style.textContent = this.currentStylesheet + (this.mode === "paginated"
+    const scrollbarCss = this.hideScrollbars
+      ? " html, body { scrollbar-width: none !important; -ms-overflow-style: none !important; } html::-webkit-scrollbar, body::-webkit-scrollbar { display: none !important; width: 0 !important; height: 0 !important; }"
+      : "";
+    style.textContent = this.currentStylesheet + scrollbarCss + (this.mode === "paginated"
       ? PAGINATED_CHAPTER_BREAK
       : " body { width: auto !important; }");
   }
@@ -533,11 +557,14 @@ export class ReaderAdapter {
     if (fontFace === undefined) {
       fontFace = "";
       try {
-        if (window.readerApi) {
-          const list = await window.readerApi.listFonts() as { ok: boolean; value?: Array<{ id: string; family: string; installed: boolean }> };
+        const readerApi = (window as Window & {
+          readerApi?: { listFonts(): Promise<unknown>; getFontData(fontId: string): Promise<unknown> };
+        }).readerApi;
+        if (readerApi) {
+          const list = await readerApi.listFonts() as { ok: boolean; value?: Array<{ id: string; family: string; installed: boolean }> };
           const font = list.ok ? list.value?.find(item => item.installed && item.family === family) : undefined;
           if (font) {
-            const data = await window.readerApi.getFontData(font.id) as { ok: boolean; value?: { family: string; mime: string; data: string } };
+            const data = await readerApi.getFontData(font.id) as { ok: boolean; value?: { family: string; mime: string; data: string } };
             if (data.ok && data.value?.family === family && data.value.mime === "font/ttf" && /^[A-Za-z0-9+/=]+$/.test(data.value.data)) {
               fontFace = `@font-face { font-family: '${family}'; src: url(data:font/ttf;base64,${data.value.data}) format('truetype'); font-display: swap; }`;
             }
@@ -622,33 +649,43 @@ export class ReaderAdapter {
     return resolved ?? location;
   }
 
-  private async getRangeFromRendition(cfi: string): Promise<Range | undefined> {
+  private extractQuoteForCfi(cfi?: string): { quote: string; quotePrefix: string; quoteSuffix: string } | undefined {
+    if (!cfi) return undefined;
     try {
-      if (!this.rendition) return undefined;
-      const range = this.rendition.getRange(cfi);
-      return range ?? undefined;
-    } catch { return undefined; }
+      const range = this.rendition?.getRange(cfi);
+      if (!range) return undefined;
+      const document = range.startContainer.ownerDocument;
+      const body = document && bodyOf(document);
+      const text = body?.textContent;
+      if (!document || !body || !text) return undefined;
+      const before = document.createRange();
+      before.setStart(body, 0);
+      before.setEnd(range.startContainer, range.startOffset);
+      const offset = before.toString().length;
+      const context = captureQuoteAtOffset(text, offset);
+      if (!context) return undefined;
+      return { quote: context.quote, quotePrefix: context.prefix, quoteSuffix: context.suffix };
+    } catch {
+      return undefined;
+    }
+  }
+
+  private captureLocationWithQuote(): ReaderLocation {
+    const loc = this.captureLocation();
+    if (loc.cfi && !loc.quote) {
+      const quote = this.extractQuoteForCfi(loc.cfi);
+      if (quote) return { ...loc, ...quote };
+    }
+    return loc;
   }
 
   private async enrichQuote(location: ReaderLocation): Promise<void> {
     if (!location.cfi) return;
     const operation = this.operation;
-    const range = await this.getRangeFromRendition(location.cfi);
+    const quote = this.extractQuoteForCfi(location.cfi);
     if (operation !== this.operation) return;
-    const document = range?.startContainer.ownerDocument;
-    const body = document && bodyOf(document);
-    const text = body?.textContent;
-    if (!range || !document || !body || !text) return;
-    let offset: number;
-    try {
-      const before = document.createRange();
-      before.setStart(body, 0);
-      before.setEnd(range.startContainer, range.startOffset);
-      offset = before.toString().length;
-    } catch { return; }
-    const context = captureQuoteAtOffset(text, offset);
-    if (!context || this.snapshot?.location.cfi !== location.cfi) return;
-    const enriched = { ...this.snapshot.location, quote: context.quote, quotePrefix: context.prefix, quoteSuffix: context.suffix };
+    if (!quote || this.snapshot?.location.cfi !== location.cfi) return;
+    const enriched = { ...this.snapshot.location, ...quote };
     this.snapshot = { ...this.snapshot, location: enriched };
     for (const listener of this.listeners) listener(this.snapshot);
   }
@@ -665,17 +702,19 @@ export class ReaderAdapter {
     const active = this.activeToc(location.href, location.cfi, location.resourceProgress);
     const spineIndex = this.book?.spine.get(location.href)?.index ?? 0;
     const spineCount = this.book?.packaging?.spine?.length ?? 0;
-    const overallProgress = spineCount > 0 ? (spineIndex + (location.resourceProgress ?? 0)) / spineCount : location.resourceProgress ?? 0;
-    this.snapshot = {
+    const overallProgress = Math.max(0, Math.min(1, spineCount > 0 ? (spineIndex + (location.resourceProgress ?? 0)) / spineCount : location.resourceProgress ?? 0));
+    const snapshot: ReaderSnapshot = {
       title: String(this.book?.packaging?.metadata?.title ?? "Untitled book"),
       toc,
       location,
       label: active?.item.label ?? String(this.book?.packaging?.metadata?.title ?? "Untitled book"),
-      progress: active ? location.navProgress ?? 0 : Math.max(0, Math.min(1, overallProgress)),
+      progress: active ? location.navProgress ?? 0 : overallProgress,
+      overallProgress,
       hasNavigation: toc.length > 0
     };
-    for (const listener of this.listeners) listener(this.snapshot);
+    this.snapshot = snapshot;
+    for (const listener of this.listeners) listener(snapshot);
     void this.enrichQuote(location);
-    return this.snapshot;
+    return snapshot;
   }
 }

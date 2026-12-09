@@ -75,6 +75,10 @@ public final class LeafCoreContractAndStoreTest {
         run("saveLocator rejects invalid progress and cross-book session", this::saveLocatorRejectsInvalidInputs);
         run("reconcileRestoredRecords is idempotent", this::reconcileRestoredRecordsIsIdempotent);
         run("title and author reject oversized strings", this::titleAndAuthorRejectOversizedStrings);
+
+        run("getActiveSession returns active session for readable book", this::getActiveSessionReturnsActiveSession);
+        run("getActiveSession rejects malformed session id", this::getActiveSessionRejectsMalformedSessionId);
+        run("getActiveSession unauthorized after close/remove/permission/replacement/relink flow", this::getActiveSessionUnauthorizedAfterInvalidation);
     }
 
     private void run(String name, ThrowingRunnable test) {
@@ -738,6 +742,97 @@ public final class LeafCoreContractAndStoreTest {
                 null, null, now);
         assertFalse(badAuthor.ok(), "oversized author rejected");
         assertEquals(SafeErrorCode.INVALID_REQUEST, badAuthor.errorCode(), "oversized author code");
+    }
+
+    private void getActiveSessionReturnsActiveSession() {
+        InMemoryLeafStoreBackend backend = new InMemoryLeafStoreBackend();
+        LeafLibraryService service = new LeafLibraryService(backend);
+        long now = 19000L;
+        LibraryBookRecord book = importOne(service, "Active", "Author", SHA_A, "content://p/active", now);
+        ReaderSession session = service.openSession(book.bookId(), now + 1).value();
+        assertNotNull(session, "session");
+
+        BridgeResult<ReaderSession> active = service.getActiveSession(session.sessionId());
+        assertTrue(active.ok(), "active session should resolve");
+        assertNotNull(active.value(), "active session value");
+        assertEquals(session.sessionId(), active.value().sessionId(), "sessionId");
+        assertEquals(session.bookId(), active.value().bookId(), "bookId");
+        assertEquals(session.accessGeneration(), active.value().accessGeneration(), "generation");
+    }
+
+    private void getActiveSessionRejectsMalformedSessionId() {
+        InMemoryLeafStoreBackend backend = new InMemoryLeafStoreBackend();
+        LeafLibraryService service = new LeafLibraryService(backend);
+
+        BridgeResult<ReaderSession> bad = service.getActiveSession("not-a-uuid");
+        assertFalse(bad.ok(), "malformed sessionId must fail");
+        assertEquals(SafeErrorCode.INVALID_REQUEST, bad.errorCode(), "invalid request");
+
+        BridgeResult<ReaderSession> nil = service.getActiveSession(null);
+        assertFalse(nil.ok(), "null sessionId must fail");
+        assertEquals(SafeErrorCode.INVALID_REQUEST, nil.errorCode(), "null invalid request");
+    }
+
+    private void getActiveSessionUnauthorizedAfterInvalidation() {
+        InMemoryLeafStoreBackend backend = new InMemoryLeafStoreBackend();
+        LeafLibraryService service = new LeafLibraryService(backend);
+        long now = 20000L;
+
+        LibraryBookRecord closedBook = importOne(service, "Closed", "Author", SHA_A, "content://p/closed", now);
+        ReaderSession closedSession = service.openSession(closedBook.bookId(), now + 1).value();
+        assertTrue(service.closeSession(closedSession.sessionId()).ok(), "close ok");
+        BridgeResult<ReaderSession> afterClose = service.getActiveSession(closedSession.sessionId());
+        assertFalse(afterClose.ok(), "closed session unauthorized");
+        assertEquals(SafeErrorCode.UNAUTHORIZED, afterClose.errorCode(), "closed unauthorized");
+
+        LibraryBookRecord removedBook = importOne(service, "Removed", "Author", SHA_B, "content://p/removed", now + 10);
+        ReaderSession removedSession = service.openSession(removedBook.bookId(), now + 11).value();
+        assertTrue(service.removeBook(removedBook.bookId(), true).ok(), "remove ok");
+        BridgeResult<ReaderSession> afterRemove = service.getActiveSession(removedSession.sessionId());
+        assertFalse(afterRemove.ok(), "removed session unauthorized");
+        assertEquals(SafeErrorCode.UNAUTHORIZED, afterRemove.errorCode(), "removed unauthorized");
+
+        LibraryBookRecord permissionBook = importOne(service, "Permission", "Author", SHA_C, "content://p/permission", now + 20);
+        ReaderSession permissionSession = service.openSession(permissionBook.bookId(), now + 21).value();
+        assertTrue(service.markAvailability(permissionBook.bookId(), BookAvailability.PERMISSION_LOST, now + 22).ok(), "mark permission lost");
+        BridgeResult<ReaderSession> afterPermission = service.getActiveSession(permissionSession.sessionId());
+        assertFalse(afterPermission.ok(), "permission-lost session unauthorized");
+        assertEquals(SafeErrorCode.UNAUTHORIZED, afterPermission.errorCode(), "permission unauthorized");
+
+        LibraryBookRecord replacementBook = importOne(service, "Replace", "Author", SHA_A, "content://p/replace-a", now + 30);
+        ReaderSession replacementSession = service.openSession(replacementBook.bookId(), now + 31).value();
+        assertTrue(service.commitReplacement(
+                replacementBook.bookId(),
+                "Replace New",
+                "Author",
+                null,
+                SHA_B,
+                456L,
+                new UriBindingRecord(UUID.randomUUID().toString(), "content://p/replace-b", "provider", true, now + 32),
+                null,
+                0.0,
+                now + 32).ok(), "replacement ok");
+        BridgeResult<ReaderSession> afterReplacement = service.getActiveSession(replacementSession.sessionId());
+        assertFalse(afterReplacement.ok(), "replaced session unauthorized");
+        assertEquals(SafeErrorCode.UNAUTHORIZED, afterReplacement.errorCode(), "replacement unauthorized");
+
+        LibraryBookRecord relinkBook = importOne(service, "Relink", "Author", SHA_C, "content://p/relink-a", now + 40);
+        ReaderSession relinkSession = service.openSession(relinkBook.bookId(), now + 41).value();
+        assertTrue(service.saveLocator(relinkSession.sessionId(), relinkBook.bookId(), "{\"cfi\":\"/4\"}", 0.1, now + 42).ok(), "save locator");
+        removeBindingOnly(backend, relinkBook.bookId());
+        assertTrue(service.reconcileRestoredRecords(now + 43).ok(), "reconcile ok");
+        BridgeResult<ReaderSession> afterReconcile = service.getActiveSession(relinkSession.sessionId());
+        assertFalse(afterReconcile.ok(), "reconciled session unauthorized");
+        assertEquals(SafeErrorCode.UNAUTHORIZED, afterReconcile.errorCode(), "reconcile unauthorized");
+        BridgeResult<LibraryBookRecord> relinked = service.relinkRestoredBook(
+                relinkBook.bookId(),
+                new UriBindingRecord(UUID.randomUUID().toString(), "content://p/relink-b", "provider", true, now + 44),
+                SHA_C,
+                now + 44);
+        assertTrue(relinked.ok(), "relink ok");
+        BridgeResult<ReaderSession> afterRelink = service.getActiveSession(relinkSession.sessionId());
+        assertFalse(afterRelink.ok(), "post-relink stale session unauthorized");
+        assertEquals(SafeErrorCode.UNAUTHORIZED, afterRelink.errorCode(), "relink unauthorized");
     }
 
     private static LibraryBookRecord importOne(

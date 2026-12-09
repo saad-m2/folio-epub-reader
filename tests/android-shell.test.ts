@@ -4,6 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import fs from "node:fs";
 import path from "node:path";
 import { LeafApp } from "../android/leaf-app/src/LeafApp";
+import type { ReaderAdapterLike } from "../android/leaf-app/src/AndroidReaderView";
 import type {
   AndroidImportBatchResponse,
   AndroidImportItem,
@@ -32,7 +33,40 @@ function makeBook(overrides: Partial<AndroidLibraryBook> = {}): AndroidLibraryBo
   };
 }
 
-function makeBridge(overrides: Partial<LeafAndroidBridge> & { books?: AndroidLibraryBook[] } = {}): LeafAndroidBridge & {
+function makeStubAdapterFactory(): (host: HTMLElement) => ReaderAdapterLike {
+  return () => {
+    const snapshot: any = {
+      title: "Stub Book",
+      toc: [],
+      location: { href: "chapter-1.xhtml" },
+      label: "Stub Book",
+      progress: 0,
+      overallProgress: 0,
+      hasNavigation: false,
+    };
+    const listeners = new Set<(s: any) => void>();
+    const interactions = new Set<(i: any) => void>();
+    return {
+      async open() { return snapshot; },
+      async close() {},
+      async goTo() { return snapshot; },
+      async setMode() { return snapshot; },
+      async setPageLayout() { return snapshot; },
+      async applyAppearance() { return snapshot; },
+      async reflow() { return snapshot; },
+      async next() {},
+      async previous() {},
+      captureLocation() { return snapshot.location; },
+      subscribe(listener: (s: any) => void) { listeners.add(listener); listener(snapshot); return () => listeners.delete(listener); },
+      subscribeInteraction(listener: (i: any) => void) { interactions.add(listener); return () => interactions.delete(listener); },
+    };
+  };
+}
+
+function makeBridge(overrides: Partial<LeafAndroidBridge> & {
+  books?: AndroidLibraryBook[];
+  readSessionArchiveChunk?: (request: { sessionId: string; offset: number; maxBytes: number }) => Promise<{ ok: true; value: { sessionId: string; offset: number; totalBytes: number; eof: boolean; dataBase64: string } } | { ok: false; error: { code: string } }>;
+} = {}): LeafAndroidBridge & {
   openSessionCalls: Array<{ bookId: string }>;
   removeBookCalls: Array<{ bookId: string; confirmed: true }>;
   closeSessionCalls: Array<{ sessionId: string }>;
@@ -106,6 +140,10 @@ function makeBridge(overrides: Partial<LeafAndroidBridge> & { books?: AndroidLib
     },
     async getGuardStats() {
       return { ok: true, value: { blockedNavigations: 0, blockedResources: 0, blockedDownloads: 0 } };
+    },
+    async readSessionArchiveChunk(request) {
+      if (overrides.readSessionArchiveChunk) return overrides.readSessionArchiveChunk(request);
+      return { ok: true, value: { sessionId: request.sessionId, offset: request.offset, totalBytes: 0, eof: true, dataBase64: "" } };
     },
     async pickBooks() {
       return { ok: true, value: { cancelled: true, entryPoint: "picker" as const, items: [] } };
@@ -189,7 +227,7 @@ async function renderApp(bridge: LeafAndroidBridge) {
   document.body.appendChild(container);
   const root = createRoot(container);
   await act(async () => {
-    root.render(React.createElement(LeafApp, { bridge }));
+    root.render(React.createElement(LeafApp, { bridge, readerAdapterFactory: makeStubAdapterFactory() }));
   });
   // allow async bootstrap to settle
   await flush();
@@ -519,7 +557,8 @@ describe("Android shell (A07)", () => {
     const openBtn = container.querySelector(".book-card-open") as HTMLButtonElement;
     await act(async () => { openBtn.click(); });
     await act(async () => { await Promise.resolve(); });
-    expect(text(container.querySelector(".page-title"))).toBe("Reader");
+    expect(container.querySelector('[data-reader-active="true"]')).not.toBeNull();
+    expect(container.querySelector('.side-rail')).toBeNull();
 
     // Back from Reader returns to prior browse tab (Home)
     let handled3 = false;
@@ -975,8 +1014,10 @@ describe("Android shell (A08)", () => {
     });
     ({ container, root } = await renderApp(bridge1));
     await act(async () => { await Promise.resolve(); }); await act(async () => { await Promise.resolve(); }); await act(async () => { await Promise.resolve(); }); await act(async () => { await Promise.resolve(); });
-    expect(text(container.querySelector(".page-title"))).toBe("Reader");
+    expect(container.querySelector('[data-reader-active="true"]')).not.toBeNull();
     expect(container.textContent).toContain("Opened Book");
+    expect(container.querySelector('.side-rail')).toBeNull();
+    expect(container.querySelector('.bottom-nav')).toBeNull();
 
     // SHARE_TO_LEAF case
     if (root) await act(async () => { root.unmount(); });

@@ -467,6 +467,37 @@ public final class LeafLibraryService {
         }
     }
 
+    public BridgeResult<ReaderSession> getActiveSession(String sessionId) {
+        synchronized (lock) {
+            String cid = newCorrelationId();
+            try {
+                requireUuid(sessionId, "sessionId");
+            } catch (IllegalArgumentException e) {
+                return BridgeResult.error(SafeErrorCode.INVALID_REQUEST, cid);
+            }
+            ReaderSession session = sessionsById.get(sessionId);
+            if (session == null) {
+                return BridgeResult.error(SafeErrorCode.UNAUTHORIZED, cid);
+            }
+            LibraryBookRecord book = store.getBook(session.bookId());
+            if (book == null) {
+                sessionsById.remove(sessionId);
+                return BridgeResult.error(SafeErrorCode.UNAUTHORIZED, cid);
+            }
+            UriBindingRecord binding = store.getUriBinding(session.bookId());
+            if (session.accessGeneration() != book.accessGeneration()
+                    || book.availability() != BookAvailability.READABLE
+                    || binding == null) {
+                if (session.accessGeneration() != book.accessGeneration()
+                        || book.availability() != BookAvailability.READABLE) {
+                    sessionsById.remove(sessionId);
+                }
+                return BridgeResult.error(SafeErrorCode.UNAUTHORIZED, cid);
+            }
+            return BridgeResult.ok(session, cid);
+        }
+    }
+
     public BridgeResult<LibraryBookRecord> saveLocator(
             String sessionId,
             String bookId,

@@ -11,6 +11,7 @@ import type {
   LeafBridgePlugin,
   Settings,
 } from "./bridge/android-bridge";
+import { AndroidReaderView, type ReaderAdapterLike } from "./AndroidReaderView";
 import { createLeafAndroidBridge } from "./bridge/android-bridge";
 import {
   countBooksByFilter,
@@ -32,6 +33,7 @@ type VerifyResult = { message: string; state: VerifyState };
 export interface LeafAppProps {
   bridge: LeafAndroidBridge;
   onRegisterBackHandler?: (handler: () => boolean) => void;
+  readerAdapterFactory?: (host: HTMLElement) => ReaderAdapterLike;
 }
 
 const FILTERS: Array<{ id: ReadingStateFilter; label: string }> = [
@@ -387,7 +389,7 @@ function BookCard({
   );
 }
 
-export function LeafApp({ bridge, onRegisterBackHandler }: LeafAppProps): JSX.Element {
+export function LeafApp({ bridge, onRegisterBackHandler, readerAdapterFactory }: LeafAppProps): JSX.Element {
   const [activeTab, setActiveTab] = useState<Tab>("library");
   const [lastBrowseTab, setLastBrowseTab] = useState<BrowseTab>("library");
   const [books, setBooks] = useState<AndroidLibraryBook[]>([]);
@@ -422,6 +424,7 @@ export function LeafApp({ bridge, onRegisterBackHandler }: LeafAppProps): JSX.El
   const conflictCancelRef = useRef<HTMLButtonElement | null>(null);
   const recoverCancelRef = useRef<HTMLButtonElement | null>(null);
   const mainContentRef = useRef<HTMLElement | null>(null);
+  const readerBackHandlerRef = useRef<(() => boolean) | null>(null);
   const activeSessionRef = useRef<AndroidOpenSessionResponse | null>(null);
   const activeBookRef = useRef<AndroidLibraryBook | null>(null);
   const openRequestSeqRef = useRef(0);
@@ -1077,6 +1080,9 @@ export function LeafApp({ bridge, onRegisterBackHandler }: LeafAppProps): JSX.El
       closeDetails();
       return true;
     }
+    if (activeTab === "reader" && readerBackHandlerRef.current) {
+      return readerBackHandlerRef.current();
+    }
     if (activeTab === "reader") {
       setActiveTab(lastBrowseTab);
       return true;
@@ -1295,13 +1301,15 @@ export function LeafApp({ bridge, onRegisterBackHandler }: LeafAppProps): JSX.El
   const showFab = activeTab === "home" || activeTab === "library";
   const browseLabel = lastBrowseTab === "home" ? "Home" : "Library";
   const currentBookForReader = activeBook;
+  const isActivelyReading = activeTab === "reader" && Boolean(activeSession && currentBookForReader);
 
   const onCoverResolved = useCallback((key: string, url: string | null) => {
     setCoverUrls((prev) => ({ ...prev, [key]: url }));
   }, []);
 
   return (
-    <div className="app-shell">
+    <div className={["app-shell", isActivelyReading ? "is-reading" : ""].filter(Boolean).join(" ")}>
+      {!isActivelyReading ? (
       <aside className="side-rail" aria-label="Primary">
         <div className="brand" aria-label="Leaf">
           <LeafMark />
@@ -1326,8 +1334,10 @@ export function LeafApp({ bridge, onRegisterBackHandler }: LeafAppProps): JSX.El
         </nav>
         <div className="rail-spacer" />
       </aside>
+      ) : null}
 
       <div className="main-pane">
+        {!isActivelyReading ? (
         <header className="topbar">
           <div className="topbar-left">
             <div className="page-title-wrap">
@@ -1344,6 +1354,7 @@ export function LeafApp({ bridge, onRegisterBackHandler }: LeafAppProps): JSX.El
             ) : null}
           </div>
         </header>
+        ) : null}
 
         <main className="content" id="main-content" tabIndex={-1} ref={mainContentRef}>
           {importBanner ? (
@@ -1503,43 +1514,32 @@ export function LeafApp({ bridge, onRegisterBackHandler }: LeafAppProps): JSX.El
           {activeTab === "reader" ? (
             <div className="view-reader">
               {activeSession && currentBookForReader ? (
-                <section className="reader-shell" aria-labelledby="reader-book-title">
-                  <div className="reader-topbar">
-                    <button type="button" className="btn-ghost reader-back-btn" onClick={() => goToTab(lastBrowseTab)}>
-                      <svg className="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M15 5 8 12l7 7" /></svg>
-                      <span>Back to {browseLabel}</span>
-                    </button>
-                    <div className="reader-book-meta">
-                      <p className="reader-kicker">Reading</p>
-                      <h2 id="reader-book-title" className="reader-book-title">{currentBookForReader.title}</h2>
-                      <p className="reader-book-author">{currentBookForReader.author}</p>
-                    </div>
-                  </div>
-                  {readerError ? <div className="inline-error" role="status" aria-live="polite">{readerError}</div> : null}
-                  <div className="reader-surface">
-                    <div className="reader-placeholder">
-                      <p className="reader-placeholder-kicker">Reader surface</p>
-                      <h3 className="reader-placeholder-title">EPUB rendering lands in A10</h3>
-                      <p className="reader-placeholder-copy">
-                        This session is open and ready. Leaf is keeping your place locally for this book.
-                      </p>
-                      <dl className="reader-session-meta">
-                        <div>
-                          <dt>Progress</dt>
-                          <dd>{formatProgressPercent(activeSession.progress)}%</dd>
-                        </div>
-                        <div>
-                          <dt>Availability</dt>
-                          <dd>{availabilityLabel(currentBookForReader.availability) ?? "Readable"}</dd>
-                        </div>
-                        <div>
-                          <dt>Session</dt>
-                          <dd className="mono">{activeSession.sessionId.slice(0, 8)}</dd>
-                        </div>
-                      </dl>
-                    </div>
-                  </div>
-                </section>
+                <AndroidReaderView
+                  bridge={bridge}
+                  book={currentBookForReader}
+                  session={activeSession}
+                  settings={settings}
+                  browseLabel={browseLabel}
+                  adapterFactory={readerAdapterFactory}
+                  onRegisterReaderBackHandler={(handler) => { readerBackHandlerRef.current = handler; }}
+                  onBack={() => {
+                    setActiveTab(lastBrowseTab);
+                    void refreshLibrary();
+                  }}
+                  onSettingsChange={(next) => { setSettings(next); }}
+                  onProgressSaved={(bookId, overallProgress) => {
+                    setBooks((prev) => prev.map((b) => (b.id === bookId ? { ...b, progress: Math.max(0, Math.min(1, overallProgress)) } : b)));
+                    setActiveBook((prev) => (prev && prev.id === bookId ? { ...prev, progress: Math.max(0, Math.min(1, overallProgress)) } : prev));
+                  }}
+                  onSessionInvalidated={(_bookId, message) => {
+                    setActiveSession(null);
+                    activeSessionRef.current = null;
+                    setActiveBook(null);
+                    setImportNotice(message);
+                    setActiveTab(lastBrowseTab);
+                    void refreshLibrary();
+                  }}
+                />
               ) : (
                 <section className="reader-empty" aria-labelledby="reader-empty-title">
                   <p className="empty-kicker">Reader</p>
@@ -1639,6 +1639,7 @@ export function LeafApp({ bridge, onRegisterBackHandler }: LeafAppProps): JSX.El
         </main>
       </div>
 
+      {!isActivelyReading ? (
       <nav className="bottom-nav" aria-label="Main navigation">
         {(["home", "library", "reader", "settings"] as Tab[]).map((tab) => (
           <button
@@ -1654,8 +1655,9 @@ export function LeafApp({ bridge, onRegisterBackHandler }: LeafAppProps): JSX.El
           </button>
         ))}
       </nav>
+      ) : null}
 
-      {showFab ? (
+      {showFab && !isActivelyReading ? (
         <button type="button" className="fab-add" aria-label="Add book" onClick={(event) => { void onAddBook(event.currentTarget); }} disabled={isImporting} aria-busy={isImporting}>
           <svg className="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14" /></svg>
         </button>

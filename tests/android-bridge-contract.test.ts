@@ -1,6 +1,9 @@
 import { describe, expect, it, vi } from "vitest";
 import {
   createLeafAndroidBridge,
+  loadSessionArchiveBytes,
+  MAX_ARCHIVE_CHUNK_BYTES,
+  MAX_ARCHIVE_TOTAL_BYTES,
   type LeafBridgePlugin,
 } from "../android/leaf-app/src/bridge/android-bridge";
 
@@ -105,6 +108,10 @@ function makePlugin(overrides: Partial<LeafBridgePlugin> = {}): LeafBridgePlugin
     getGuardStats: vi.fn(async () => ({
       ok: true,
       value: { blockedNavigations: 2, blockedResources: 3, blockedDownloads: 1 },
+    })),
+    readSessionArchiveChunk: vi.fn(async () => ({
+      ok: true,
+      value: { sessionId: SESSION_ID, offset: 0, totalBytes: 0, eof: true, dataBase64: "" },
     })),
     pickBooks: vi.fn(async () => ({
       ok: true,
@@ -1083,5 +1090,198 @@ describe("android bridge contract", () => {
     const badPath = await leakingPath.relinkBook({ bookId: BOOK_ID });
     expect(badPath.ok).toBe(false);
     if (!badPath.ok) expect(badPath.error.code).toBe("SERVICE_UNAVAILABLE");
+  });
+});
+
+
+describe("android bridge contract (A10 archive chunks)", () => {
+  it("readSessionArchiveChunk validates request/response and rejects malformed chunk payloads", async () => {
+    const plugin = makePlugin({
+      readSessionArchiveChunk: vi.fn(async () => ({
+        ok: true,
+        value: { sessionId: SESSION_ID, offset: 0, totalBytes: 3, eof: true, dataBase64: "AQID" },
+      })),
+    });
+    const bridge = createLeafAndroidBridge(plugin);
+
+    const ok = await bridge.readSessionArchiveChunk({ sessionId: SESSION_ID, offset: 0, maxBytes: 256 * 1024 });
+    expect(ok).toEqual({
+      ok: true,
+      value: { sessionId: SESSION_ID, offset: 0, totalBytes: 3, eof: true, dataBase64: "AQID" },
+    });
+    expect(plugin.readSessionArchiveChunk).toHaveBeenCalledWith({ sessionId: SESSION_ID, offset: 0, maxBytes: 256 * 1024 });
+
+    const badId = await bridge.readSessionArchiveChunk({ sessionId: "nope", offset: 0, maxBytes: 1 });
+    expect(badId.ok).toBe(false);
+    if (!badId.ok) expect(badId.error.code).toBe("INVALID_REQUEST");
+
+    const badOffset = await bridge.readSessionArchiveChunk({ sessionId: SESSION_ID, offset: -1, maxBytes: 1 });
+    expect(badOffset.ok).toBe(false);
+    if (!badOffset.ok) expect(badOffset.error.code).toBe("INVALID_REQUEST");
+
+    const badMax = await bridge.readSessionArchiveChunk({ sessionId: SESSION_ID, offset: 0, maxBytes: MAX_ARCHIVE_CHUNK_BYTES + 1 });
+    expect(badMax.ok).toBe(false);
+    if (!badMax.ok) expect(badMax.error.code).toBe("INVALID_REQUEST");
+    expect(plugin.readSessionArchiveChunk).toHaveBeenCalledTimes(1);
+
+    const badBase64 = createLeafAndroidBridge(makePlugin({
+      readSessionArchiveChunk: vi.fn(async () => ({
+        ok: true,
+        value: { sessionId: SESSION_ID, offset: 0, totalBytes: 3, eof: true, dataBase64: "not base64!" },
+      })),
+    }));
+    const badBase64Result = await badBase64.readSessionArchiveChunk({ sessionId: SESSION_ID, offset: 0, maxBytes: 16 });
+    expect(badBase64Result.ok).toBe(false);
+    if (!badBase64Result.ok) expect(badBase64Result.error.code).toBe("SERVICE_UNAVAILABLE");
+
+    const leaking = createLeafAndroidBridge(makePlugin({
+      readSessionArchiveChunk: vi.fn(async () => ({
+        ok: true,
+        value: { sessionId: SESSION_ID, offset: 0, totalBytes: 0, eof: true, dataBase64: "", documentUri: "content://leak" },
+      })),
+    }));
+    const leakingResult = await leaking.readSessionArchiveChunk({ sessionId: SESSION_ID, offset: 0, maxBytes: 16 });
+    expect(leakingResult.ok).toBe(false);
+    if (!leakingResult.ok) expect(leakingResult.error.code).toBe("SERVICE_UNAVAILABLE");
+  });
+
+  it("loadSessionArchiveBytes reassembles multiple chunks in order and stops at eof", async () => {
+    const bytes = new Uint8Array([1, 2, 3, 4, 5, 6, 7]);
+    const calls: Array<{ offset: number; maxBytes: number }> = [];
+    const bridge = createLeafAndroidBridge(makePlugin({
+      readSessionArchiveChunk: vi.fn(async (request: { sessionId: string; offset: number; maxBytes: number }) => {
+        calls.push({ offset: request.offset, maxBytes: request.maxBytes });
+        const slice = bytes.slice(request.offset, request.offset + request.maxBytes);
+        const nextOffset = request.offset + slice.length;
+        return {
+          ok: true,
+          value: {
+            sessionId: request.sessionId,
+            offset: request.offset,
+            totalBytes: bytes.length,
+            eof: nextOffset >= bytes.length,
+            dataBase64: Buffer.from(slice).toString("base64"),
+          },
+        };
+      }),
+    }));
+
+    const result = await loadSessionArchiveBytes(bridge, SESSION_ID, { chunkSize: 3 });
+    expect(result.ok).toBe(true);
+    if (result.ok) {
+      expect(Array.from(new Uint8Array(result.value))).toEqual(Array.from(bytes));
+    }
+    expect(calls).toEqual([
+      { offset: 0, maxBytes: 3 },
+      { offset: 3, maxBytes: 3 },
+      { offset: 6, maxBytes: 3 },
+    ]);
+  });
+
+  it("loadSessionArchiveBytes aborts before the next chunk and does not issue a further read", async () => {
+    const controller = new AbortController();
+    const calls: number[] = [];
+    const bridge = createLeafAndroidBridge(makePlugin({
+      readSessionArchiveChunk: vi.fn(async (request: { sessionId: string; offset: number; maxBytes: number }) => {
+        calls.push(request.offset);
+        controller.abort();
+        return {
+          ok: true,
+          value: {
+            sessionId: request.sessionId,
+            offset: request.offset,
+            totalBytes: 6,
+            eof: false,
+            dataBase64: Buffer.from([1, 2, 3]).toString("base64"),
+          },
+        };
+      }),
+    }));
+
+    const result = await loadSessionArchiveBytes(bridge, SESSION_ID, { chunkSize: 3, signal: controller.signal });
+    expect(result.ok).toBe(false);
+    if (!result.ok) {
+      expect(result.error.code).toBe("CANCELLED");
+      expectUuid(result.error.correlationId);
+    }
+    expect(calls).toEqual([0]);
+  });
+
+  it("loadSessionArchiveBytes rejects empty non-eof chunks and oversized archives", async () => {
+    const emptyChunkBridge = createLeafAndroidBridge(makePlugin({
+      readSessionArchiveChunk: vi.fn(async (request: { sessionId: string; offset: number; maxBytes: number }) => ({
+        ok: true,
+        value: { sessionId: request.sessionId, offset: request.offset, totalBytes: 10, eof: false, dataBase64: "" },
+      })),
+    }));
+    const empty = await loadSessionArchiveBytes(emptyChunkBridge, SESSION_ID, { chunkSize: 3 });
+    expect(empty.ok).toBe(false);
+    if (!empty.ok) {
+      expect(empty.error.code).toBe("SERVICE_UNAVAILABLE");
+      expectUuid(empty.error.correlationId);
+    }
+
+    const oversizedMetaBridge = createLeafAndroidBridge(makePlugin({
+      readSessionArchiveChunk: vi.fn(async (request: { sessionId: string; offset: number; maxBytes: number }) => ({
+        ok: true,
+        value: { sessionId: request.sessionId, offset: request.offset, totalBytes: MAX_ARCHIVE_TOTAL_BYTES + 1, eof: true, dataBase64: "AQI=" },
+      })),
+    }));
+    const oversizedMeta = await loadSessionArchiveBytes(oversizedMetaBridge, SESSION_ID, { chunkSize: 3 });
+    expect(oversizedMeta.ok).toBe(false);
+    if (!oversizedMeta.ok) {
+      expect(oversizedMeta.error.code).toBe("SERVICE_UNAVAILABLE");
+      expectUuid(oversizedMeta.error.correlationId);
+    }
+
+    let chunkCall = 0;
+    const quotaOverflowBridge = createLeafAndroidBridge(makePlugin({
+      readSessionArchiveChunk: vi.fn(async (request: { sessionId: string; offset: number; maxBytes: number }) => {
+        chunkCall += 1;
+        if (chunkCall === 1) {
+          return {
+            ok: true,
+            value: {
+              sessionId: request.sessionId,
+              offset: request.offset,
+              totalBytes: MAX_ARCHIVE_TOTAL_BYTES,
+              eof: false,
+              dataBase64: Buffer.alloc(MAX_ARCHIVE_CHUNK_BYTES, 1).toString("base64"),
+            },
+          };
+        }
+        // Force totalRead > totalBytes while each chunk stays <= MAX_ARCHIVE_CHUNK_BYTES
+        return {
+          ok: true,
+          value: {
+            sessionId: request.sessionId,
+            offset: request.offset,
+            totalBytes: MAX_ARCHIVE_CHUNK_BYTES,
+            eof: false,
+            dataBase64: Buffer.from([1, 2, 3]).toString("base64"),
+          },
+        };
+      }),
+    }));
+    const tooLarge = await loadSessionArchiveBytes(quotaOverflowBridge, SESSION_ID, { chunkSize: MAX_ARCHIVE_CHUNK_BYTES });
+    expect(tooLarge.ok).toBe(false);
+    if (!tooLarge.ok) {
+      expect(tooLarge.error.code).toBe("QUOTA_EXCEEDED");
+      expectUuid(tooLarge.error.correlationId);
+    }
+  });
+
+  it("loadSessionArchiveBytes surfaces UNAUTHORIZED without leaking details", async () => {
+    const bridge = createLeafAndroidBridge(makePlugin({
+      readSessionArchiveChunk: vi.fn(async () => ({
+        ok: false,
+        error: { code: "UNAUTHORIZED", correlationId: "00000000-0000-4000-8000-000000000099" },
+      })),
+    }));
+    const result = await loadSessionArchiveBytes(bridge, SESSION_ID, { chunkSize: 3 });
+    expect(result).toEqual({
+      ok: false,
+      error: { code: "UNAUTHORIZED", correlationId: "00000000-0000-4000-8000-000000000099" },
+    });
   });
 });

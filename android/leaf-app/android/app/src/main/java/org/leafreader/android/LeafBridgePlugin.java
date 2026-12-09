@@ -5,7 +5,12 @@ import android.content.Intent;
 import android.database.Cursor;
 import android.graphics.BitmapFactory;
 import android.net.Uri;
+import android.os.ParcelFileDescriptor;
 import android.provider.DocumentsContract;
+import android.system.ErrnoException;
+import android.system.Os;
+import android.system.OsConstants;
+import android.util.Base64;
 import androidx.activity.result.ActivityResult;
 import com.getcapacitor.Bridge;
 import com.getcapacitor.JSArray;
@@ -18,13 +23,17 @@ import com.getcapacitor.annotation.CapacitorPlugin;
 import java.io.FileNotFoundException;
 import java.io.IOException;
 import java.io.InputStream;
+import java.io.InterruptedIOException;
 import java.security.DigestInputStream;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Iterator;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
+import java.util.Map;
 import java.util.UUID;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -68,6 +77,36 @@ public class LeafBridgePlugin extends Plugin {
     private static final String ACTION_PICK_BOOKS = "pickBooksResult";
     private static final String ACTION_RECOVER_TEMP_GRANT = "recoverTemporaryGrantResult";
     private static final String ACTION_RELINK_BOOK = "relinkBookResult";
+    private static final int MAX_ARCHIVE_CHUNK_BYTES = 512 * 1024;
+    private static final int MAX_CACHED_SESSION_FILES = 2;
+
+    private static final class CachedSessionFile {
+        final String sessionId;
+        final String bookId;
+        final int accessGeneration;
+        final String documentUri;
+        final ParcelFileDescriptor pfd;
+        final long totalBytes;
+
+        CachedSessionFile(
+                String sessionId,
+                String bookId,
+                int accessGeneration,
+                String documentUri,
+                ParcelFileDescriptor pfd,
+                long totalBytes) {
+            this.sessionId = sessionId;
+            this.bookId = bookId;
+            this.accessGeneration = accessGeneration;
+            this.documentUri = documentUri;
+            this.pfd = pfd;
+            this.totalBytes = totalBytes;
+        }
+    }
+
+    private final Object archiveCacheLock = new Object();
+    private final LinkedHashMap<String, CachedSessionFile> cachedSessionFiles =
+            new LinkedHashMap<String, CachedSessionFile>(MAX_CACHED_SESSION_FILES, 0.75f, true);
 
     private final Object lock = new Object();
     private SqliteLeafStoreBackend store;
@@ -93,6 +132,7 @@ public class LeafBridgePlugin extends Plugin {
     @Override
     protected void handleOnDestroy() {
         ExecutorService executorToShutdown = null;
+        closeAllCachedSessionFiles();
         synchronized (lock) {
             executorToShutdown = ioExecutor;
             ioExecutor = null;
@@ -280,12 +320,323 @@ public class LeafBridgePlugin extends Plugin {
                 resolveBridgeError(call, result);
                 return;
             }
+            closeCachedSessionFile(sessionId);
             JSObject value = new JSObject();
             value.put("sessionId", sessionId);
             value.put("closed", true);
             resolveOk(call, value);
         } catch (RuntimeException e) {
             resolveServiceUnavailable(call);
+        }
+    }
+
+    @PluginMethod
+    public void readSessionArchiveChunk(PluginCall call) {
+        if (!authorize(call)) {
+            return;
+        }
+        String sessionId = requireUuidField(call, "sessionId");
+        if (sessionId == null) {
+            return;
+        }
+        if (!rejectUnknownKeys(call, new String[] { "sessionId", "offset", "maxBytes" })) {
+            return;
+        }
+        final long offset;
+        final int maxBytes;
+        try {
+            offset = requireIntegralLongField(call, "offset");
+            maxBytes = requireIntegralIntField(call, "maxBytes");
+        } catch (IllegalArgumentException e) {
+            resolveInvalidRequest(call);
+            return;
+        }
+        if (offset < 0L || offset > EpubBudgetLimits.DEFAULT_MAX_ARCHIVE_BYTES) {
+            resolveInvalidRequest(call);
+            return;
+        }
+        if (maxBytes < 1 || maxBytes > MAX_ARCHIVE_CHUNK_BYTES) {
+            resolveInvalidRequest(call);
+            return;
+        }
+
+        final LeafLibraryService service = serviceOrUnavailable(call);
+        if (service == null) {
+            return;
+        }
+        executeIo(call, () -> {
+            BridgeResult<ReaderSession> active = service.getActiveSession(sessionId);
+            if (!active.ok()) {
+                closeCachedSessionFile(sessionId);
+                resolveBridgeError(call, active);
+                return;
+            }
+            ReaderSession session = active.value();
+            final UriBindingRecord binding;
+            final LibraryBookRecord book;
+            synchronized (lock) {
+                binding = store == null ? null : store.getUriBinding(session.bookId());
+                book = store == null ? null : store.getBook(session.bookId());
+            }
+            if (binding == null || book == null || binding.documentUri() == null) {
+                closeCachedSessionFile(sessionId);
+                resolveError(call, SafeErrorCode.SOURCE_UNREADABLE);
+                return;
+            }
+            final Uri uri;
+            try {
+                uri = Uri.parse(binding.documentUri());
+            } catch (RuntimeException e) {
+                closeCachedSessionFile(sessionId);
+                resolveError(call, SafeErrorCode.SOURCE_UNREADABLE);
+                return;
+            }
+            if (!"content".equalsIgnoreCase(uri.getScheme())) {
+                closeCachedSessionFile(sessionId);
+                resolveError(call, SafeErrorCode.SOURCE_UNREADABLE);
+                return;
+            }
+
+            CachedSessionFile cached = getCachedSessionFile(sessionId, session.accessGeneration(), binding.documentUri());
+            ParcelFileDescriptor pfd = cached == null ? null : cached.pfd;
+            boolean openedHere = false;
+            try {
+                if (pfd == null) {
+                    pfd = getContext().getContentResolver().openFileDescriptor(uri, "r");
+                    openedHere = true;
+                }
+                if (pfd == null) {
+                    closeCachedSessionFile(sessionId);
+                    resolveError(call, SafeErrorCode.SOURCE_UNREADABLE);
+                    return;
+                }
+
+                long statSize = pfd.getStatSize();
+                if (statSize > EpubBudgetLimits.DEFAULT_MAX_ARCHIVE_BYTES) {
+                    closeCachedSessionFile(sessionId);
+                    if (openedHere) {
+                        closeQuietly(pfd);
+                    }
+                    resolveError(call, SafeErrorCode.QUOTA_EXCEEDED);
+                    return;
+                }
+
+                if (statSize >= 0L) {
+                    if (offset >= statSize) {
+                        closeCachedSessionFile(sessionId);
+                        if (openedHere) {
+                            closeQuietly(pfd);
+                        }
+                        JSObject value = new JSObject();
+                        value.put("sessionId", sessionId);
+                        value.put("offset", offset);
+                        value.put("totalBytes", statSize);
+                        value.put("eof", true);
+                        value.put("dataBase64", "");
+                        resolveOk(call, value);
+                        return;
+                    }
+
+                    int toRead = (int) Math.min((long) maxBytes, statSize - offset);
+                    byte[] buffer = new byte[toRead];
+                    int totalRead = 0;
+                    boolean shortEof = false;
+                    while (totalRead < toRead) {
+                        try {
+                            int read = Os.pread(pfd.getFileDescriptor(), buffer, totalRead, toRead - totalRead, offset + totalRead);
+                            if (read <= 0) {
+                                shortEof = true;
+                                break;
+                            }
+                            totalRead += read;
+                        } catch (ErrnoException e) {
+                            if (e.errno == OsConstants.EINTR) {
+                                continue;
+                            }
+                            throw e;
+                        }
+                    }
+                    long reportedTotal = shortEof ? (offset + (long) totalRead) : statSize;
+                    boolean eof = shortEof || totalRead == 0 || ((offset + (long) totalRead) >= reportedTotal);
+                    byte[] payload = totalRead == buffer.length ? buffer : Arrays.copyOf(buffer, totalRead);
+                    if (eof) {
+                        closeCachedSessionFile(sessionId);
+                        if (openedHere) {
+                            closeQuietly(pfd);
+                        }
+                    } else if (openedHere) {
+                        cacheSessionFile(sessionId, new CachedSessionFile(
+                                sessionId,
+                                session.bookId(),
+                                session.accessGeneration(),
+                                binding.documentUri(),
+                                pfd,
+                                reportedTotal));
+                    }
+                    JSObject value = new JSObject();
+                    value.put("sessionId", sessionId);
+                    value.put("offset", offset);
+                    value.put("totalBytes", reportedTotal);
+                    value.put("eof", eof);
+                    value.put("dataBase64", Base64.encodeToString(payload, Base64.NO_WRAP));
+                    resolveOk(call, value);
+                    return;
+                }
+
+                // Unknown size or non-seekable stat: fall back to stream.
+                closeCachedSessionFile(sessionId);
+                if (openedHere) {
+                    closeQuietly(pfd);
+                }
+                readChunkByInputStream(call, sessionId, book, uri, offset, maxBytes);
+            } catch (ErrnoException e) {
+                closeCachedSessionFile(sessionId);
+                if (openedHere) {
+                    closeQuietly(pfd);
+                }
+                readChunkByInputStreamSafe(call, sessionId, book, uri, offset, maxBytes);
+            } catch (InterruptedIOException e) {
+                closeCachedSessionFile(sessionId);
+                if (openedHere) {
+                    closeQuietly(pfd);
+                }
+                readChunkByInputStreamSafe(call, sessionId, book, uri, offset, maxBytes);
+            } catch (SecurityException e) {
+                closeCachedSessionFile(sessionId);
+                if (openedHere) {
+                    closeQuietly(pfd);
+                }
+                resolveError(call, SafeErrorCode.SOURCE_UNREADABLE);
+            } catch (FileNotFoundException e) {
+                closeCachedSessionFile(sessionId);
+                if (openedHere) {
+                    closeQuietly(pfd);
+                }
+                resolveError(call, SafeErrorCode.SOURCE_UNREADABLE);
+            } catch (RuntimeException e) {
+                closeCachedSessionFile(sessionId);
+                if (openedHere) {
+                    closeQuietly(pfd);
+                }
+                resolveError(call, SafeErrorCode.SOURCE_UNREADABLE);
+            }
+        });
+    }
+
+    private void readChunkByInputStreamSafe(
+            PluginCall call,
+            String sessionId,
+            LibraryBookRecord book,
+            Uri uri,
+            long offset,
+            int maxBytes) {
+        try {
+            readChunkByInputStream(call, sessionId, book, uri, offset, maxBytes);
+        } catch (RuntimeException e) {
+            closeCachedSessionFile(sessionId);
+            resolveError(call, SafeErrorCode.SOURCE_UNREADABLE);
+        }
+    }
+
+    private void readChunkByInputStream(
+            PluginCall call,
+            String sessionId,
+            LibraryBookRecord book,
+            Uri uri,
+            long offset,
+            int maxBytes) {
+        InputStream in = null;
+        try {
+            in = getContext().getContentResolver().openInputStream(uri);
+            if (in == null) {
+                closeCachedSessionFile(sessionId);
+                resolveError(call, SafeErrorCode.SOURCE_UNREADABLE);
+                return;
+            }
+            long skipped = 0L;
+            byte[] skipBuffer = new byte[8192];
+            while (skipped < offset) {
+                long remaining = offset - skipped;
+                int want = (int) Math.min((long) skipBuffer.length, remaining);
+                int read = in.read(skipBuffer, 0, want);
+                if (read < 0) {
+                    JSObject value = new JSObject();
+                    value.put("sessionId", sessionId);
+                    value.put("offset", offset);
+                    value.put("totalBytes", skipped);
+                    value.put("eof", true);
+                    value.put("dataBase64", "");
+                    resolveOk(call, value);
+                    return;
+                }
+                skipped += (long) read;
+                if (skipped > EpubBudgetLimits.DEFAULT_MAX_ARCHIVE_BYTES) {
+                    resolveError(call, SafeErrorCode.QUOTA_EXCEEDED);
+                    return;
+                }
+            }
+
+            byte[] buffer = new byte[maxBytes];
+            int totalRead = 0;
+            while (totalRead < maxBytes) {
+                int read = in.read(buffer, totalRead, maxBytes - totalRead);
+                if (read < 0) {
+                    break;
+                }
+                totalRead += read;
+                if ((offset + (long) totalRead) > EpubBudgetLimits.DEFAULT_MAX_ARCHIVE_BYTES) {
+                    resolveError(call, SafeErrorCode.QUOTA_EXCEEDED);
+                    return;
+                }
+            }
+
+            boolean eof = false;
+            if (totalRead == 0) {
+                eof = true;
+            } else {
+                int peek = in.read();
+                eof = peek < 0;
+                if (!eof && (offset + (long) totalRead) >= EpubBudgetLimits.DEFAULT_MAX_ARCHIVE_BYTES) {
+                    resolveError(call, SafeErrorCode.QUOTA_EXCEEDED);
+                    return;
+                }
+            }
+
+            long totalBytes;
+            if (eof) {
+                totalBytes = offset + (long) totalRead;
+                if (totalBytes > EpubBudgetLimits.DEFAULT_MAX_ARCHIVE_BYTES) {
+                    resolveError(call, SafeErrorCode.QUOTA_EXCEEDED);
+                    return;
+                }
+            } else {
+                long known = book == null ? 0L : book.byteLength();
+                long lowerBound = Math.max(offset + (long) totalRead + 1L, known);
+                totalBytes = Math.min(EpubBudgetLimits.DEFAULT_MAX_ARCHIVE_BYTES, lowerBound);
+            }
+
+            byte[] payload = totalRead == buffer.length ? buffer : Arrays.copyOf(buffer, totalRead);
+            JSObject value = new JSObject();
+            value.put("sessionId", sessionId);
+            value.put("offset", offset);
+            value.put("totalBytes", totalBytes);
+            value.put("eof", eof);
+            value.put("dataBase64", Base64.encodeToString(payload, Base64.NO_WRAP));
+            resolveOk(call, value);
+        } catch (SecurityException e) {
+            closeCachedSessionFile(sessionId);
+            resolveError(call, SafeErrorCode.SOURCE_UNREADABLE);
+        } catch (FileNotFoundException e) {
+            closeCachedSessionFile(sessionId);
+            resolveError(call, SafeErrorCode.SOURCE_UNREADABLE);
+        } catch (IOException e) {
+            closeCachedSessionFile(sessionId);
+            resolveError(call, SafeErrorCode.SOURCE_UNREADABLE);
+        } catch (RuntimeException e) {
+            closeCachedSessionFile(sessionId);
+            resolveError(call, SafeErrorCode.SOURCE_UNREADABLE);
+        } finally {
+            closeQuietly(in);
         }
     }
 
@@ -415,6 +766,7 @@ public class LeafBridgePlugin extends Plugin {
             if (existing != null && covers != null) {
                 covers.deleteCoverIfPresent(existing.bookId(), existing.coverKey());
             }
+            closeCachedSessionFilesForBook(bookId);
             JSObject value = new JSObject();
             value.put("removed", true);
             value.put("bookId", bookId);
@@ -712,6 +1064,9 @@ public class LeafBridgePlugin extends Plugin {
                     action,
                     coverCallback(covers),
                     System.currentTimeMillis());
+            if ("replace".equals(action) && outcome != null && outcome.existingBookId() != null) {
+                closeCachedSessionFilesForBook(outcome.existingBookId());
+            }
             resolveOk(call, outcomeToJson(outcome));
         });
     }
@@ -992,6 +1347,132 @@ public class LeafBridgePlugin extends Plugin {
         }
     }
 
+    private void closeCachedSessionFile(String sessionId) {
+        if (sessionId == null) {
+            return;
+        }
+        CachedSessionFile cached = null;
+        synchronized (archiveCacheLock) {
+            cached = cachedSessionFiles.remove(sessionId);
+        }
+        closeCachedSessionFileQuietly(cached);
+    }
+
+    private void closeCachedSessionFilesForBook(String bookId) {
+        if (bookId == null) {
+            return;
+        }
+        List<CachedSessionFile> toClose = new ArrayList<CachedSessionFile>();
+        synchronized (archiveCacheLock) {
+            Iterator<Map.Entry<String, CachedSessionFile>> it = cachedSessionFiles.entrySet().iterator();
+            while (it.hasNext()) {
+                CachedSessionFile cached = it.next().getValue();
+                if (cached != null && bookId.equals(cached.bookId)) {
+                    toClose.add(cached);
+                    it.remove();
+                }
+            }
+        }
+        for (int i = 0; i < toClose.size(); i++) {
+            closeCachedSessionFileQuietly(toClose.get(i));
+        }
+    }
+
+    private void closeAllCachedSessionFiles() {
+        List<CachedSessionFile> toClose = new ArrayList<CachedSessionFile>();
+        synchronized (archiveCacheLock) {
+            toClose.addAll(cachedSessionFiles.values());
+            cachedSessionFiles.clear();
+        }
+        for (int i = 0; i < toClose.size(); i++) {
+            closeCachedSessionFileQuietly(toClose.get(i));
+        }
+    }
+
+    private static void closeCachedSessionFileQuietly(CachedSessionFile cached) {
+        if (cached == null || cached.pfd == null) {
+            return;
+        }
+        try {
+            cached.pfd.close();
+        } catch (IOException ignored) {
+            // No sensitive details.
+        } catch (RuntimeException ignored) {
+            // No sensitive details.
+        }
+    }
+
+    private void cacheSessionFile(String sessionId, CachedSessionFile candidate) {
+        if (sessionId == null || candidate == null) {
+            closeCachedSessionFileQuietly(candidate);
+            return;
+        }
+        CachedSessionFile evicted = null;
+        synchronized (archiveCacheLock) {
+            CachedSessionFile existing = cachedSessionFiles.remove(sessionId);
+            if (existing != null && existing.pfd != candidate.pfd) {
+                closeCachedSessionFileQuietly(existing);
+            }
+            while (cachedSessionFiles.size() >= MAX_CACHED_SESSION_FILES) {
+                Iterator<Map.Entry<String, CachedSessionFile>> it = cachedSessionFiles.entrySet().iterator();
+                if (!it.hasNext()) {
+                    break;
+                }
+                Map.Entry<String, CachedSessionFile> eldest = it.next();
+                evicted = eldest.getValue();
+                it.remove();
+                closeCachedSessionFileQuietly(evicted);
+            }
+            cachedSessionFiles.put(sessionId, candidate);
+        }
+    }
+
+    private CachedSessionFile getCachedSessionFile(
+            String sessionId,
+            int accessGeneration,
+            String documentUri) {
+        synchronized (archiveCacheLock) {
+            CachedSessionFile cached = cachedSessionFiles.get(sessionId);
+            if (cached == null) {
+                return null;
+            }
+            if (cached.accessGeneration != accessGeneration
+                    || cached.documentUri == null
+                    || !cached.documentUri.equals(documentUri)) {
+                cachedSessionFiles.remove(sessionId);
+                closeCachedSessionFileQuietly(cached);
+                return null;
+            }
+            return cached;
+        }
+    }
+
+    private static void closeQuietly(ParcelFileDescriptor pfd) {
+        if (pfd == null) {
+            return;
+        }
+        try {
+            pfd.close();
+        } catch (IOException ignored) {
+            // No sensitive details.
+        } catch (RuntimeException ignored) {
+            // No sensitive details.
+        }
+    }
+
+    private static void closeQuietly(InputStream in) {
+        if (in == null) {
+            return;
+        }
+        try {
+            in.close();
+        } catch (IOException ignored) {
+            // No sensitive details.
+        } catch (RuntimeException ignored) {
+            // No sensitive details.
+        }
+    }
+
     private static JSObject buildBatchResult(boolean cancelled, ImportEntryPoint entryPoint, JSArray items) {
         JSObject value = new JSObject();
         value.put("cancelled", cancelled);
@@ -1174,6 +1655,38 @@ public class LeafBridgePlugin extends Plugin {
             return null;
         }
         return value;
+    }
+
+    private static long requireIntegralLongField(PluginCall call, String field) {
+        JSObject data = call.getData();
+        if (data == null || !data.has(field) || data.isNull(field)) {
+            throw new IllegalArgumentException("missing");
+        }
+        Object raw;
+        try {
+            raw = data.get(field);
+        } catch (JSONException e) {
+            throw new IllegalArgumentException("missing", e);
+        }
+        if (!(raw instanceof Number) || raw instanceof Boolean) {
+            throw new IllegalArgumentException("not-number");
+        }
+        double numeric = ((Number) raw).doubleValue();
+        if (Double.isNaN(numeric) || Double.isInfinite(numeric) || numeric % 1.0 != 0.0) {
+            throw new IllegalArgumentException("not-integral");
+        }
+        if (numeric < (double) Long.MIN_VALUE || numeric > (double) Long.MAX_VALUE) {
+            throw new IllegalArgumentException("out-of-range");
+        }
+        return (long) numeric;
+    }
+
+    private static int requireIntegralIntField(PluginCall call, String field) {
+        long value = requireIntegralLongField(call, field);
+        if (value < Integer.MIN_VALUE || value > Integer.MAX_VALUE) {
+            throw new IllegalArgumentException("out-of-range");
+        }
+        return (int) value;
     }
 
     private static JSObject bookToJson(LibraryBookRecord book) {
@@ -1444,6 +1957,7 @@ public class LeafBridgePlugin extends Plugin {
             return;
         }
         executeIo(call, () -> {
+            closeAllCachedSessionFiles();
             RevalidationSummary summary = coordinator.revalidateAll(
                     new AndroidSourceProbeAdapter(),
                     coverCallback(covers),
@@ -1483,12 +1997,16 @@ public class LeafBridgePlugin extends Plugin {
             return;
         }
         executeIo(call, () -> {
+            closeCachedSessionFilesForBook(bookId);
             PreOpenOutcome outcome = coordinator.prepareOpenBook(
                     bookId,
                     new AndroidSourceProbeAdapter(),
                     new AndroidChangedEpubValidator(),
                     coverCallback(covers),
                     System.currentTimeMillis());
+            if (outcome == null || outcome.status() != PreOpenOutcome.Status.OPENED) {
+                closeCachedSessionFilesForBook(bookId);
+            }
             resolveOk(call, preOpenOutcomeToJson(outcome));
         });
     }
@@ -1538,6 +2056,7 @@ public class LeafBridgePlugin extends Plugin {
             resolveInvalidRequest(call);
             return;
         }
+        closeCachedSessionFilesForBook(bookId);
         if (result == null || result.getResultCode() != android.app.Activity.RESULT_OK || result.getData() == null) {
             JSObject value = new JSObject();
             value.put("cancelled", true);
@@ -1561,6 +2080,7 @@ public class LeafBridgePlugin extends Plugin {
             return;
         }
         executeIo(call, () -> {
+            closeCachedSessionFilesForBook(bookId);
             boolean persisted = takePersistableReadPermission(uri);
             if (!persisted) {
                 JSObject value = new JSObject();
@@ -1587,6 +2107,7 @@ public class LeafBridgePlugin extends Plugin {
                     true,
                     coverCallback(covers),
                     System.currentTimeMillis());
+            closeCachedSessionFilesForBook(bookId);
             JSObject value = new JSObject();
             value.put("cancelled", false);
             value.put("item", outcomeToJson(outcome));

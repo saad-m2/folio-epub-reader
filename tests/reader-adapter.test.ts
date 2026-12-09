@@ -663,4 +663,137 @@ describe("ReaderAdapter", () => {
     frameDoc.querySelector("p")!.dispatchEvent(new MouseEvent("click", { bubbles: true, clientX: 50 }));
     expect(interactions).toHaveBeenCalledWith({ kind: "reader-click", zone: "left" });
   });
+
+  it("preserves passage and quote context under preserve-passage reflow policy", async () => {
+    const mockBook = createMockBook();
+    const doc = document.implementation.createHTMLDocument();
+    doc.body.textContent = "Before the saved passage and after";
+    const range = doc.createRange();
+    range.setStart(doc.body.firstChild!, 11);
+    range.collapse(true);
+    Object.assign(mockBook, { getRange: vi.fn().mockResolvedValue(range) });
+    const rendition = mockBook.renderTo();
+    rendition.getRange = vi.fn().mockReturnValue(range);
+    rendition.resize = vi.fn();
+    rendition.currentLocation = vi.fn().mockReturnValue({ href: "ch1.xhtml", cfi: "epubcfi(/6/4!/4/2:11)", percentage: 0.5 });
+    (mockBook.spine.get as any).mockImplementation((href: string) => href === "ch1.xhtml" ? { href: "ch1.xhtml", index: 0 } : undefined);
+    (mockBook.packaging as any).spine = [{}];
+    vi.doMock("epubjs", () => ({ default: vi.fn().mockReturnValue(mockBook) }));
+    const { ReaderAdapter } = await import("../src/renderer/reader-adapter");
+    const adapter = new ReaderAdapter(host, { reflowPolicy: "preserve-passage" });
+    const appearance = { theme: "light" as const, fontSize: 16, margin: 40, lineHeight: 1.5, paragraphSpacing: 0, fontFamily: "Georgia" };
+    await adapter.open({ archiveBytes: new ArrayBuffer(0), mode: "continuous", appearance });
+
+    Object.defineProperty(host, "clientWidth", { value: 320, configurable: true });
+    Object.defineProperty(host, "clientHeight", { value: 640, configurable: true });
+
+    const snap = await adapter.applyAppearance({ ...appearance, fontSize: 20 });
+    expect(rendition.display).toHaveBeenLastCalledWith("epubcfi(/6/4!/4/2:11)");
+    expect(rendition.resize).toHaveBeenCalledWith(320, 640);
+    expect(snap.location.cfi).toBe("epubcfi(/6/4!/4/2:11)");
+    expect(snap.location.quote).toContain("saved passage");
+    expect(snap.location.quotePrefix).toBeDefined();
+    expect(snap.location.quoteSuffix).toBeDefined();
+
+    await adapter.reflow({ ...appearance, fontSize: 18 });
+    expect(rendition.display).toHaveBeenLastCalledWith("epubcfi(/6/4!/4/2:11)");
+    await adapter.close();
+  });
+
+  it("captures synchronous quote context for mode/layout changes under preserve-passage policy", async () => {
+    const mockBook = createMockBook();
+    const doc = document.implementation.createHTMLDocument();
+    doc.body.textContent = "Alpha beta gamma delta epsilon";
+    const range = doc.createRange();
+    range.setStart(doc.body.firstChild!, 6);
+    range.collapse(true);
+    Object.assign(mockBook, { getRange: vi.fn().mockResolvedValue(range) });
+    const rendition = mockBook.renderTo();
+    rendition.getRange = vi.fn().mockReturnValue(range);
+    rendition.resize = vi.fn();
+    rendition.currentLocation = vi.fn().mockReturnValue({ href: "ch1.xhtml", cfi: "epubcfi(/6/4!/4/2:6)", percentage: 0.2 });
+    vi.doMock("epubjs", () => ({ default: vi.fn().mockReturnValue(mockBook) }));
+    const { ReaderAdapter } = await import("../src/renderer/reader-adapter");
+    const adapter = new ReaderAdapter(host, { reflowPolicy: "preserve-passage" });
+    const appearance = { theme: "light" as const, fontSize: 16, margin: 40, lineHeight: 1.5, paragraphSpacing: 0, fontFamily: "Georgia" };
+    await adapter.open({ archiveBytes: new ArrayBuffer(0), mode: "paginated", appearance });
+    await adapter.setPageLayout("double", appearance);
+    expect(rendition.display).toHaveBeenLastCalledWith("epubcfi(/6/4!/4/2:6)");
+    await adapter.setMode("continuous", appearance);
+    expect(rendition.display).toHaveBeenLastCalledWith("epubcfi(/6/4!/4/2:6)");
+    await adapter.close();
+  });
+
+  it("preserve-passage avoids resize(0,0) but resizes when dimensions are positive", async () => {
+    const mockBook = createMockBook();
+    const rendition = mockBook.renderTo();
+    rendition.resize = vi.fn();
+    vi.doMock("epubjs", () => ({ default: vi.fn().mockReturnValue(mockBook) }));
+    const { ReaderAdapter } = await import("../src/renderer/reader-adapter");
+    const adapter = new ReaderAdapter(host, { reflowPolicy: "preserve-passage" });
+    const appearance = { theme: "light" as const, fontSize: 16, margin: 40, lineHeight: 1.5, paragraphSpacing: 0, fontFamily: "Georgia" };
+    await adapter.open({ archiveBytes: new ArrayBuffer(0), mode: "continuous", appearance });
+
+    Object.defineProperty(host, "clientWidth", { value: 0, configurable: true });
+    Object.defineProperty(host, "clientHeight", { value: 0, configurable: true });
+    rendition.resize.mockClear();
+    await adapter.applyAppearance({ ...appearance, fontSize: 17 });
+    expect(rendition.resize).not.toHaveBeenCalled();
+
+    Object.defineProperty(host, "clientWidth", { value: 500, configurable: true });
+    Object.defineProperty(host, "clientHeight", { value: 700, configurable: true });
+    await adapter.applyAppearance({ ...appearance, fontSize: 18 });
+    expect(rendition.resize).toHaveBeenCalledWith(500, 700);
+    await adapter.close();
+  });
+
+  it("injects scrollbar-hiding rules only when requested", async () => {
+    const mockBook = createMockBook();
+    vi.doMock("epubjs", () => ({ default: vi.fn().mockReturnValue(mockBook) }));
+    const { ReaderAdapter } = await import("../src/renderer/reader-adapter");
+    const appearance = { theme: "light" as const, fontSize: 16, margin: 40, lineHeight: 1.5, paragraphSpacing: 0, fontFamily: "Georgia" };
+
+    const hidden = new ReaderAdapter(host, { hideScrollbars: true });
+    await hidden.open({ archiveBytes: new ArrayBuffer(0), mode: "continuous", appearance });
+    const hiddenCss = renderedStyles(mockBook.renderTo());
+    expect(hiddenCss).toContain("scrollbar-width: none");
+    expect(hiddenCss).toContain("::-webkit-scrollbar");
+    await hidden.close();
+
+    const normal = new ReaderAdapter(host);
+    await normal.open({ archiveBytes: new ArrayBuffer(0), mode: "continuous", appearance });
+    const normalCss = renderedStyles(mockBook.renderTo());
+    expect(normalCss).not.toContain("scrollbar-width: none");
+    expect(normalCss).not.toContain("::-webkit-scrollbar");
+    await normal.close();
+  });
+
+  it("reports overallProgress in snapshot for TOC and non-TOC books", async () => {
+    const mockBook = createMockBook();
+    (mockBook.packaging as any).spine = [{}, {}, {}, {}];
+    mockBook.spine.get = vi.fn().mockReturnValue({ href: "ch1.xhtml", index: 2 });
+    vi.doMock("epubjs", () => ({ default: vi.fn().mockReturnValue(mockBook) }));
+    const { ReaderAdapter } = await import("../src/renderer/reader-adapter");
+    const adapter = new ReaderAdapter(host);
+    const appearance = { theme: "light" as const, fontSize: 16, margin: 40, lineHeight: 1.5, paragraphSpacing: 0, fontFamily: "Georgia" };
+    const withToc = await adapter.open({ archiveBytes: new ArrayBuffer(0), mode: "continuous", appearance });
+    expect(withToc.location.navId).toBe("ch1");
+    expect(withToc.progress).toBe(0.5);
+    expect(withToc.overallProgress).toBeCloseTo(0.625, 3);
+    await adapter.close();
+
+    vi.resetModules();
+    const noTocBook = createMockBook();
+    noTocBook.navigation.toc = [];
+    (noTocBook.packaging as any).spine = [{}, {}, {}, {}];
+    noTocBook.spine.get = vi.fn().mockReturnValue({ href: "ch1.xhtml", index: 2 });
+    vi.doMock("epubjs", () => ({ default: vi.fn().mockReturnValue(noTocBook) }));
+    const { ReaderAdapter: Adapter2 } = await import("../src/renderer/reader-adapter");
+    const adapter2 = new Adapter2(host);
+    const noToc = await adapter2.open({ archiveBytes: new ArrayBuffer(0), mode: "continuous", appearance });
+    expect(noToc.hasNavigation).toBe(false);
+    expect(noToc.progress).toBeCloseTo(0.625, 3);
+    expect(noToc.overallProgress).toBeCloseTo(0.625, 3);
+    await adapter2.close();
+  });
 });

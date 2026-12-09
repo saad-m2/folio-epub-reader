@@ -1,10 +1,10 @@
-# Leaf Android App (EA02 complete: A06–A09 foundation, shell, entry points & revalidation)
+# Leaf Android App (`EA02` + `A10` reader core complete: `A06`–`A10`)
 
-This folder contains the production Android host, responsive UI shell, guarded EPUB import pipeline, and source revalidation/erasure engine for Leaf (`EA02`):
+This folder contains the production Android host, responsive UI shell, guarded EPUB import pipeline, source revalidation/erasure engine, and touch EPUB reader core for Leaf (`A06`–`A10`):
 
-- `src/` + `web/`: Capacitor React 18 web bundle (typed bridge contract, Play Books / ReadEra charcoal-and-sage shell, Home, Library, Reader pick-a-book, Settings, import/conflict/recovery/relink/cover flows)
+- `src/` + `web/`: Capacitor React 18 web bundle (typed bridge contract, Play Books / ReadEra charcoal-and-sage shell, Home, Library, full-viewport touch `AndroidReaderView` + `reader-layout` helpers, Settings, import/conflict/recovery/relink/cover flows)
 - `core-java/`: domain/storage contracts, guarded streaming EPUB validator, image bounds prober, import/conflict/recovery coordinator, and source revalidation/erasure coordinator
-- `android/`: Android host app (Capacitor WebView + typed bridge + dual-DB SQLite store + no-backup cover store + `ACTION_OPEN_DOCUMENT`/`ACTION_VIEW`/`ACTION_SEND` entry points + AndroidX `OnBackPressedCallback`)
+- `android/`: Android host app (Capacitor WebView + typed bridge including chunked `readSessionArchiveChunk` delivery + dual-DB SQLite store + no-backup cover store + `ACTION_OPEN_DOCUMENT`/`ACTION_VIEW`/`ACTION_SEND` entry points + AndroidX `OnBackPressedCallback`)
 - `scripts/build-apk.ps1`: offline build + manifest verification
 
 ## What this slice includes
@@ -25,6 +25,11 @@ This folder contains the production Android host, responsive UI shell, guarded E
 - Source availability revalidation & confirmed-deletion erasure (`A09`):
   - Event-driven revalidation (`revalidateLibrary` on mount, foreground return, and Home/Library entry — zero background polling timers), stale-generation guards, and pre-open bounded SHA-256 verification (`prepareOpenBook`) preserving saved entries and routing changed files into validated replacement confirmation.
   - Non-destructive retention on real Android providers (`new SourceAccessClassifier()` authorizes zero external providers for automatic permanent erasure per `A02`/`A05` ADR), explicit **Re-select file** relinking (`relinkBook`), and controlled-provider confirmed-deletion erasure (immediate session invalidation, late write rejection, atomic DB + cover removal, fresh `0%` re-import).
+- Full-viewport EPUB 2/3 touch reader, TOC sheet, layouts & passage-preserving reflow (`A10`):
+  - Bounded native archive chunk delivery (`LeafBridgePlugin.readSessionArchiveChunk`, `512 KiB` chunks up to `64 MiB` total, guarded by `LeafLibraryService.getActiveSession` UUID/generation/`BookAvailability.READABLE`/URI-binding validation and a bounded LRU `ParcelFileDescriptor` cache max 2 with explicit invalidation and zero new WebView asset/HTTP routes).
+  - Full-viewport quiet `Reader` (`AndroidReaderView.tsx` + `reader-layout.ts`): hides browse navigation (`.side-rail`, `.topbar`, `.bottom-nav`, `.fab-add`), hides continuous-mode scrollbars via shared `ReaderAdapter` `hideScrollbars`, and toggles floating top/bottom chrome on blank center taps with `.inert` + focused-descendant blur guard.
+  - Semantic nested TOC sheet with `#fragment` jumps, active location marker, and focus restoration; Reader settings sheet with **Continuous scrolling** / **Page-by-page**, **Single page** / **Two pages** spread preference (`>=760px` threshold with narrow-screen fallback note), and `System` / `Light` / `Sepia` / `Dark` theme switching.
+  - Passage-preserving reflow (`ReaderAdapter` `"preserve-passage"` option keeping Windows desktop `"section-start"` intact), no in-app orientation lock (`SCREEN_ORIENTATION_HITS=0`), Android hardware Back unwinding (sheet -> Reader -> prior browse view), and updated `web/index.html` strict CSP (`default-src 'none'` with `blob:`/`srcdoc` publication support).
 
 ## Verification
 
@@ -45,11 +50,12 @@ pnpm test
 pnpm build
 ```
 
-Verified on 2026-12-09:
-- Pure Java 17 core (`--release 17 -Xlint:all -Werror`): `36 passed, 0 failed`.
-- Root Windows Electron checks: `pnpm check`, `pnpm test` (`29` files / `461` tests including `tests/android-bridge-contract.test.ts` `15/15`), and `pnpm build` passed.
-- Offline debug APK (`leafFaultInject=none`, `org.leafreader.android`, `minSdk 35`, `targetSdk 36`, zero `-Xlint:all -Werror` warnings): `9,457,022` bytes, SHA-256 `c2ce4cdaa05b57dfe27117d0c54822c3fc100c60b2e945c8f11946b2c987b6f2`, `aapt2` badging & `xmltree` checks passed.
-- Android 16 AVD (`API 36`, WebView `133.0.6943.137`): default APK launched cleanly with zero bridge/runtime warnings, `#verify-bridge` reported `A06 bridge foundation: PASS`, `databases/leaf_library.db` (`45,056` B) and `no_backup/leaf_device_bindings.db` (`32,768` B) created with no WAL files; fault-injected `listener_unavailable` APK failed closed on the native error layout with `0` WebViews.
+Verified on 2026-12-09 (`A10`):
+- Pure Java 17 core (`--release 17 -Xlint:all -Werror`): `71 passed, 0 failed` (`LeafCoreContractAndStoreTest: 39`, `EpubValidationAndImportTest: 19`, `SourceRevalidationAndErasureTest: 13`).
+- `android/leaf-app` `pnpm run check:web` & `pnpm run build:web` (`app.js` `1,503,370` bytes, `0` `process.env` hits).
+- Root checks: `pnpm run check`, `pnpm test` (`31` test files / `506` tests passed, including `tests/reader-adapter.test.ts` `33`, `tests/android-bridge-contract.test.ts` `29`, `tests/android-shell.test.ts` `18`, `tests/android-reader.test.ts` `8`), and `pnpm run build` all exited `0`.
+- Offline debug APK (`leafFaultInject=none`, `org.leafreader.android`, `minSdk 35`, `targetSdk 36`, zero `-Xlint:all -Werror` warnings): `9,949,599` bytes, SHA-256 `2c6077bbae26c1758ea6bfb46efa362170171bf140267a59f4bc8e4900f97969`; `aapt2` badging, permissions (only `DYNAMIC_RECEIVER_NOT_EXPORTED_PERMISSION`), and `xmltree` (`allowBackup=false`, `usesCleartextTraffic=false`, `0` `screenOrientation` attributes) passed.
+- Android 16 AVD (`API 36`, WebView `133.0.6943.137`): verified live `ACTION_OPEN_DOCUMENT` EPUB 3 & EPUB 2 import with unchanged original SHA-256 hashes, continuous opening -> blank center tap chrome toggle (`0` `Blocked aria-hidden` errors) -> nested TOC + `#fragment` jumps -> paginated/double/Sepia reflow preserving `"Second"` with narrow-phone note -> Back unwinding (TOC sheet -> Library `Reading · 50%`) -> EPUB 2 tablet resize (`1100dp` `effectiveLayout=double`, Chapter 2) -> Back to Library -> cold relaunch persistence (`Library` progress, Settings `paginated`/`double`/`sepia`, and reopening EPUB 3 restored `"Second"` with `consoleErrors=[]` and `exceptions=[]`).
 
 ## Prerequisites (local, offline)
 
@@ -89,5 +95,5 @@ Invalid values fail during Gradle configuration. Non-`none` values are rejected 
 
 ## Notes
 
-- This slice is the Android offline foundation (library/settings/fonts/session/guard bridge + local stores). SAF import/persisted grants and reader rendering are follow-on slices.
+- This slice implements the Android offline foundation (`A06`), responsive browse shell (`A07`), guarded SAF/intent import flows (`A08`), source revalidation/erasure engine (`A09`), and EPUB 2/3 touch reader core (`A10`). Full appearance/custom color wheel & offline fonts (`A11`), non-conflicting gestures/links/conveniences (`A12`–`A13`), and cloud translation (`EA04`) remain follow-on slices.
 - The plugin returns safe bridge envelopes only; no document URIs or raw filesystem paths are exposed to web content.

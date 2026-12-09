@@ -18,6 +18,9 @@ export type Settings = z.infer<typeof SettingsSchema>;
 
 const UuidSchema = z.string().uuid();
 
+export const MAX_ARCHIVE_CHUNK_BYTES = 512 * 1024;
+export const MAX_ARCHIVE_TOTAL_BYTES = 64 * 1024 * 1024;
+
 export const AndroidAvailabilitySchema = z.enum([
   "readable",
   "permission_lost",
@@ -90,6 +93,26 @@ export const AndroidSaveLocatorRequestSchema = z
     }
   });
 export type AndroidSaveLocatorRequest = z.infer<typeof AndroidSaveLocatorRequestSchema>;
+
+export const AndroidReadArchiveChunkRequestSchema = z
+  .object({
+    sessionId: UuidSchema,
+    offset: z.number().int().nonnegative().max(MAX_ARCHIVE_TOTAL_BYTES),
+    maxBytes: z.number().int().min(1).max(MAX_ARCHIVE_CHUNK_BYTES),
+  })
+  .strict();
+export type AndroidReadArchiveChunkRequest = z.infer<typeof AndroidReadArchiveChunkRequestSchema>;
+
+export const AndroidReadArchiveChunkResponseSchema = z
+  .object({
+    sessionId: UuidSchema,
+    offset: z.number().int().nonnegative().max(MAX_ARCHIVE_TOTAL_BYTES),
+    totalBytes: z.number().int().nonnegative().max(MAX_ARCHIVE_TOTAL_BYTES),
+    eof: z.boolean(),
+    dataBase64: z.string().regex(/^[A-Za-z0-9+/=]*$/),
+  })
+  .strict();
+export type AndroidReadArchiveChunkResponse = z.infer<typeof AndroidReadArchiveChunkResponseSchema>;
 
 export const AndroidRemoveBookRequestSchema = z
   .object({
@@ -277,6 +300,7 @@ export interface LeafBridgePlugin {
   revalidateLibrary(request?: Record<string, never>): Promise<unknown>;
   prepareOpenBook(request: unknown): Promise<unknown>;
   relinkBook(request: unknown): Promise<unknown>;
+  readSessionArchiveChunk(request: unknown): Promise<unknown>;
 }
 
 export interface LeafAndroidBridge {
@@ -299,6 +323,7 @@ export interface LeafAndroidBridge {
   revalidateLibrary(): Promise<LeafBridgeResult<AndroidRevalidateLibraryResponse>>;
   prepareOpenBook(request: { bookId: string }): Promise<LeafBridgeResult<AndroidPrepareOpenBookResponse>>;
   relinkBook(request: { bookId: string }): Promise<LeafBridgeResult<AndroidRelinkBookResponse>>;
+  readSessionArchiveChunk(request: AndroidReadArchiveChunkRequest): Promise<LeafBridgeResult<AndroidReadArchiveChunkResponse>>;
 }
 
 const EmptyRequestSchema = z.object({}).strict();
@@ -373,6 +398,79 @@ async function callPlugin<TReq, TRes>(
     return parseResult(responseSchema, response);
   } catch {
     return serviceUnavailable();
+  }
+}
+
+function decodeBase64(dataBase64: string): Uint8Array | null {
+  if (!/^[A-Za-z0-9+/=]*$/.test(dataBase64) || dataBase64.length % 4 !== 0) return null;
+  try {
+    const binary = atob(dataBase64);
+    const bytes = new Uint8Array(binary.length);
+    for (let i = 0; i < binary.length; i += 1) bytes[i] = binary.charCodeAt(i);
+    const pad = dataBase64.endsWith("==") ? 2 : dataBase64.endsWith("=") ? 1 : 0;
+    const expected = Math.floor((dataBase64.length / 4) * 3) - pad;
+    if (bytes.byteLength !== expected) return null;
+    return bytes;
+  } catch {
+    return null;
+  }
+}
+
+export async function loadSessionArchiveBytes(
+  bridge: LeafAndroidBridge,
+  sessionId: string,
+  options?: { signal?: AbortSignal; chunkSize?: number },
+): Promise<LeafBridgeResult<ArrayBuffer>> {
+  const sessionIdParsed = UuidSchema.safeParse(sessionId);
+  if (!sessionIdParsed.success) return invalidRequest();
+  const chunkSize = Math.max(1, Math.min(MAX_ARCHIVE_CHUNK_BYTES, Math.trunc(options?.chunkSize ?? MAX_ARCHIVE_CHUNK_BYTES)));
+  let offset = 0;
+  const chunks: Uint8Array[] = [];
+  let totalRead = 0;
+  const correlationId = createCorrelationId();
+
+  while (true) {
+    if (options?.signal?.aborted) {
+      return { ok: false, error: { code: "CANCELLED", correlationId } };
+    }
+    const result = await bridge.readSessionArchiveChunk({ sessionId: sessionIdParsed.data, offset, maxBytes: chunkSize });
+    if (!result.ok) return result;
+    const chunk = result.value;
+    if (chunk.sessionId !== sessionIdParsed.data || chunk.offset !== offset) {
+      return { ok: false, error: { code: "SERVICE_UNAVAILABLE", correlationId } };
+    }
+    if (chunk.totalBytes > MAX_ARCHIVE_TOTAL_BYTES) {
+      return { ok: false, error: { code: "QUOTA_EXCEEDED", correlationId } };
+    }
+    const bytes = decodeBase64(chunk.dataBase64);
+    if (!bytes) {
+      return { ok: false, error: { code: "SERVICE_UNAVAILABLE", correlationId } };
+    }
+    if (bytes.byteLength === 0 && !chunk.eof) {
+      return { ok: false, error: { code: "SERVICE_UNAVAILABLE", correlationId } };
+    }
+    if (totalRead + bytes.byteLength > MAX_ARCHIVE_TOTAL_BYTES) {
+      return { ok: false, error: { code: "QUOTA_EXCEEDED", correlationId } };
+    }
+    chunks.push(bytes);
+    totalRead += bytes.byteLength;
+    offset += bytes.byteLength;
+
+    if (chunk.eof) {
+      if (totalRead !== chunk.totalBytes) {
+        return { ok: false, error: { code: "SERVICE_UNAVAILABLE", correlationId } };
+      }
+      const merged = new Uint8Array(totalRead);
+      let writeOffset = 0;
+      for (const part of chunks) {
+        merged.set(part, writeOffset);
+        writeOffset += part.byteLength;
+      }
+      return { ok: true, value: merged.buffer.slice(0, totalRead) };
+    }
+    if (totalRead > chunk.totalBytes) {
+      return { ok: false, error: { code: "QUOTA_EXCEEDED", correlationId } };
+    }
   }
 }
 
@@ -489,6 +587,15 @@ export function createLeafAndroidBridge(rawPlugin?: unknown): LeafAndroidBridge 
         request,
       );
     },
+    readSessionArchiveChunk(request: AndroidReadArchiveChunkRequest) {
+      return callPlugin(
+        rawPlugin,
+        "readSessionArchiveChunk",
+        AndroidReadArchiveChunkRequestSchema,
+        AndroidReadArchiveChunkResponseSchema,
+        request,
+      );
+    },
   };
 }
 
@@ -498,6 +605,8 @@ export const AndroidBridgeContract = {
   LaunchStateSchema: AndroidLaunchStateSchema,
   OpenSessionResponseSchema: AndroidOpenSessionResponseSchema,
   SaveLocatorRequestSchema: AndroidSaveLocatorRequestSchema,
+  ReadArchiveChunkRequestSchema: AndroidReadArchiveChunkRequestSchema,
+  ReadArchiveChunkResponseSchema: AndroidReadArchiveChunkResponseSchema,
   RemoveBookRequestSchema: AndroidRemoveBookRequestSchema,
   FontRecordSchema: AndroidFontRecordSchema,
   GuardStatsSchema: AndroidGuardStatsSchema,
