@@ -1,22 +1,23 @@
-# Leaf Android App (A06 foundation)
+# Leaf Android App (A06–A07 foundation & shell)
 
-This folder contains the production Android host foundation for Leaf:
+This folder contains the production Android host and responsive UI shell for Leaf:
 
-- `src/` + `web/`: Capacitor web bundle (bridge contract + probe UI)
+- `src/` + `web/`: Capacitor React 18 web bundle (typed bridge contract, Play Books / ReadEra charcoal-and-sage shell, Home, Library, Reader pick-a-book, Settings)
 - `core-java/`: domain/storage contracts and logic shared by the Android host
-- `android/`: Android host app (Capacitor WebView + typed bridge + dual-DB SQLite store)
+- `android/`: Android host app (Capacitor WebView + typed bridge + dual-DB SQLite store + AndroidX `OnBackPressedCallback`)
 - `scripts/build-apk.ps1`: offline build + manifest verification
 
 ## What this slice includes
 
-- Offline Capacitor Android host project (`:app` + `:capacitor-android`)
-- Fail-closed WebView host (`https://localhost` allowlist only, no legacy JS interfaces, no external navigation delegation)
+- Offline Capacitor Android host project (`:app` + `:capacitor-android`, `minSdk 35`, `targetSdk 36`)
+- Fail-closed WebView host (`https://localhost` allowlist only, no legacy JS interfaces, no external navigation delegation, strict CSP without `'unsafe-inline'`)
 - Typed `LeafBridge` Capacitor plugin backed by `core-java` domain logic
 - Dual SQLite stores:
   - app-private library DB: `databases/leaf_library.db` (`journal_mode=DELETE`, foreign keys on)
   - backup-excluded device URI bindings DB: `no_backup/leaf_device_bindings.db` (`journal_mode=DELETE`, foreign keys on), attached via `ATTACH DATABASE ... AS bindings` onto `libraryDb` so a single SQLite transaction atomically commits or rolls back both files via SQLite's master journal
 - Versioned schema migrations (`schema_migrations`, schema version 1)
 - Backup/transfer exclusions and manifest hardening (no `INTERNET`, no storage permissions)
+- Charcoal-and-sage responsive shell (`A07`): phone sticky bottom navigation bar + Add book FAB (`<760dp`), tablet sticky `240px` side rail (`>=760dp`, ending cleanly with Settings), wide 5-column grid & conditional 2-column Home layout (`>=1120dp`), real persisted Home & Library reading-state views (`All`, `Reading`, `To read`, `Finished` derived from progress), separate `48px` card action button opening an accessible focus-trapped Book details sheet with two-step confirmed removal, Reader pick-a-book state, Settings with collapsible Host diagnostics, and Android hardware Back unwinding (`MainActivity` `OnBackPressedCallback` -> `window.__leafHandleBack`).
 
 ## Verification
 

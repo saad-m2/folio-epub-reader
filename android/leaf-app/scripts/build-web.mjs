@@ -6,7 +6,7 @@ const scriptDir = path.dirname(fileURLToPath(import.meta.url));
 const appDir = path.resolve(scriptDir, "..");
 const webDir = path.join(appDir, "web");
 const generatedDir = path.join(webDir, "generated");
-const entryFile = path.join(appDir, "src", "main.ts");
+const entryFile = path.join(appDir, "src", "main.tsx");
 const targetBundle = path.join(generatedDir, "app.js");
 const androidAssetsDir = path.join(appDir, "android", "app", "src", "main", "assets");
 
@@ -52,6 +52,13 @@ async function main() {
       { cause: error },
     );
   });
+  const reactPlugin = await import("@vitejs/plugin-react").catch((error) => {
+    throw new Error(
+      "Could not load root @vitejs/plugin-react. Run the repository's pinned install at the repo root.",
+      { cause: error },
+    );
+  });
+  const react = reactPlugin.default ?? reactPlugin;
 
   // Clean generated output first so a failed build never leaves stale assets behind.
   await fs.rm(generatedDir, { recursive: true, force: true });
@@ -61,6 +68,10 @@ async function main() {
     configFile: false,
     root: appDir,
     logLevel: "warn",
+    define: {
+      "process.env.NODE_ENV": JSON.stringify("production"),
+    },
+    plugins: [react()],
     resolve: {
       preserveSymlinks: false,
     },

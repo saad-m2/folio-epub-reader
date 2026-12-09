@@ -3,6 +3,7 @@ package org.leafreader.android;
 import android.os.Bundle;
 import android.webkit.DownloadListener;
 import android.widget.TextView;
+import androidx.activity.OnBackPressedCallback;
 import androidx.webkit.WebViewFeature;
 import com.getcapacitor.BridgeActivity;
 
@@ -15,12 +16,62 @@ public class MainActivity extends BridgeActivity {
 
     private LeafBridgeWebView blockedWebView;
     private boolean hasSavedInstanceStateOnCreate;
+    private OnBackPressedCallback backPressedCallback;
+    private boolean backEvaluationInFlight;
 
     @Override
     public void onCreate(Bundle savedInstanceState) {
         this.hasSavedInstanceStateOnCreate = savedInstanceState != null;
         registerPlugin(LeafBridgePlugin.class);
         super.onCreate(savedInstanceState);
+
+        backPressedCallback = new OnBackPressedCallback(true) {
+            @Override
+            public void handleOnBackPressed() {
+                if (isFinishing() || isDestroyed()) {
+                    return;
+                }
+                if (blockedWebView != null) {
+                    setEnabled(false);
+                    getOnBackPressedDispatcher().onBackPressed();
+                    return;
+                }
+                if (getBridge() == null || getBridge().getWebView() == null) {
+                    setEnabled(false);
+                    getOnBackPressedDispatcher().onBackPressed();
+                    if (!isFinishing() && !isDestroyed() && backPressedCallback != null) {
+                        backPressedCallback.setEnabled(true);
+                    }
+                    return;
+                }
+                if (backEvaluationInFlight) {
+                    return;
+                }
+                backEvaluationInFlight = true;
+                getBridge().getWebView().evaluateJavascript(
+                        "(function(){ return typeof window.__leafHandleBack === 'function' ? window.__leafHandleBack() : false; })()",
+                        result -> {
+                            backEvaluationInFlight = false;
+                            if (isFinishing() || isDestroyed()) {
+                                return;
+                            }
+                            if (!"true".equals(result)) {
+                                setEnabled(false);
+                                getOnBackPressedDispatcher().onBackPressed();
+                                if (!isFinishing() && !isDestroyed() && backPressedCallback != null) {
+                                    backPressedCallback.setEnabled(true);
+                                }
+                            }
+                        });
+            }
+        };
+        getOnBackPressedDispatcher().addCallback(this, backPressedCallback);
+    }
+
+    @Override
+    public void onResume() {
+        super.onResume();
+        backEvaluationInFlight = false;
     }
 
     boolean hasSavedInstanceStateOnCreate() {

@@ -1,0 +1,555 @@
+import React, { act } from "react";
+import { createRoot, type Root } from "react-dom/client";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import fs from "node:fs";
+import path from "node:path";
+import { LeafApp } from "../android/leaf-app/src/LeafApp";
+import type {
+  AndroidLaunchState,
+  AndroidLibraryBook,
+  AndroidOpenSessionResponse,
+  LeafAndroidBridge,
+  Settings,
+} from "../android/leaf-app/src/bridge/android-bridge";
+
+(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+
+function makeBook(overrides: Partial<AndroidLibraryBook> = {}): AndroidLibraryBook {
+  return {
+    id: "11111111-1111-4111-8111-111111111111",
+    title: "Dune",
+    author: "Frank Herbert",
+    progress: 0,
+    missing: false,
+    availability: "readable",
+    accessGeneration: 1,
+    hasCover: false,
+    lastOpenedAt: 1000,
+    ...overrides,
+  };
+}
+
+function makeBridge(overrides: Partial<LeafAndroidBridge> & { books?: AndroidLibraryBook[] } = {}): LeafAndroidBridge & {
+  openSessionCalls: Array<{ bookId: string }>;
+  removeBookCalls: Array<{ bookId: string; confirmed: true }>;
+  closeSessionCalls: Array<{ sessionId: string }>;
+} {
+  let books = [...(overrides.books ?? [])];
+  const openSessionCalls: Array<{ bookId: string }> = [];
+  const removeBookCalls: Array<{ bookId: string; confirmed: true }> = [];
+  const closeSessionCalls: Array<{ sessionId: string }> = [];
+
+  const base: LeafAndroidBridge & {
+    openSessionCalls: Array<{ bookId: string }>;
+    removeBookCalls: Array<{ bookId: string; confirmed: true }>;
+    closeSessionCalls: Array<{ sessionId: string }>;
+  } = {
+    openSessionCalls,
+    removeBookCalls,
+    closeSessionCalls,
+    async getLaunchState() {
+      const value: AndroidLaunchState = { hasSavedInstanceState: false, coldLaunchOpensLibrary: true, bookCount: books.length };
+      return { ok: true, value };
+    },
+    async listLibrary() {
+      return { ok: true, value: [...books] };
+    },
+    async getBookDetails(request) {
+      const book = books.find((item) => item.id === request.bookId);
+      if (!book) return { ok: false, error: { code: "NOT_FOUND", correlationId: "00000000-0000-4000-8000-000000000001" } };
+      return { ok: true, value: book };
+    },
+    async openSession(request) {
+      openSessionCalls.push(request);
+      const book = books.find((item) => item.id === request.bookId);
+      if (!book) return { ok: false, error: { code: "NOT_FOUND", correlationId: "00000000-0000-4000-8000-000000000002" } };
+      if (book.availability !== "readable") {
+        return { ok: false, error: { code: "SOURCE_UNREADABLE", correlationId: "00000000-0000-4000-8000-000000000003" } };
+      }
+      const value: AndroidOpenSessionResponse = {
+        sessionId: "33333333-3333-4333-8333-333333333333",
+        bookId: book.id,
+        accessGeneration: book.accessGeneration,
+        progress: book.progress,
+        locator: null,
+      };
+      return { ok: true, value };
+    },
+    async closeSession(request) {
+      closeSessionCalls.push(request);
+      return { ok: true, value: { sessionId: request.sessionId, closed: true as const } };
+    },
+    async saveLocator(request) {
+      return { ok: true, value: { saved: true as const, bookId: request.bookId, accessGeneration: 1 } };
+    },
+    async removeBook(request) {
+      removeBookCalls.push(request);
+      books = books.filter((item) => item.id !== request.bookId);
+      return { ok: true, value: { removed: true as const, bookId: request.bookId } };
+    },
+    async getSettings() {
+      const value: Settings = {
+        mode: "continuous",
+        pageLayout: "single",
+        appearance: { theme: "dark", fontSize: 18, margin: 24, lineHeight: 1.5, paragraphSpacing: 1, fontFamily: "Georgia" },
+      };
+      return { ok: true, value };
+    },
+    async saveSettings(request) {
+      return { ok: true, value: request };
+    },
+    async listFonts() {
+      return { ok: true, value: [] };
+    },
+    async getGuardStats() {
+      return { ok: true, value: { blockedNavigations: 0, blockedResources: 0, blockedDownloads: 0 } };
+    },
+  };
+
+  return Object.assign(base, overrides);
+}
+
+async function renderApp(bridge: LeafAndroidBridge) {
+  const container = document.createElement("div");
+  document.body.appendChild(container);
+  const root = createRoot(container);
+  await act(async () => {
+    root.render(React.createElement(LeafApp, { bridge }));
+  });
+  // allow async bootstrap to settle
+  await act(async () => {
+    await Promise.resolve();
+  });
+  await act(async () => {
+    await Promise.resolve();
+  });
+  return { container, root };
+}
+
+function text(node: Element | null | undefined): string {
+  return (node?.textContent ?? "").replace(/\s+/g, " ").trim();
+}
+
+function getButtonByText(container: HTMLElement, label: string): HTMLButtonElement {
+  const buttons = Array.from(container.querySelectorAll("button"));
+  const found = buttons.find((btn) => text(btn) === label || btn.getAttribute("aria-label") === label);
+  if (!found) throw new Error(`Button not found: ${label}`);
+  return found as HTMLButtonElement;
+}
+
+function queryButtonByText(container: HTMLElement, label: string): HTMLButtonElement | null {
+  const buttons = Array.from(container.querySelectorAll("button"));
+  const found = buttons.find((btn) => text(btn) === label || btn.getAttribute("aria-label") === label);
+  return (found as HTMLButtonElement) ?? null;
+}
+
+describe("Android shell (A07)", () => {
+  let container: HTMLElement;
+  let root: Root;
+
+  beforeEach(() => {
+    document.body.innerHTML = "";
+  });
+
+  afterEach(async () => {
+    if (root) {
+      await act(async () => {
+        root.unmount();
+      });
+    }
+    if (container?.parentNode) container.parentNode.removeChild(container);
+    document.body.innerHTML = "";
+    vi.restoreAllMocks();
+  });
+
+  it("cold launch opens Library, Reader shows pick-a-book state, and no sample/fixture books appear", async () => {
+    const bridge = makeBridge({ books: [] });
+    ({ container, root } = await renderApp(bridge));
+
+    const libraryNav = container.querySelector('button[data-nav="library"]');
+    expect(libraryNav?.getAttribute("aria-current")).toBe("page");
+    expect(text(container.querySelector(".page-title"))).toBe("Library");
+
+    // No sample/fixture books
+    expect(container.querySelectorAll(".book-card").length).toBe(0);
+    expect(container.textContent).not.toContain("Dune");
+    expect(container.textContent).not.toContain("Sample");
+
+    // Reader pick-a-book state
+    const readerNav = container.querySelector('button[data-nav="reader"]') as HTMLButtonElement;
+    await act(async () => {
+      readerNav.click();
+    });
+    expect(text(container.querySelector(".page-title"))).toBe("Reader");
+    expect(container.textContent).toContain("No book open");
+    expect(container.textContent).toContain("Choose a book from your library to start reading.");
+    expect(queryButtonByText(container, "Back to Library")).not.toBeNull();
+  });
+
+  it("empty shelf: Home hides Continue reading and shows empty-shelf guidance + Add book; Library shows empty-shelf state", async () => {
+    const bridge = makeBridge({ books: [] });
+    ({ container, root } = await renderApp(bridge));
+
+    // Library empty shelf
+    expect(container.textContent).toContain("No books in Leaf yet");
+    expect(queryButtonByText(container, "Add book")).not.toBeNull();
+    expect(container.querySelector(".continue-card")).toBeNull();
+
+    // Home
+    const homeNav = container.querySelector('button[data-nav="home"]') as HTMLButtonElement;
+    await act(async () => {
+      homeNav.click();
+    });
+    expect(text(container.querySelector(".page-title"))).toBe("Home");
+    expect(container.querySelector(".continue-card")).toBeNull();
+    expect(container.textContent).toContain("A quiet place for your books");
+    const addButtons = Array.from(container.querySelectorAll("button")).filter((btn) => text(btn).includes("Add book") || btn.getAttribute("aria-label") === "Add book");
+    expect(addButtons.length).toBeGreaterThan(0);
+  });
+
+  it("1 in-progress book shows Continue reading hero with progress and actions; Library shows correct counts", async () => {
+    const book = makeBook({ id: "11111111-1111-4111-8111-111111111111", title: "Dune", author: "Frank Herbert", progress: 0.42, lastOpenedAt: 2000 });
+    const bridge = makeBridge({ books: [book] });
+    ({ container, root } = await renderApp(bridge));
+
+    // Home shows Continue reading
+    const homeNav = container.querySelector('button[data-nav="home"]') as HTMLButtonElement;
+    await act(async () => {
+      homeNav.click();
+    });
+    const hero = container.querySelector(".continue-card");
+    expect(hero).not.toBeNull();
+    expect(text(hero)).toContain("Dune");
+    expect(text(hero)).toContain("42%");
+    expect(queryButtonByText(container, "Continue")).not.toBeNull();
+    expect(queryButtonByText(container, "View in library")).not.toBeNull();
+    expect(container.textContent).toContain("Recent books");
+
+    // Library counts
+    const libraryNav = container.querySelector('button[data-nav="library"]') as HTMLButtonElement;
+    await act(async () => {
+      libraryNav.click();
+    });
+    const chips = Array.from(container.querySelectorAll(".chip"));
+    const chipText = (label: string) => text(chips.find((c) => text(c).startsWith(label)));
+    expect(chipText("All")).toMatch(/All\s*1/);
+    expect(chipText("Reading")).toMatch(/Reading\s*1/);
+    expect(chipText("To read")).toMatch(/To read\s*0/);
+    expect(chipText("Finished")).toMatch(/Finished\s*0/);
+  });
+
+  it("1 not-in-progress book hides Continue reading hero card completely", async () => {
+    const book = makeBook({ id: "11111111-1111-4111-8111-111111111111", title: "Dune", progress: 0, lastOpenedAt: 2000 });
+    const bridge = makeBridge({ books: [book] });
+    ({ container, root } = await renderApp(bridge));
+
+    await act(async () => {
+      (container.querySelector('button[data-nav="home"]') as HTMLButtonElement).click();
+    });
+
+    expect(container.querySelector(".continue-card")).toBeNull();
+    // Recent books still shown because book exists
+    expect(container.textContent).toContain("Recent books");
+    expect(container.textContent).toContain("Dune");
+
+    // Finished case
+    if (root) await act(async () => { root.unmount(); });
+    container.remove();
+    const finishedBook = makeBook({ id: "22222222-2222-4222-8222-222222222222", title: "Finished Book", progress: 1, lastOpenedAt: 3000 });
+    const bridge2 = makeBridge({ books: [finishedBook] });
+    ({ container, root } = await renderApp(bridge2));
+    await act(async () => {
+      (container.querySelector('button[data-nav="home"]') as HTMLButtonElement).click();
+    });
+    expect(container.querySelector(".continue-card")).toBeNull();
+    expect(container.textContent).toContain("Recent books");
+  });
+
+  it("multi-book filters, ordering, counts, and empty-filter state work", async () => {
+    const books: AndroidLibraryBook[] = [
+      makeBook({ id: "11111111-1111-4111-8111-111111111111", title: "Alpha Reading", author: "A", progress: 0.004, lastOpenedAt: 100 }),
+      makeBook({ id: "22222222-2222-4222-8222-222222222222", title: "Beta To Read", author: "B", progress: 0, lastOpenedAt: 300 }),
+      makeBook({ id: "33333333-3333-4333-8333-333333333333", title: "Gamma Finished", author: "C", progress: 1, lastOpenedAt: 200 }),
+      makeBook({ id: "44444444-4444-4444-8444-444444444444", title: "Delta Reading High", author: "D", progress: 0.996, lastOpenedAt: 400 }),
+      makeBook({ id: "55555555-5555-4555-8555-555555555555", title: "Epsilon To Read Old", author: "E", progress: 0, lastOpenedAt: 50 }),
+    ];
+    const bridge = makeBridge({ books });
+    ({ container, root } = await renderApp(bridge));
+
+    // Counts
+    const chips = Array.from(container.querySelectorAll(".chip"));
+    const chip = (label: string) => chips.find((c) => text(c).startsWith(label)) as HTMLButtonElement;
+    expect(text(chip("All"))).toMatch(/All\s*5/);
+    expect(text(chip("Reading"))).toMatch(/Reading\s*2/);
+    expect(text(chip("To read"))).toMatch(/To read\s*2/);
+    expect(text(chip("Finished"))).toMatch(/Finished\s*1/);
+
+    // Default all ordering by most-recently-opened
+    const titles = () => Array.from(container.querySelectorAll(".book-card .book-title")).map((n) => text(n));
+    expect(titles()).toEqual(["Delta Reading High", "Beta To Read", "Gamma Finished", "Alpha Reading", "Epsilon To Read Old"]);
+
+    // Reading filter shows edge progress values with correct percentages
+    await act(async () => { chip("Reading").click(); });
+    expect(titles()).toEqual(["Delta Reading High", "Alpha Reading"]);
+    // edge display: 0.004 -> 1%, 0.996 -> 99%
+    expect(container.textContent).toContain("1%");
+    expect(container.textContent).toContain("99%");
+    expect(container.textContent).not.toContain("0%");
+    expect(container.textContent).not.toContain("100%");
+
+    // Finished filter
+    await act(async () => { chip("Finished").click(); });
+    expect(titles()).toEqual(["Gamma Finished"]);
+
+    // To read filter
+    await act(async () => { chip("To read").click(); });
+    expect(titles()).toEqual(["Beta To Read", "Epsilon To Read Old"]);
+
+    // Empty filter state distinct from empty shelf
+    // Make a dataset with no finished books? easier create a new render: use to_read-only set then filter finished.
+    if (root) await act(async () => { root.unmount(); });
+    container.remove();
+    const onlyToRead = [makeBook({ id: "66666666-6666-4666-8666-666666666666", title: "Only To Read", progress: 0, lastOpenedAt: 10 })];
+    const bridge2 = makeBridge({ books: onlyToRead });
+    ({ container, root } = await renderApp(bridge2));
+    const chips2 = Array.from(container.querySelectorAll(".chip"));
+    const chip2 = (label: string) => chips2.find((c) => text(c).startsWith(label)) as HTMLButtonElement;
+    await act(async () => { chip2("Finished").click(); });
+    expect(container.textContent).toContain("No books in Finished");
+    expect(container.textContent).not.toContain("No books in Leaf yet");
+    const showAll = queryButtonByText(container, "Show all books");
+    expect(showAll).not.toBeNull();
+    await act(async () => { showAll!.click(); });
+    expect(container.textContent).toContain("Only To Read");
+    expect(text(chip2("All")).includes("All")).toBe(true);
+  });
+
+  it("card tap opens book, separate 48dp actions button opens details, availability messaging shown, and remove flow works", async () => {
+    const books: AndroidLibraryBook[] = [
+      makeBook({ id: "11111111-1111-4111-8111-111111111111", title: "Readable Book", author: "Author A", progress: 0.2, lastOpenedAt: 200, availability: "readable" }),
+      makeBook({ id: "22222222-2222-4222-8222-222222222222", title: "Lost Book", author: "Author B", progress: 0.5, lastOpenedAt: 300, availability: "permission_lost" }),
+      makeBook({ id: "33333333-3333-4333-8333-333333333333", title: "Relink Book", author: "Author C", progress: 0.1, lastOpenedAt: 100, availability: "restored_needs_relink" }),
+    ];
+    const bridge = makeBridge({ books });
+    ({ container, root } = await renderApp(bridge));
+
+    // Separate actions button is a sibling, not nested inside the open button
+    const lostCard = Array.from(container.querySelectorAll(".book-card")).find((card) => text(card).includes("Lost Book")) as HTMLElement;
+    expect(lostCard).toBeTruthy();
+    const openBtn = lostCard.querySelector(".book-card-open") as HTMLButtonElement;
+    const moreBtn = lostCard.querySelector(".book-more-btn") as HTMLButtonElement;
+    expect(openBtn).toBeTruthy();
+    expect(moreBtn).toBeTruthy();
+    expect(openBtn.contains(moreBtn)).toBe(false); // sibling, not nested
+    expect(moreBtn.getAttribute("aria-label")).toBe("More actions for Lost Book");
+
+    // Open details sheet for permission_lost
+    await act(async () => { moreBtn.click(); });
+    expect(container.querySelector('[role="dialog"]')).not.toBeNull();
+    expect(container.textContent).toContain("Book details & actions");
+    expect(container.textContent).toContain("Permission needed");
+    expect(container.textContent).toContain("original EPUB stays untouched");
+    const openInReader = getButtonByText(container, "Open in Reader") as HTMLButtonElement;
+    expect(openInReader.disabled).toBe(true);
+
+    // Close details
+    await act(async () => { getButtonByText(container, "Close dialog").click(); });
+    expect(container.querySelector('[role="dialog"]')).toBeNull();
+
+    // Relink availability messaging
+    const relinkCard = Array.from(container.querySelectorAll(".book-card")).find((card) => text(card).includes("Relink Book")) as HTMLElement;
+    const relinkMore = relinkCard.querySelector(".book-more-btn") as HTMLButtonElement;
+    await act(async () => { relinkMore.click(); });
+    expect(container.textContent).toContain("Needs relink");
+    expect(container.textContent).toContain("linked again");
+    await act(async () => { getButtonByText(container, "Close dialog").click(); });
+
+    // Remove flow on readable book
+    const readableCard = Array.from(container.querySelectorAll(".book-card")).find((card) => text(card).includes("Readable Book")) as HTMLElement;
+    const readableMore = readableCard.querySelector(".book-more-btn") as HTMLButtonElement;
+    await act(async () => { readableMore.click(); });
+    expect(container.textContent).toContain("Book details & actions");
+    await act(async () => { getButtonByText(container, "Remove from Leaf").click(); });
+    // confirmation dialog replaces details dialog (strictly one aria-modal dialog at a time)
+    expect(container.querySelectorAll('[role="dialog"]').length).toBe(1);
+    expect(container.textContent).toContain("Remove from Leaf?");
+    expect(container.textContent).toContain("original EPUB file stays untouched");
+    await act(async () => {
+      getButtonByText(container, "Remove from Leaf").click();
+    });
+    await act(async () => { await Promise.resolve(); });
+    expect(bridge.removeBookCalls).toEqual([{ bookId: "11111111-1111-4111-8111-111111111111", confirmed: true }]);
+    expect(container.textContent).not.toContain("Readable Book");
+    // Focus moves onto a connected element inside the app (never dropped to document.body)
+    expect(document.activeElement).not.toBe(document.body);
+    expect(container.contains(document.activeElement)).toBe(true);
+
+    // Card tap opens book (openSession)
+    const lostCard2 = Array.from(container.querySelectorAll(".book-card")).find((card) => text(card).includes("Lost Book")) as HTMLElement;
+    const openLost = lostCard2.querySelector(".book-card-open") as HTMLButtonElement;
+    // lost is permission_lost, openSession will fail; but call should happen
+    await act(async () => { openLost.click(); });
+    await act(async () => { await Promise.resolve(); });
+    expect(bridge.openSessionCalls.some((c) => c.bookId === "22222222-2222-4222-8222-222222222222")).toBe(true);
+    // failure shows error + Back to Library
+    expect(container.textContent).toContain("Couldn't open");
+    expect(queryButtonByText(container, "Back to Library")).not.toBeNull();
+  });
+  it("focus management and Android Back: Escape closes details and restores focus; __leafHandleBack unwinds overlays/reader/navigation", async () => {
+    const books: AndroidLibraryBook[] = [
+      makeBook({ id: "11111111-1111-4111-8111-111111111111", title: "Home Book", author: "A", progress: 0.3, lastOpenedAt: 500 }),
+    ];
+    const bridge = makeBridge({ books });
+    ({ container, root } = await renderApp(bridge));
+
+    // Go to Home so we can test "back from Reader returns to prior browse tab Home"
+    await act(async () => { (container.querySelector('button[data-nav="home"]') as HTMLButtonElement).click(); });
+    expect(text(container.querySelector(".page-title"))).toBe("Home");
+
+    // Open details from home card
+    const moreBtn = container.querySelector(".book-more-btn") as HTMLButtonElement;
+    moreBtn.focus();
+    await act(async () => { moreBtn.click(); });
+    expect(container.querySelector('[role="dialog"]')).not.toBeNull();
+
+    // Escape closes details and restores focus to trigger
+    await act(async () => {
+      const dialog = container.querySelector('[role="dialog"]') as HTMLElement;
+      dialog.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+    });
+    await act(async () => { await Promise.resolve(); });
+    expect(container.querySelector('[role="dialog"]')).toBeNull();
+    expect(document.activeElement).toBe(moreBtn);
+
+    // Open details again, then open confirm dialog
+    await act(async () => { moreBtn.click(); });
+    expect(container.textContent).toContain("Book details & actions");
+    await act(async () => { getButtonByText(container, "Remove from Leaf").click(); });
+    expect(container.textContent).toContain("Remove from Leaf?");
+
+    // __leafHandleBack unwinds confirmation dialog
+    const back1 = (window as unknown as { __leafHandleBack?: () => boolean }).__leafHandleBack;
+    expect(typeof back1).toBe("function");
+    let handled = false;
+    await act(async () => { handled = back1!(); });
+    expect(handled).toBe(true);
+    expect(container.textContent).not.toContain("Remove from Leaf?");
+    expect(container.textContent).toContain("Book details & actions");
+
+    // __leafHandleBack unwinds details sheet
+    let handled2 = false;
+    await act(async () => { handled2 = (window as unknown as { __leafHandleBack: () => boolean }).__leafHandleBack(); });
+    expect(handled2).toBe(true);
+    expect(container.querySelector('[role="dialog"]')).toBeNull();
+
+    // Open book to Reader from Home
+    const openBtn = container.querySelector(".book-card-open") as HTMLButtonElement;
+    await act(async () => { openBtn.click(); });
+    await act(async () => { await Promise.resolve(); });
+    expect(text(container.querySelector(".page-title"))).toBe("Reader");
+
+    // Back from Reader returns to prior browse tab (Home)
+    let handled3 = false;
+    await act(async () => { handled3 = (window as unknown as { __leafHandleBack: () => boolean }).__leafHandleBack(); });
+    expect(handled3).toBe(true);
+    expect(text(container.querySelector(".page-title"))).toBe("Home");
+
+    // Back from Home goes to Library
+    let handled4 = false;
+    await act(async () => { handled4 = (window as unknown as { __leafHandleBack: () => boolean }).__leafHandleBack(); });
+    expect(handled4).toBe(true);
+    expect(text(container.querySelector(".page-title"))).toBe("Library");
+
+    // At root Library, returns false
+    let handled5 = true;
+    await act(async () => { handled5 = (window as unknown as { __leafHandleBack: () => boolean }).__leafHandleBack(); });
+    expect(handled5).toBe(false);
+
+    // Settings -> back to Library
+    await act(async () => { (container.querySelector('button[data-nav="settings"]') as HTMLButtonElement).click(); });
+    expect(text(container.querySelector(".page-title"))).toBe("Settings");
+    let handled6 = false;
+    await act(async () => { handled6 = (window as unknown as { __leafHandleBack: () => boolean }).__leafHandleBack(); });
+    expect(handled6).toBe(true);
+    expect(text(container.querySelector(".page-title"))).toBe("Library");
+  });
+
+  it("ModalShell traps Tab/Shift+Tab focus and Add a book restores focus to its trigger on close", async () => {
+    const bridge = makeBridge({ books: [] });
+    ({ container, root } = await renderApp(bridge));
+
+    const emptyAddBtn = Array.from(container.querySelectorAll(".empty-shelf-card button")).find((b) => text(b).includes("Add book")) as HTMLButtonElement;
+    expect(emptyAddBtn).toBeTruthy();
+    emptyAddBtn.focus();
+    await act(async () => { emptyAddBtn.click(); });
+    const dialog = container.querySelector('[role="dialog"]') as HTMLElement;
+    expect(dialog).not.toBeNull();
+    expect(container.querySelectorAll('[role="dialog"]').length).toBe(1);
+
+    const focusable = Array.from(dialog.querySelectorAll<HTMLElement>("button:not([disabled])"));
+    expect(focusable.length).toBe(2);
+    const first = focusable[0]!;
+    const last = focusable[focusable.length - 1]!;
+
+    // Tab on last wraps to first
+    last.focus();
+    await act(async () => {
+      dialog.dispatchEvent(new KeyboardEvent("keydown", { key: "Tab", bubbles: true, cancelable: true }));
+    });
+    expect(document.activeElement).toBe(first);
+
+    // Shift+Tab on first wraps to last
+    first.focus();
+    await act(async () => {
+      dialog.dispatchEvent(new KeyboardEvent("keydown", { key: "Tab", shiftKey: true, bubbles: true, cancelable: true }));
+    });
+    expect(document.activeElement).toBe(last);
+
+    // Escape closes Add a book and restores focus to triggering button
+    await act(async () => {
+      dialog.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }));
+    });
+    await act(async () => { await Promise.resolve(); });
+    expect(container.querySelector('[role="dialog"]')).toBeNull();
+    expect(document.activeElement).toBe(emptyAddBtn);
+  });
+
+  it("responsive CSS contract: tokens, tablet rail/nav/fab rules, 5-col wide grid, title clamp, 48px menu target", () => {
+    const cssPath = path.resolve(process.cwd(), "android/leaf-app/web/styles.css");
+    const css = fs.readFileSync(cssPath, "utf8");
+
+    // Tokens
+    for (const token of [
+      "--bg: #181b1a",
+      "--side: #141716",
+      "--panel: #1f2321",
+      "--panel-2: #242927",
+      "--hover: #292f2b",
+      "--line: #303632",
+      "--line-soft: #3a413c",
+      "--text: #edf0e9",
+      "--muted: #a0aaa1",
+      "--muted-2: #89948a",
+      "--sage: #bfd3ab",
+      "--sage-soft: #2a3329",
+      "--ink: #1c291b",
+      "--danger: #e7a798",
+    ]) {
+      expect(css).toContain(token);
+    }
+
+    // >=760px tablet rules
+    expect(css).toMatch(/@media\s*\(min-width:\s*760px\)\s*\{[\s\S]*?\.side-rail\s*\{[\s\S]*?display:\s*flex;[\s\S]*?\}[\s\S]*?\.bottom-nav\s*\{[\s\S]*?display:\s*none;[\s\S]*?\}[\s\S]*?\.fab-add\s*\{[\s\S]*?display:\s*none;[\s\S]*?\}/);
+    expect(css).toMatch(/\.side-rail\s*\{[\s\S]*?width:\s*240px;/);
+    expect(css).toMatch(/\.app-shell\s*\{[\s\S]*?grid-template-columns:\s*240px\s+minmax\(0,\s*1fr\);/);
+
+    // >=1120px wide 5-column grid and conditional 2-column home hero layout
+    expect(css).toMatch(/@media\s*\(min-width:\s*1120px\)\s*\{[\s\S]*?\.book-grid\s*\{[\s\S]*?grid-template-columns:\s*repeat\(5,\s*minmax\(0,\s*1fr\)\);[\s\S]*?\}[\s\S]*?\.view-home\.has-hero\s*\{[\s\S]*?grid-template-columns:\s*minmax\(0,\s*1\.6fr\)\s*minmax\(0,\s*1fr\);[\s\S]*?\}/);
+
+    // 15px 2-line title
+    expect(css).toMatch(/\.book-title\s*\{[\s\S]*?font-size:\s*15px;[\s\S]*?-webkit-line-clamp:\s*2;[\s\S]*?\}/);
+
+    // 48px menu target
+    expect(css).toMatch(/\.book-more-btn\s*\{[\s\S]*?min-width:\s*48px;[\s\S]*?min-height:\s*48px;[\s\S]*?\}/);
+  });
+});
