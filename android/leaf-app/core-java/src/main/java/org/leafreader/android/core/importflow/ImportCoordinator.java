@@ -141,6 +141,55 @@ public final class ImportCoordinator {
         }
     }
 
+    public ImportEvaluationOutcome queueExplicitReplacement(
+            LibraryBookRecord existing,
+            ValidatedEpub epub,
+            String documentUri,
+            String providerAuthority,
+            boolean grantPersisted,
+            ImportEntryPoint entryPoint,
+            long nowMs) {
+        synchronized (lock) {
+            try {
+                Objects.requireNonNull(existing, "existing");
+                Objects.requireNonNull(epub, "epub");
+                requireNonBlank(documentUri, "documentUri");
+                requireNonBlank(providerAuthority, "providerAuthority");
+                Objects.requireNonNull(entryPoint, "entryPoint");
+                if (nowMs < 0L) {
+                    return ImportEvaluationOutcome.error(SafeErrorCode.INVALID_REQUEST, "The request was invalid.");
+                }
+                if (!grantPersisted) {
+                    return ImportEvaluationOutcome.error(SafeErrorCode.SOURCE_UNREADABLE, "Leaf needs persistent access before replacing this book.");
+                }
+                LibraryBookRecord current = store.getBook(existing.bookId());
+                if (current == null) {
+                    return ImportEvaluationOutcome.error(SafeErrorCode.NOT_FOUND, "The original book could not be found.");
+                }
+                evictExpiredAndOverflow(nowMs);
+                String token = newToken();
+                storePending(token, PendingImportCandidate.replacement(
+                        token,
+                        entryPoint,
+                        epub,
+                        documentUri,
+                        providerAuthority,
+                        true,
+                        current.bookId(),
+                        current.title(),
+                        false,
+                        nowMs), nowMs);
+                return ImportEvaluationOutcome.needsReplacementConfirmation(
+                        token,
+                        current.bookId(),
+                        current.title(),
+                        epub.title());
+            } catch (IllegalArgumentException e) {
+                return ImportEvaluationOutcome.error(SafeErrorCode.INVALID_REQUEST, "The request was invalid.");
+            }
+        }
+    }
+
     public ImportEvaluationOutcome resolveConflict(
             String pendingToken,
             String action,

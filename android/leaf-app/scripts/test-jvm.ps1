@@ -43,3 +43,8 @@ if ($LASTEXITCODE -ne 0) {
 if ($LASTEXITCODE -ne 0) {
     throw "EpubValidationAndImportTest failed with exit code $LASTEXITCODE"
 }
+
+& $java -cp $out org.leafreader.android.core.SourceRevalidationAndErasureTest
+if ($LASTEXITCODE -ne 0) {
+    throw "SourceRevalidationAndErasureTest failed with exit code $LASTEXITCODE"
+}

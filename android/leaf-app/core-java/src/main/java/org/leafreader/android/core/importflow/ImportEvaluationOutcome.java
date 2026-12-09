@@ -60,7 +60,11 @@ public final class ImportEvaluationOutcome {
     }
 
     public static ImportEvaluationOutcome duplicatePreserved(LibraryBookRecord book, boolean shouldOpenReader) {
-        return new ImportEvaluationOutcome(Status.DUPLICATE_PRESERVED, book, shouldOpenReader, null, null, null, null, false, false, null, "This book is already in your library.");
+        return duplicatePreserved(book, shouldOpenReader, "This book is already in your library.");
+    }
+
+    public static ImportEvaluationOutcome duplicatePreserved(LibraryBookRecord book, boolean shouldOpenReader, String message) {
+        return new ImportEvaluationOutcome(Status.DUPLICATE_PRESERVED, book, shouldOpenReader, null, null, null, null, false, false, null, message);
     }
 
     public static ImportEvaluationOutcome needsPersistentPick(String pendingToken, String candidateTitle) {

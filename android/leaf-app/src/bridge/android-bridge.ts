@@ -215,6 +215,45 @@ export const AndroidBookCoverResponseSchema = z
   })
   .strict();
 export type AndroidBookCoverResponse = z.infer<typeof AndroidBookCoverResponseSchema>;
+export const AndroidRevalidateLibraryResponseSchema = z
+  .object({
+    checkedCount: z.number().int().nonnegative(),
+    updatedCount: z.number().int().nonnegative(),
+    erasedCount: z.number().int().nonnegative(),
+    books: z.array(AndroidLibraryBookSchema),
+  })
+  .strict();
+export type AndroidRevalidateLibraryResponse = z.infer<typeof AndroidRevalidateLibraryResponseSchema>;
+
+export const AndroidPrepareOpenOutcomeSchema = z.enum([
+  "opened",
+  "source_changed",
+  "unavailable",
+  "erased",
+  "error",
+]);
+export type AndroidPrepareOpenOutcome = z.infer<typeof AndroidPrepareOpenOutcomeSchema>;
+
+export const AndroidPrepareOpenBookResponseSchema = z
+  .object({
+    outcome: AndroidPrepareOpenOutcomeSchema,
+    session: AndroidOpenSessionResponseSchema.nullable(),
+    book: AndroidLibraryBookSchema.nullable(),
+    conflictItem: AndroidImportItemSchema.nullable(),
+    cloudOfflineHint: z.boolean(),
+    errorCode: SafeErrorSchema.shape.code.nullable(),
+    message: z.string().max(1000),
+  })
+  .strict();
+export type AndroidPrepareOpenBookResponse = z.infer<typeof AndroidPrepareOpenBookResponseSchema>;
+
+export const AndroidRelinkBookResponseSchema = z
+  .object({
+    cancelled: z.boolean(),
+    item: AndroidImportItemSchema.nullable(),
+  })
+  .strict();
+export type AndroidRelinkBookResponse = z.infer<typeof AndroidRelinkBookResponseSchema>;
 
 export type LeafBridgeResult<T> = { ok: true; value: T } | { ok: false; error: SafeError };
 
@@ -235,6 +274,9 @@ export interface LeafBridgePlugin {
   resolveImportConflict(request: unknown): Promise<unknown>;
   recoverTemporaryGrant(request: unknown): Promise<unknown>;
   getBookCover(request: unknown): Promise<unknown>;
+  revalidateLibrary(request?: Record<string, never>): Promise<unknown>;
+  prepareOpenBook(request: unknown): Promise<unknown>;
+  relinkBook(request: unknown): Promise<unknown>;
 }
 
 export interface LeafAndroidBridge {
@@ -254,6 +296,9 @@ export interface LeafAndroidBridge {
   resolveImportConflict(request: AndroidResolveImportConflictRequest): Promise<LeafBridgeResult<AndroidImportItem>>;
   recoverTemporaryGrant(request: AndroidRecoverTemporaryGrantRequest): Promise<LeafBridgeResult<AndroidRecoverTemporaryGrantResponse>>;
   getBookCover(request: { bookId: string }): Promise<LeafBridgeResult<AndroidBookCoverResponse>>;
+  revalidateLibrary(): Promise<LeafBridgeResult<AndroidRevalidateLibraryResponse>>;
+  prepareOpenBook(request: { bookId: string }): Promise<LeafBridgeResult<AndroidPrepareOpenBookResponse>>;
+  relinkBook(request: { bookId: string }): Promise<LeafBridgeResult<AndroidRelinkBookResponse>>;
 }
 
 const EmptyRequestSchema = z.object({}).strict();
@@ -417,6 +462,33 @@ export function createLeafAndroidBridge(rawPlugin?: unknown): LeafAndroidBridge 
         request,
       );
     },
+    revalidateLibrary() {
+      return callPlugin(
+        rawPlugin,
+        "revalidateLibrary",
+        EmptyRequestSchema,
+        AndroidRevalidateLibraryResponseSchema,
+        {},
+      );
+    },
+    prepareOpenBook(request: { bookId: string }) {
+      return callPlugin(
+        rawPlugin,
+        "prepareOpenBook",
+        AndroidBookIdRequestSchema,
+        AndroidPrepareOpenBookResponseSchema,
+        request,
+      );
+    },
+    relinkBook(request: { bookId: string }) {
+      return callPlugin(
+        rawPlugin,
+        "relinkBook",
+        AndroidBookIdRequestSchema,
+        AndroidRelinkBookResponseSchema,
+        request,
+      );
+    },
   };
 }
 
@@ -437,6 +509,10 @@ export const AndroidBridgeContract = {
   RecoverTemporaryGrantRequestSchema: AndroidRecoverTemporaryGrantRequestSchema,
   RecoverTemporaryGrantResponseSchema: AndroidRecoverTemporaryGrantResponseSchema,
   BookCoverResponseSchema: AndroidBookCoverResponseSchema,
+  RevalidateLibraryResponseSchema: AndroidRevalidateLibraryResponseSchema,
+  PrepareOpenOutcomeSchema: AndroidPrepareOpenOutcomeSchema,
+  PrepareOpenBookResponseSchema: AndroidPrepareOpenBookResponseSchema,
+  RelinkBookResponseSchema: AndroidRelinkBookResponseSchema,
   // Re-exported shared schemas used by the Android bridge contract.
   ReaderLocationSchema,
   AppearanceSchema,

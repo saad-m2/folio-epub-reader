@@ -138,6 +138,42 @@ function makePlugin(overrides: Partial<LeafBridgePlugin> = {}): LeafBridgePlugin
       ok: true,
       value: { bookId: BOOK_ID, dataUrl: null },
     })),
+    revalidateLibrary: vi.fn(async () => ({
+      ok: true,
+      value: { checkedCount: 1, updatedCount: 0, erasedCount: 0, books: [] },
+    })),
+    prepareOpenBook: vi.fn(async () => ({
+      ok: true,
+      value: {
+        outcome: "opened",
+        session: {
+          sessionId: SESSION_ID,
+          bookId: BOOK_ID,
+          accessGeneration: 1,
+          progress: 0.25,
+          locator: { href: "chapter-1.xhtml", navProgress: 0.1 },
+        },
+        book: {
+          id: BOOK_ID,
+          title: "Dune",
+          author: "Frank Herbert",
+          progress: 0.25,
+          missing: false,
+          availability: "readable",
+          accessGeneration: 1,
+          hasCover: true,
+          lastOpenedAt: 1000,
+        },
+        conflictItem: null,
+        cloudOfflineHint: false,
+        errorCode: null,
+        message: "Opened.",
+      },
+    })),
+    relinkBook: vi.fn(async () => ({
+      ok: true,
+      value: { cancelled: true, item: null },
+    })),
   };
   return { ...base, ...overrides };
 }
@@ -749,5 +785,303 @@ describe("android bridge contract", () => {
     const badLeak = await leaking.getBookCover({ bookId: BOOK_ID });
     expect(badLeak.ok).toBe(false);
     if (!badLeak.ok) expect(badLeak.error.code).toBe("SERVICE_UNAVAILABLE");
+  });
+
+  it("revalidateLibrary returns typed response and rejects leaked URI/path fields", async () => {
+    const plugin = makePlugin({
+      revalidateLibrary: vi.fn(async () => ({
+        ok: true,
+        value: {
+          checkedCount: 2,
+          updatedCount: 1,
+          erasedCount: 0,
+          books: [
+            {
+              id: BOOK_ID,
+              title: "Dune",
+              author: "Frank Herbert",
+              progress: 0.25,
+              missing: false,
+              availability: "readable",
+              accessGeneration: 2,
+              hasCover: false,
+              lastOpenedAt: 1000,
+            },
+          ],
+        },
+      })),
+    });
+    const bridge = createLeafAndroidBridge(plugin);
+    const ok = await bridge.revalidateLibrary();
+    expect(ok).toEqual({
+      ok: true,
+      value: {
+        checkedCount: 2,
+        updatedCount: 1,
+        erasedCount: 0,
+        books: [
+          {
+            id: BOOK_ID,
+            title: "Dune",
+            author: "Frank Herbert",
+            progress: 0.25,
+            missing: false,
+            availability: "readable",
+            accessGeneration: 2,
+            hasCover: false,
+            lastOpenedAt: 1000,
+          },
+        ],
+      },
+    });
+    expect(plugin.revalidateLibrary).toHaveBeenCalledTimes(1);
+
+    const leaking = createLeafAndroidBridge(makePlugin({
+      revalidateLibrary: vi.fn(async () => ({
+        ok: true,
+        value: {
+          checkedCount: 1,
+          updatedCount: 0,
+          erasedCount: 0,
+          books: [{
+            id: BOOK_ID,
+            title: "Dune",
+            author: "Frank Herbert",
+            progress: 0.25,
+            missing: false,
+            availability: "readable",
+            accessGeneration: 1,
+            hasCover: false,
+            lastOpenedAt: 1000,
+            documentUri: "content://leak/book.epub",
+          }],
+        },
+      })),
+    }));
+    const bad = await leaking.revalidateLibrary();
+    expect(bad.ok).toBe(false);
+    if (!bad.ok) {
+      expect(bad.error.code).toBe("SERVICE_UNAVAILABLE");
+      expectUuid(bad.error.correlationId);
+    }
+
+    const leakingPath = createLeafAndroidBridge(makePlugin({
+      revalidateLibrary: vi.fn(async () => ({
+        ok: true,
+        value: {
+          checkedCount: 1,
+          updatedCount: 0,
+          erasedCount: 0,
+          books: [],
+          path: "/storage/emulated/0/leak.epub",
+        },
+      })),
+    }));
+    const badPath = await leakingPath.revalidateLibrary();
+    expect(badPath.ok).toBe(false);
+    if (!badPath.ok) expect(badPath.error.code).toBe("SERVICE_UNAVAILABLE");
+  });
+
+  it("prepareOpenBook validates request/response and rejects invalid UUID, invalid outcome, and leaked fields", async () => {
+    const plugin = makePlugin({
+      prepareOpenBook: vi.fn(async () => ({
+        ok: true,
+        value: {
+          outcome: "source_changed",
+          session: null,
+          book: {
+            id: BOOK_ID,
+            title: "Dune",
+            author: "Frank Herbert",
+            progress: 0.25,
+            missing: false,
+            availability: "temporarily_unavailable",
+            accessGeneration: 2,
+            hasCover: false,
+            lastOpenedAt: 1000,
+          },
+          conflictItem: {
+            outcome: "needs_replacement_confirmation",
+            book: null,
+            shouldOpenReader: false,
+            pendingToken: "44444444-4444-4444-8444-444444444444",
+            existingBookId: BOOK_ID,
+            existingTitle: "Dune",
+            candidateTitle: "Dune",
+            canAddSeparately: false,
+            locatorReset: false,
+            errorCode: null,
+            message: "Needs confirmation.",
+          },
+          cloudOfflineHint: false,
+          errorCode: null,
+          message: "The file changed.",
+        },
+      })),
+    });
+    const bridge = createLeafAndroidBridge(plugin);
+    const ok = await bridge.prepareOpenBook({ bookId: BOOK_ID });
+    expect(ok.ok).toBe(true);
+    if (ok.ok) {
+      expect(ok.value.outcome).toBe("source_changed");
+      expect(ok.value.conflictItem?.pendingToken).toBe("44444444-4444-4444-8444-444444444444");
+      expect(ok.value.session).toBeNull();
+    }
+    expect(plugin.prepareOpenBook).toHaveBeenCalledWith({ bookId: BOOK_ID });
+
+    const badId = await bridge.prepareOpenBook({ bookId: "not-a-uuid" });
+    expect(badId.ok).toBe(false);
+    if (!badId.ok) expect(badId.error.code).toBe("INVALID_REQUEST");
+    expect(plugin.prepareOpenBook).toHaveBeenCalledTimes(1);
+
+    const badOutcome = createLeafAndroidBridge(makePlugin({
+      prepareOpenBook: vi.fn(async () => ({
+        ok: true,
+        value: {
+          outcome: "maybe",
+          session: null,
+          book: null,
+          conflictItem: null,
+          cloudOfflineHint: false,
+          errorCode: null,
+          message: "nope",
+        },
+      })),
+    }));
+    const badOutcomeResult = await badOutcome.prepareOpenBook({ bookId: BOOK_ID });
+    expect(badOutcomeResult.ok).toBe(false);
+    if (!badOutcomeResult.ok) expect(badOutcomeResult.error.code).toBe("SERVICE_UNAVAILABLE");
+
+    const leaking = createLeafAndroidBridge(makePlugin({
+      prepareOpenBook: vi.fn(async () => ({
+        ok: true,
+        value: {
+          outcome: "unavailable",
+          session: null,
+          book: {
+            id: BOOK_ID,
+            title: "Dune",
+            author: "Frank Herbert",
+            progress: 0.25,
+            missing: false,
+            availability: "temporarily_unavailable",
+            accessGeneration: 1,
+            hasCover: false,
+            lastOpenedAt: 1000,
+            documentUri: "content://leak/book.epub",
+          },
+          conflictItem: null,
+          cloudOfflineHint: true,
+          errorCode: "SOURCE_UNREADABLE",
+          message: "Unavailable.",
+        },
+      })),
+    }));
+    const badLeak = await leaking.prepareOpenBook({ bookId: BOOK_ID });
+    expect(badLeak.ok).toBe(false);
+    if (!badLeak.ok) expect(badLeak.error.code).toBe("SERVICE_UNAVAILABLE");
+
+    const leakingPath = createLeafAndroidBridge(makePlugin({
+      prepareOpenBook: vi.fn(async () => ({
+        ok: true,
+        value: {
+          outcome: "error",
+          session: null,
+          book: null,
+          conflictItem: null,
+          cloudOfflineHint: false,
+          errorCode: "SOURCE_UNREADABLE",
+          message: "Broken.",
+          path: "/sdcard/Books/dune.epub",
+        },
+      })),
+    }));
+    const badPath = await leakingPath.prepareOpenBook({ bookId: BOOK_ID });
+    expect(badPath.ok).toBe(false);
+    if (!badPath.ok) expect(badPath.error.code).toBe("SERVICE_UNAVAILABLE");
+  });
+
+  it("relinkBook validates request/response and rejects invalid UUID and leaked fields", async () => {
+    const plugin = makePlugin({
+      relinkBook: vi.fn(async () => ({
+        ok: true,
+        value: {
+          cancelled: false,
+          item: {
+            outcome: "duplicate_preserved",
+            book: {
+              id: BOOK_ID,
+              title: "Dune",
+              author: "Frank Herbert",
+              progress: 0.25,
+              missing: false,
+              availability: "readable",
+              accessGeneration: 2,
+              hasCover: false,
+              lastOpenedAt: 1000,
+            },
+            shouldOpenReader: false,
+            pendingToken: null,
+            existingBookId: BOOK_ID,
+            existingTitle: "Dune",
+            candidateTitle: "Dune",
+            canAddSeparately: false,
+            locatorReset: false,
+            errorCode: null,
+            message: "File access restored. Your reading place was preserved.",
+          },
+        },
+      })),
+    });
+    const bridge = createLeafAndroidBridge(plugin);
+    const ok = await bridge.relinkBook({ bookId: BOOK_ID });
+    expect(ok.ok).toBe(true);
+    if (ok.ok) {
+      expect(ok.value.cancelled).toBe(false);
+      expect(ok.value.item?.outcome).toBe("duplicate_preserved");
+      expect(ok.value.item?.book?.availability).toBe("readable");
+    }
+    expect(plugin.relinkBook).toHaveBeenCalledWith({ bookId: BOOK_ID });
+
+    const badId = await bridge.relinkBook({ bookId: "bad-id" });
+    expect(badId.ok).toBe(false);
+    if (!badId.ok) expect(badId.error.code).toBe("INVALID_REQUEST");
+    expect(plugin.relinkBook).toHaveBeenCalledTimes(1);
+
+    const leaking = createLeafAndroidBridge(makePlugin({
+      relinkBook: vi.fn(async () => ({
+        ok: true,
+        value: {
+          cancelled: false,
+          item: {
+            outcome: "error",
+            book: null,
+            shouldOpenReader: false,
+            pendingToken: null,
+            existingBookId: null,
+            existingTitle: null,
+            candidateTitle: null,
+            canAddSeparately: false,
+            locatorReset: false,
+            errorCode: "SOURCE_UNREADABLE",
+            message: "Nope.",
+            documentUri: "content://leak",
+          },
+        },
+      })),
+    }));
+    const badLeak = await leaking.relinkBook({ bookId: BOOK_ID });
+    expect(badLeak.ok).toBe(false);
+    if (!badLeak.ok) expect(badLeak.error.code).toBe("SERVICE_UNAVAILABLE");
+
+    const leakingPath = createLeafAndroidBridge(makePlugin({
+      relinkBook: vi.fn(async () => ({
+        ok: true,
+        value: { cancelled: false, item: null, path: "/storage/book.epub" },
+      })),
+    }));
+    const badPath = await leakingPath.relinkBook({ bookId: BOOK_ID });
+    expect(badPath.ok).toBe(false);
+    if (!badPath.ok) expect(badPath.error.code).toBe("SERVICE_UNAVAILABLE");
   });
 });

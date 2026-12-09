@@ -1,9 +1,9 @@
-# Leaf Android App (A06–A08 foundation, shell & EPUB entry points)
+# Leaf Android App (EA02 complete: A06–A09 foundation, shell, entry points & revalidation)
 
-This folder contains the production Android host, responsive UI shell, and guarded EPUB import pipeline for Leaf:
+This folder contains the production Android host, responsive UI shell, guarded EPUB import pipeline, and source revalidation/erasure engine for Leaf (`EA02`):
 
-- `src/` + `web/`: Capacitor React 18 web bundle (typed bridge contract, Play Books / ReadEra charcoal-and-sage shell, Home, Library, Reader pick-a-book, Settings, import/conflict/recovery/cover flows)
-- `core-java/`: domain/storage contracts, guarded streaming EPUB validator, image bounds prober, and import/conflict/recovery coordinator
+- `src/` + `web/`: Capacitor React 18 web bundle (typed bridge contract, Play Books / ReadEra charcoal-and-sage shell, Home, Library, Reader pick-a-book, Settings, import/conflict/recovery/relink/cover flows)
+- `core-java/`: domain/storage contracts, guarded streaming EPUB validator, image bounds prober, import/conflict/recovery coordinator, and source revalidation/erasure coordinator
 - `android/`: Android host app (Capacitor WebView + typed bridge + dual-DB SQLite store + no-backup cover store + `ACTION_OPEN_DOCUMENT`/`ACTION_VIEW`/`ACTION_SEND` entry points + AndroidX `OnBackPressedCallback`)
 - `scripts/build-apk.ps1`: offline build + manifest verification
 
@@ -22,6 +22,9 @@ This folder contains the production Android host, responsive UI shell, and guard
   - **Add books inside Leaf** (`ACTION_OPEN_DOCUMENT`, multi-select), **Open with Leaf** (`ACTION_VIEW`, `content://`), and **Share to Leaf** (`ACTION_SEND`, `content://`, staying in Library with confirmation per owner decision).
   - Pre-allocation streaming archive & image validation (`GuardedEpubValidator` + `HeaderImageBoundsProber` + Android `BitmapFactory(inJustDecodeBounds=true)`): enforces provisional archive/entry/expanded/cover bounds, rejects DRM `encryption.xml`, fixed-layout `pre-paginated`, `scripted` items, SMIL/`media-overlay`, XML `DOCTYPE`/`ENTITY`, path traversal, and corrupt archives; keeps originals untouched.
   - Content-based duplicate preservation/relinking, same-URI changed-bytes replacement confirmation, distinct-URI `packageIdHint` conflict choices (**Replace**, **Add separately**, **Cancel**), temporary-grant recovery (`ACTION_OPEN_DOCUMENT` SHA-256 verification before committing lasting DB rows), versioned no-backup cover keys (`AndroidCoverStore`), and bounded TTL/capacity pending tokens (`ImportCoordinator`).
+- Source availability revalidation & confirmed-deletion erasure (`A09`):
+  - Event-driven revalidation (`revalidateLibrary` on mount, foreground return, and Home/Library entry — zero background polling timers), stale-generation guards, and pre-open bounded SHA-256 verification (`prepareOpenBook`) preserving saved entries and routing changed files into validated replacement confirmation.
+  - Non-destructive retention on real Android providers (`new SourceAccessClassifier()` authorizes zero external providers for automatic permanent erasure per `A02`/`A05` ADR), explicit **Re-select file** relinking (`relinkBook`), and controlled-provider confirmed-deletion erasure (immediate session invalidation, late write rejection, atomic DB + cover removal, fresh `0%` re-import).
 
 ## Verification
 

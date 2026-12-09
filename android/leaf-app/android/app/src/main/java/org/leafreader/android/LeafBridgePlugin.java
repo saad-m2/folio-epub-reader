@@ -2,8 +2,10 @@ package org.leafreader.android;
 
 import android.content.ClipData;
 import android.content.Intent;
+import android.database.Cursor;
 import android.graphics.BitmapFactory;
 import android.net.Uri;
+import android.provider.DocumentsContract;
 import androidx.activity.result.ActivityResult;
 import com.getcapacitor.Bridge;
 import com.getcapacitor.JSArray;
@@ -13,8 +15,12 @@ import com.getcapacitor.PluginCall;
 import com.getcapacitor.PluginMethod;
 import com.getcapacitor.annotation.ActivityCallback;
 import com.getcapacitor.annotation.CapacitorPlugin;
+import java.io.FileNotFoundException;
 import java.io.IOException;
 import java.io.InputStream;
+import java.security.DigestInputStream;
+import java.security.MessageDigest;
+import java.security.NoSuchAlgorithmException;
 import java.util.ArrayList;
 import java.util.Iterator;
 import java.util.List;
@@ -44,6 +50,14 @@ import org.leafreader.android.core.model.FontRecord;
 import org.leafreader.android.core.model.LibraryBookRecord;
 import org.leafreader.android.core.model.ReaderSession;
 import org.leafreader.android.core.model.SafeErrorCode;
+import org.leafreader.android.core.model.UriBindingRecord;
+import org.leafreader.android.core.revalidation.PreOpenOutcome;
+import org.leafreader.android.core.revalidation.RevalidationSummary;
+import org.leafreader.android.core.revalidation.SourceAccessClassifier;
+import org.leafreader.android.core.revalidation.SourceProbeAdapter;
+import org.leafreader.android.core.revalidation.SourceProbeSignal;
+import org.leafreader.android.core.revalidation.SourceRevalidationCoordinator;
+import org.leafreader.android.core.revalidation.ValidatedEpubSupplier;
 import org.leafreader.android.core.store.LeafLibraryService;
 import org.leafreader.android.storage.AndroidCoverStore;
 import org.leafreader.android.storage.SqliteLeafStoreBackend;
@@ -53,11 +67,13 @@ public class LeafBridgePlugin extends Plugin {
 
     private static final String ACTION_PICK_BOOKS = "pickBooksResult";
     private static final String ACTION_RECOVER_TEMP_GRANT = "recoverTemporaryGrantResult";
+    private static final String ACTION_RELINK_BOOK = "relinkBookResult";
 
     private final Object lock = new Object();
     private SqliteLeafStoreBackend store;
     private LeafLibraryService libraryService;
     private ImportCoordinator importCoordinator;
+    private SourceRevalidationCoordinator revalidationCoordinator;
     private AndroidCoverStore coverStore;
     private ExecutorService ioExecutor;
 
@@ -68,6 +84,7 @@ public class LeafBridgePlugin extends Plugin {
             libraryService = new LeafLibraryService(store);
             coverStore = new AndroidCoverStore(getContext(), EpubBudgetLimits.DEFAULT_MAX_COVER_BYTES);
             importCoordinator = new ImportCoordinator(libraryService, store);
+            revalidationCoordinator = new SourceRevalidationCoordinator(libraryService, store, importCoordinator, new SourceAccessClassifier());
             ioExecutor = Executors.newSingleThreadExecutor();
             libraryService.reconcileRestoredRecords(System.currentTimeMillis());
         }
@@ -79,6 +96,7 @@ public class LeafBridgePlugin extends Plugin {
         synchronized (lock) {
             executorToShutdown = ioExecutor;
             ioExecutor = null;
+            revalidationCoordinator = null;
             importCoordinator = null;
             coverStore = null;
             libraryService = null;
@@ -1406,6 +1424,390 @@ public class LeafBridgePlugin extends Plugin {
         }
         double d = ((Number) value).doubleValue();
         return !Double.isNaN(d) && !Double.isInfinite(d) && d >= 0.0 && d <= 1.0;
+    }
+
+    @PluginMethod
+    public void revalidateLibrary(PluginCall call) {
+        if (!authorize(call)) {
+            return;
+        }
+        if (!requireEmptyRequest(call)) {
+            return;
+        }
+        final SourceRevalidationCoordinator coordinator;
+        final AndroidCoverStore covers;
+        synchronized (lock) {
+            coordinator = revalidationCoordinator;
+            covers = coverStore;
+        }
+        if (coordinator == null || covers == null || serviceOrUnavailable(call) == null) {
+            return;
+        }
+        executeIo(call, () -> {
+            RevalidationSummary summary = coordinator.revalidateAll(
+                    new AndroidSourceProbeAdapter(),
+                    coverCallback(covers),
+                    System.currentTimeMillis());
+            JSObject value = new JSObject();
+            value.put("checkedCount", summary.checkedCount());
+            value.put("updatedCount", summary.updatedCount());
+            value.put("erasedCount", summary.erasedCount());
+            JSArray books = new JSArray();
+            for (LibraryBookRecord book : summary.books()) {
+                books.put(bookToJson(book));
+            }
+            value.put("books", books);
+            resolveOk(call, value);
+        });
+    }
+
+    @PluginMethod
+    public void prepareOpenBook(PluginCall call) {
+        if (!authorize(call)) {
+            return;
+        }
+        String bookId = requireUuidField(call, "bookId");
+        if (bookId == null) {
+            return;
+        }
+        if (!rejectUnknownKeys(call, new String[] { "bookId" })) {
+            return;
+        }
+        final SourceRevalidationCoordinator coordinator;
+        final AndroidCoverStore covers;
+        synchronized (lock) {
+            coordinator = revalidationCoordinator;
+            covers = coverStore;
+        }
+        if (coordinator == null || covers == null || serviceOrUnavailable(call) == null) {
+            return;
+        }
+        executeIo(call, () -> {
+            PreOpenOutcome outcome = coordinator.prepareOpenBook(
+                    bookId,
+                    new AndroidSourceProbeAdapter(),
+                    new AndroidChangedEpubValidator(),
+                    coverCallback(covers),
+                    System.currentTimeMillis());
+            resolveOk(call, preOpenOutcomeToJson(outcome));
+        });
+    }
+
+    @PluginMethod
+    public void relinkBook(PluginCall call) {
+        if (!authorize(call)) {
+            return;
+        }
+        String bookId = requireUuidField(call, "bookId");
+        if (bookId == null) {
+            return;
+        }
+        if (!rejectUnknownKeys(call, new String[] { "bookId" })) {
+            return;
+        }
+        if (serviceOrUnavailable(call) == null) {
+            return;
+        }
+        Intent intent = new Intent(Intent.ACTION_OPEN_DOCUMENT);
+        intent.addCategory(Intent.CATEGORY_OPENABLE);
+        intent.setType("*/*");
+        intent.putExtra(Intent.EXTRA_MIME_TYPES, new String[] { "application/epub+zip", "application/octet-stream" });
+        intent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION);
+        startActivityForResult(call, intent, ACTION_RELINK_BOOK);
+    }
+
+    @ActivityCallback
+    private void relinkBookResult(PluginCall call, ActivityResult result) {
+        if (call == null) {
+            return;
+        }
+        if (!authorize(call)) {
+            return;
+        }
+        final SourceRevalidationCoordinator coordinator;
+        final AndroidCoverStore covers;
+        synchronized (lock) {
+            coordinator = revalidationCoordinator;
+            covers = coverStore;
+        }
+        if (coordinator == null || covers == null || serviceOrUnavailable(call) == null) {
+            return;
+        }
+        String bookId = call.getString("bookId");
+        if (!BridgeRequestValidator.isValidUuid(bookId)) {
+            resolveInvalidRequest(call);
+            return;
+        }
+        if (result == null || result.getResultCode() != android.app.Activity.RESULT_OK || result.getData() == null) {
+            JSObject value = new JSObject();
+            value.put("cancelled", true);
+            value.put("item", JSObject.NULL);
+            resolveOk(call, value);
+            return;
+        }
+        Uri uri = result.getData().getData();
+        if (uri == null) {
+            JSObject value = new JSObject();
+            value.put("cancelled", true);
+            value.put("item", JSObject.NULL);
+            resolveOk(call, value);
+            return;
+        }
+        if (!"content".equalsIgnoreCase(uri.getScheme())) {
+            JSObject value = new JSObject();
+            value.put("cancelled", false);
+            value.put("item", errorItem(SafeErrorCode.INVALID_REQUEST, "Only Android content URIs are supported."));
+            resolveOk(call, value);
+            return;
+        }
+        executeIo(call, () -> {
+            boolean persisted = takePersistableReadPermission(uri);
+            if (!persisted) {
+                JSObject value = new JSObject();
+                value.put("cancelled", false);
+                value.put("item", errorItem(SafeErrorCode.SOURCE_UNREADABLE, "Leaf needs persistent access to keep this book in your library."));
+                resolveOk(call, value);
+                return;
+            }
+            GuardedEpubValidator validator = newValidator();
+            EpubValidationResult validation = validateUri(validator, uri);
+            if (!validation.ok()) {
+                JSObject value = new JSObject();
+                value.put("cancelled", false);
+                value.put("item", errorItem(validation.errorCode(), validation.message()));
+                resolveOk(call, value);
+                return;
+            }
+            String authority = uri.getAuthority() == null ? "unknown" : uri.getAuthority();
+            ImportEvaluationOutcome outcome = coordinator.relinkExistingBook(
+                    bookId,
+                    validation.value(),
+                    uri.toString(),
+                    authority,
+                    true,
+                    coverCallback(covers),
+                    System.currentTimeMillis());
+            JSObject value = new JSObject();
+            value.put("cancelled", false);
+            value.put("item", outcomeToJson(outcome));
+            resolveOk(call, value);
+        });
+    }
+
+    private JSObject preOpenOutcomeToJson(PreOpenOutcome outcome) {
+        JSObject value = new JSObject();
+        value.put("outcome", preOpenStatusName(outcome.status()));
+        if (outcome.session() != null && outcome.book() != null) {
+            JSObject session = new JSObject();
+            session.put("sessionId", outcome.session().sessionId());
+            session.put("bookId", outcome.session().bookId());
+            session.put("accessGeneration", outcome.session().accessGeneration());
+            session.put("progress", outcome.book().progress());
+            Object locatorValue = locatorJsonToValue(outcome.book().locatorJson());
+            if (locatorValue == INVALID_LOCATOR_SENTINEL) {
+                locatorValue = JSONObject.NULL;
+            }
+            session.put("locator", locatorValue);
+            value.put("session", session);
+        } else {
+            value.put("session", JSObject.NULL);
+        }
+        if (outcome.book() != null) {
+            value.put("book", bookToJson(outcome.book()));
+        } else {
+            value.put("book", JSObject.NULL);
+        }
+        if (outcome.conflictOutcome() != null) {
+            value.put("conflictItem", outcomeToJson(outcome.conflictOutcome()));
+        } else {
+            value.put("conflictItem", JSObject.NULL);
+        }
+        value.put("cloudOfflineHint", outcome.cloudOfflineHint());
+        if (outcome.errorCode() == null) {
+            value.put("errorCode", JSObject.NULL);
+        } else {
+            value.put("errorCode", outcome.errorCode().name());
+        }
+        value.put("message", outcome.message() == null ? "" : outcome.message());
+        return value;
+    }
+
+    private static String preOpenStatusName(PreOpenOutcome.Status status) {
+        if (status == null) {
+            return "error";
+        }
+        switch (status) {
+            case OPENED:
+                return "opened";
+            case SOURCE_CHANGED:
+                return "source_changed";
+            case UNAVAILABLE:
+                return "unavailable";
+            case ERASED:
+                return "erased";
+            case ERROR:
+            default:
+                return "error";
+        }
+    }
+
+    private boolean hasPersistedReadPermission(Uri uri) {
+        try {
+            android.content.ContentResolver resolver = getContext().getContentResolver();
+            List<android.content.UriPermission> permissions = resolver.getPersistedUriPermissions();
+            if (permissions == null) {
+                return false;
+            }
+            String target = uri == null ? null : uri.toString();
+            for (android.content.UriPermission permission : permissions) {
+                if (permission == null || !permission.isReadPermission()) {
+                    continue;
+                }
+                Uri grantedUri = permission.getUri();
+                if (grantedUri != null && target != null && target.equals(grantedUri.toString())) {
+                    return true;
+                }
+            }
+            return false;
+        } catch (RuntimeException e) {
+            return false;
+        }
+    }
+
+    private SourceProbeSignal probeAvailabilityInternal(LibraryBookRecord book, UriBindingRecord binding) {
+        String authority = binding.providerAuthority() == null ? "unknown" : binding.providerAuthority();
+        Uri uri;
+        try {
+            uri = Uri.parse(binding.documentUri());
+        } catch (RuntimeException e) {
+            return new SourceProbeSignal(SourceProbeSignal.ProbeState.TEMPORARILY_UNAVAILABLE, authority, null, false, binding.grantPersisted());
+        }
+        boolean grantPersisted = hasPersistedReadPermission(uri);
+        if (!grantPersisted) {
+            return new SourceProbeSignal(SourceProbeSignal.ProbeState.PERMISSION_REVOKED, authority, null, false, false);
+        }
+        Cursor cursor = null;
+        try {
+            cursor = getContext().getContentResolver().query(
+                    uri,
+                    new String[] { DocumentsContract.Document.COLUMN_DOCUMENT_ID, DocumentsContract.Document.COLUMN_FLAGS },
+                    null,
+                    null,
+                    null);
+            if (cursor == null || !cursor.moveToFirst()) {
+                return new SourceProbeSignal(SourceProbeSignal.ProbeState.TEMPORARILY_UNAVAILABLE, authority, null, false, true);
+            }
+            int flagsIndex = cursor.getColumnIndex(DocumentsContract.Document.COLUMN_FLAGS);
+            if (flagsIndex >= 0 && !cursor.isNull(flagsIndex)) {
+                int flags = cursor.getInt(flagsIndex);
+                if ((flags & DocumentsContract.Document.FLAG_VIRTUAL_DOCUMENT) != 0) {
+                    return new SourceProbeSignal(SourceProbeSignal.ProbeState.TEMPORARILY_UNAVAILABLE, authority, null, true, true);
+                }
+            }
+            return new SourceProbeSignal(SourceProbeSignal.ProbeState.READABLE, authority, null, false, true);
+        } catch (SecurityException e) {
+            return new SourceProbeSignal(SourceProbeSignal.ProbeState.PERMISSION_REVOKED, authority, null, false, hasPersistedReadPermission(uri));
+        } catch (RuntimeException e) {
+            return new SourceProbeSignal(SourceProbeSignal.ProbeState.TEMPORARILY_UNAVAILABLE, authority, null, false, grantPersisted);
+        } finally {
+            if (cursor != null) {
+                try {
+                    cursor.close();
+                } catch (RuntimeException ignored) {
+                    // ignore
+                }
+            }
+        }
+    }
+
+    private SourceProbeSignal probeForOpenInternal(LibraryBookRecord book, UriBindingRecord binding) {
+        String authority = binding.providerAuthority() == null ? "unknown" : binding.providerAuthority();
+        Uri uri;
+        try {
+            uri = Uri.parse(binding.documentUri());
+        } catch (RuntimeException e) {
+            return new SourceProbeSignal(SourceProbeSignal.ProbeState.TEMPORARILY_UNAVAILABLE, authority, null, false, binding.grantPersisted());
+        }
+        boolean grantPersisted = hasPersistedReadPermission(uri);
+        if (!grantPersisted) {
+            return new SourceProbeSignal(SourceProbeSignal.ProbeState.PERMISSION_REVOKED, authority, null, false, false);
+        }
+        InputStream in = null;
+        try {
+            in = getContext().getContentResolver().openInputStream(uri);
+            if (in == null) {
+                return new SourceProbeSignal(SourceProbeSignal.ProbeState.TEMPORARILY_UNAVAILABLE, authority, null, false, true);
+            }
+            MessageDigest digest = MessageDigest.getInstance("SHA-256");
+            DigestInputStream digesting = new DigestInputStream(in, digest);
+            byte[] buffer = new byte[8192];
+            long total = 0L;
+            int read;
+            while ((read = digesting.read(buffer)) != -1) {
+                total += (long) read;
+                if (total > EpubBudgetLimits.DEFAULT_MAX_ARCHIVE_BYTES) {
+                    return new SourceProbeSignal(SourceProbeSignal.ProbeState.TEMPORARILY_UNAVAILABLE, authority, null, false, true);
+                }
+            }
+            String sha = toHexLower(digest.digest());
+            return new SourceProbeSignal(SourceProbeSignal.ProbeState.READABLE, authority, sha, false, true);
+        } catch (SecurityException e) {
+            return new SourceProbeSignal(SourceProbeSignal.ProbeState.PERMISSION_REVOKED, authority, null, false, hasPersistedReadPermission(uri));
+        } catch (FileNotFoundException e) {
+            return new SourceProbeSignal(SourceProbeSignal.ProbeState.TEMPORARILY_UNAVAILABLE, authority, null, false, true);
+        } catch (IOException e) {
+            return new SourceProbeSignal(SourceProbeSignal.ProbeState.TEMPORARILY_UNAVAILABLE, authority, null, false, true);
+        } catch (NoSuchAlgorithmException e) {
+            return new SourceProbeSignal(SourceProbeSignal.ProbeState.TEMPORARILY_UNAVAILABLE, authority, null, false, true);
+        } catch (RuntimeException e) {
+            return new SourceProbeSignal(SourceProbeSignal.ProbeState.TEMPORARILY_UNAVAILABLE, authority, null, false, true);
+        } finally {
+            if (in != null) {
+                try {
+                    in.close();
+                } catch (IOException ignored) {
+                    // ignore
+                } catch (RuntimeException ignored) {
+                    // ignore
+                }
+            }
+        }
+    }
+
+    private static String toHexLower(byte[] bytes) {
+        char[] chars = new char[bytes.length * 2];
+        final char[] hex = "0123456789abcdef".toCharArray();
+        for (int i = 0; i < bytes.length; i++) {
+            int v = bytes[i] & 0xff;
+            chars[i * 2] = hex[v >>> 4];
+            chars[i * 2 + 1] = hex[v & 0x0f];
+        }
+        return new String(chars);
+    }
+
+    private final class AndroidSourceProbeAdapter implements SourceProbeAdapter {
+        @Override
+        public SourceProbeSignal probeAvailability(LibraryBookRecord book, UriBindingRecord binding) {
+            return probeAvailabilityInternal(book, binding);
+        }
+
+        @Override
+        public SourceProbeSignal probeForOpen(LibraryBookRecord book, UriBindingRecord binding) {
+            return probeForOpenInternal(book, binding);
+        }
+    }
+
+    private final class AndroidChangedEpubValidator implements ValidatedEpubSupplier {
+        @Override
+        public EpubValidationResult validateChangedSource(LibraryBookRecord book, UriBindingRecord binding) {
+            Uri uri;
+            try {
+                uri = Uri.parse(binding.documentUri());
+            } catch (RuntimeException e) {
+                return EpubValidationResult.failure(SafeErrorCode.SOURCE_UNREADABLE, "The selected file could not be read.");
+            }
+            return validateUri(newValidator(), uri);
+        }
     }
 
     private static void resolveOk(PluginCall call, Object value) {

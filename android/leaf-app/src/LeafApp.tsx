@@ -69,7 +69,7 @@ function availabilityMessage(availability: AndroidLibraryBook["availability"]): 
     case "permission_lost":
       return "Leaf no longer has permission to read this file. The original EPUB stays untouched in its folder. Re-add the same EPUB to restore access without losing your place.";
     case "temporarily_unavailable":
-      return "This book is temporarily unavailable (for example, its storage is offline). The original EPUB stays untouched in its folder.";
+      return "This book is temporarily unavailable. The storage may be disconnected, or a cloud-provider file may not be cached locally for offline use. Leaf never silently downloads or copies cloud files into an app collection. The original EPUB stays untouched in its folder.";
     case "restored_needs_relink":
       return "Leaf restored this entry but needs the original file to be linked again before it can open. The original EPUB stays untouched in its folder.";
     default:
@@ -412,6 +412,7 @@ export function LeafApp({ bridge, onRegisterBackHandler }: LeafAppProps): JSX.El
   const [isImporting, setIsImporting] = useState(false);
   const [importPrompts, setImportPrompts] = useState<ImportPrompt[]>([]);
   const [isResolvingPrompt, setIsResolvingPrompt] = useState(false);
+  const [isRelinking, setIsRelinking] = useState(false);
 
   const detailsTriggerRef = useRef<HTMLElement | null>(null);
   const importPromptTriggerRef = useRef<HTMLElement | null>(null);
@@ -422,10 +423,13 @@ export function LeafApp({ bridge, onRegisterBackHandler }: LeafAppProps): JSX.El
   const recoverCancelRef = useRef<HTMLButtonElement | null>(null);
   const mainContentRef = useRef<HTMLElement | null>(null);
   const activeSessionRef = useRef<AndroidOpenSessionResponse | null>(null);
+  const activeBookRef = useRef<AndroidLibraryBook | null>(null);
   const openRequestSeqRef = useRef(0);
   const removingRef = useRef(false);
   const pickInFlightRef = useRef(false);
   const consumeInFlightRef = useRef(false);
+  const revalidateInFlightRef = useRef(false);
+  const revalidateQueuedRef = useRef(false);
   const coverFetchesRef = useRef<Set<string>>(new Set());
   const pendingFocusRestoreRef = useRef<
     "after_remove" | "details_trigger" | "add_book_trigger" | "import_prompt_trigger" | null
@@ -504,22 +508,85 @@ export function LeafApp({ bridge, onRegisterBackHandler }: LeafAppProps): JSX.El
     return { launchRes, libraryRes };
   }, [bridge]);
 
+  useEffect(() => {
+    activeBookRef.current = activeBook;
+  }, [activeBook]);
+
+  const revalidateLibrary = useCallback(async () => {
+    if (revalidateInFlightRef.current) {
+      revalidateQueuedRef.current = true;
+      return;
+    }
+    revalidateInFlightRef.current = true;
+    try {
+      do {
+        revalidateQueuedRef.current = false;
+        const result = await bridge.revalidateLibrary();
+        if (!result.ok) continue;
+        const nextBooks = result.value.books;
+        const validIds = new Set(nextBooks.map((book) => book.id));
+        const validCoverKeys = new Set(nextBooks.map((book) => `${book.id}:${book.accessGeneration}`));
+        setBooks(nextBooks);
+        setCoverUrls((prev) => {
+          let changed = false;
+          const next: Record<string, string | null | undefined> = {};
+          for (const [key, value] of Object.entries(prev)) {
+            if (validCoverKeys.has(key)) {
+              next[key] = value;
+            } else {
+              changed = true;
+            }
+          }
+          if (!changed && Object.keys(next).length === Object.keys(prev).length) return prev;
+          return next;
+        });
+        for (const key of Array.from(coverFetchesRef.current)) {
+          if (!validCoverKeys.has(key)) coverFetchesRef.current.delete(key);
+        }
+        const currentActive = activeBookRef.current;
+        if (currentActive && !validIds.has(currentActive.id)) {
+          const prevSession = activeSessionRef.current;
+          activeSessionRef.current = null;
+          setActiveSession(null);
+          setActiveBook(null);
+          setReaderError(null);
+          if (prevSession) {
+            void bridge.closeSession({ sessionId: prevSession.sessionId });
+          }
+        } else if (currentActive) {
+          const updated = nextBooks.find((book) => book.id === currentActive.id) ?? null;
+          if (updated) {
+            setActiveBook(updated);
+          }
+        }
+        if (result.value.erasedCount > 0) {
+          setImportNotice(`Removed ${result.value.erasedCount} book${result.value.erasedCount === 1 ? "" : "s"} whose original file was deleted.`);
+        }
+      } while (revalidateQueuedRef.current);
+    } finally {
+      revalidateInFlightRef.current = false;
+    }
+  }, [bridge]);
+
   const openBook = useCallback(async (book: AndroidLibraryBook) => {
     const seq = ++openRequestSeqRef.current;
     setReaderError(null);
+    setImportNotice(null);
     const previousSession = activeSessionRef.current;
     if (previousSession) {
       activeSessionRef.current = null;
       setActiveSession(null);
       await bridge.closeSession({ sessionId: previousSession.sessionId });
     }
-    const result = await bridge.openSession({ bookId: book.id });
+
+    const result = await bridge.prepareOpenBook({ bookId: book.id });
     if (seq !== openRequestSeqRef.current) {
-      if (result.ok) {
-        await bridge.closeSession({ sessionId: result.value.sessionId });
+      if (result.ok && result.value.outcome === "opened" && result.value.session) {
+        await bridge.closeSession({ sessionId: result.value.session.sessionId });
       }
       return;
     }
+
     if (!result.ok) {
       setActiveBook(book);
       activeSessionRef.current = null;
@@ -528,15 +595,80 @@ export function LeafApp({ bridge, onRegisterBackHandler }: LeafAppProps): JSX.El
       setActiveTab("reader");
       return;
     }
-    activeSessionRef.current = result.value;
-    setActiveSession(result.value);
-    setActiveBook(book);
-    setActiveTab("reader");
-    const libraryRes = await bridge.listLibrary();
-    if (seq === openRequestSeqRef.current && libraryRes.ok) {
-      setBooks(libraryRes.value);
+
+    const prepared = result.value;
+    switch (prepared.outcome) {
+      case "opened": {
+        if (!prepared.session || !prepared.book) {
+          setActiveBook(book);
+          activeSessionRef.current = null;
+          setActiveSession(null);
+          setReaderError(`Couldn't open "${book.title}".`);
+          setActiveTab("reader");
+          return;
+        }
+        activeSessionRef.current = prepared.session;
+        setActiveSession(prepared.session);
+        setActiveBook(prepared.book);
+        setActiveTab("reader");
+        void refreshLibrary();
+        return;
+      }
+      case "source_changed": {
+        await refreshLibrary();
+        setImportNotice(prepared.message || "This file changed since Leaf last opened it.");
+        if (prepared.conflictItem) {
+          if (
+            prepared.conflictItem.outcome === "needs_replacement_confirmation" &&
+            prepared.conflictItem.pendingToken
+          ) {
+            if (!importPromptTriggerRef.current) {
+              importPromptTriggerRef.current = (document.activeElement as HTMLElement | null) ?? null;
+            }
+            setImportPrompts((prev) => [...prev, { kind: "conflict", item: prepared.conflictItem! }]);
+          } else if (prepared.conflictItem.outcome === "error") {
+            setImportBanner({ tone: "error", lines: [prepared.conflictItem.message || friendlyImportError(prepared.conflictItem)] });
+          }
+        }
+        return;
+      }
+      case "unavailable": {
+        await refreshLibrary();
+        const cloudNote = prepared.cloudOfflineHint
+          ? " Cloud-stored files must be made available offline on this device. Leaf never copies them into an app collection."
+          : "";
+        const baseMessage = prepared.message || "This book is temporarily unavailable.";
+        const message = prepared.cloudOfflineHint && !/cloud|offline|never copies/i.test(baseMessage)
+          ? `${baseMessage}${cloudNote}`
+          : baseMessage;
+        setImportBanner({ tone: "info", lines: [message] });
+        setDetailsBookId(book.id);
+        return;
+      }
+      case "erased": {
+        await refreshLibrary();
+        if (activeBookRef.current?.id === book.id) {
+          const prevSession = activeSessionRef.current;
+          activeSessionRef.current = null;
+          setActiveSession(null);
+          setActiveBook(null);
+          setReaderError(null);
+          if (prevSession) void bridge.closeSession({ sessionId: prevSession.sessionId });
+        }
+        setImportNotice(prepared.message || "This book's original file was deleted, so Leaf removed it from your library.");
+        return;
+      }
+      case "error":
+      default: {
+        setActiveBook(book);
+        activeSessionRef.current = null;
+        setActiveSession(null);
+        setReaderError(prepared.message || `Couldn't open "${book.title}".`);
+        setActiveTab("reader");
+        return;
+      }
     }
-  }, [bridge]);
+  }, [bridge, refreshLibrary]);
 
   const pendingOpenAfterPromptsRef = useRef<AndroidLibraryBook | null>(null);
 
@@ -659,11 +791,13 @@ export function LeafApp({ bridge, onRegisterBackHandler }: LeafAppProps): JSX.El
       setLastBrowseTab("library");
       setIsLoading(false);
       await consumePendingImports();
+      if (!mounted) return;
+      await revalidateLibrary();
     })();
     return () => {
       mounted = false;
     };
-  }, [consumePendingImports, refreshAll]);
+  }, [consumePendingImports, refreshAll, revalidateLibrary]);
 
   useEffect(() => {
     const onFocus = () => { void consumePendingImports(); };
@@ -682,6 +816,21 @@ export function LeafApp({ bridge, onRegisterBackHandler }: LeafAppProps): JSX.El
       document.removeEventListener("visibilitychange", onVisibility);
     };
   }, [consumePendingImports]);
+
+  useEffect(() => {
+    const onFocus = () => { void revalidateLibrary(); };
+    const onVisibility = () => {
+      if (document.visibilityState === "visible") {
+        void revalidateLibrary();
+      }
+    };
+    window.addEventListener("focus", onFocus);
+    document.addEventListener("visibilitychange", onVisibility);
+    return () => {
+      window.removeEventListener("focus", onFocus);
+      document.removeEventListener("visibilitychange", onVisibility);
+    };
+  }, [revalidateLibrary]);
 
   // Cover fetching for visible books
   useEffect(() => {
@@ -712,9 +861,14 @@ export function LeafApp({ bridge, onRegisterBackHandler }: LeafAppProps): JSX.El
   const confirmBook = useMemo(() => (confirmRemoveBookId ? books.find((book) => book.id === confirmRemoveBookId) ?? null : null), [books, confirmRemoveBookId]);
 
   const goToTab = useCallback((tab: Tab) => {
-    setActiveTab(tab);
+    setActiveTab((prev) => {
+      if ((tab === "home" || tab === "library") && prev !== tab) {
+        void revalidateLibrary();
+      }
+      return tab;
+    });
     if (tab === "home" || tab === "library") setLastBrowseTab(tab);
-  }, []);
+  }, [revalidateLibrary]);
 
   const closeDetails = useCallback(() => {
     pendingFocusRestoreRef.current = "details_trigger";
@@ -980,6 +1134,57 @@ export function LeafApp({ bridge, onRegisterBackHandler }: LeafAppProps): JSX.El
     setDetailsBookId(null);
     await openBook(book);
   }, [openBook]);
+
+  const onRelinkBook = useCallback(async (book: AndroidLibraryBook) => {
+    if (isRelinking) return;
+    setIsRelinking(true);
+    setImportBanner(null);
+    setImportNotice(null);
+    try {
+      const result = await bridge.relinkBook({ bookId: book.id });
+      if (!result.ok) {
+        setImportBanner({ tone: "error", lines: [`Couldn't re-select that file (${result.error.code}).`] });
+        return;
+      }
+      const value = result.value;
+      if (value.cancelled) {
+        return;
+      }
+      const item = value.item;
+      if (!item) {
+        setImportBanner({ tone: "error", lines: ["Couldn't re-select that file."] });
+        return;
+      }
+      if (item.outcome === "duplicate_preserved") {
+        await refreshLibrary();
+        pendingFocusRestoreRef.current = "details_trigger";
+        setDetailsBookId(null);
+        setImportNotice(item.message || "File access restored. Your reading place was preserved.");
+        return;
+      }
+      if (item.outcome === "needs_replacement_confirmation") {
+        if (item.pendingToken) {
+          importPromptTriggerRef.current = detailsTriggerRef.current ?? (document.activeElement as HTMLElement | null);
+          pendingFocusRestoreRef.current = null;
+          setDetailsBookId(null);
+          setImportPrompts((prev) => [...prev, { kind: "conflict", item }]);
+          return;
+        }
+        setImportBanner({ tone: "error", lines: [item.message || "This file needs confirmation, but the request could not be completed."] });
+        return;
+      }
+      if (item.outcome === "error") {
+        setImportBanner({ tone: "error", lines: [item.message || friendlyImportError(item)] });
+        return;
+      }
+      await refreshLibrary();
+      if (item.message) {
+        setImportNotice(item.message);
+      }
+    } finally {
+      setIsRelinking(false);
+    }
+  }, [bridge, isRelinking, refreshLibrary]);
 
   const onConfirmRemove = useCallback(async () => {
     if (!confirmRemoveBookId || removingRef.current) return;
@@ -1550,27 +1755,49 @@ export function LeafApp({ bridge, onRegisterBackHandler }: LeafAppProps): JSX.El
             </div>
           </div>
           <div className="modal-actions">
-            <button
-              type="button"
-              className="btn-primary"
-              onClick={() => { void onOpenFromDetails(detailsBook); }}
-              disabled={detailsBook.availability !== "readable"}
-              aria-disabled={detailsBook.availability !== "readable"}
-            >
-              Open in Reader
-            </button>
+            {detailsBook.availability === "readable" ? (
+              <button
+                type="button"
+                className="btn-primary"
+                onClick={() => { void onOpenFromDetails(detailsBook); }}
+              >
+                Open in Reader
+              </button>
+            ) : (
+              <>
+                <button
+                  type="button"
+                  className="btn-primary"
+                  onClick={() => { void onRelinkBook(detailsBook); }}
+                  disabled={isRelinking}
+                  aria-busy={isRelinking}
+                >
+                  {isRelinking ? "Re-selecting…" : "Re-select file"}
+                </button>
+                <button
+                  type="button"
+                  className="btn-secondary"
+                  onClick={() => { void onOpenFromDetails(detailsBook); }}
+                  disabled
+                  aria-disabled="true"
+                >
+                  Open in Reader
+                </button>
+              </>
+            )}
             <button
               ref={removeTriggerRef}
               type="button"
               className="btn-secondary danger-btn"
               onClick={() => setConfirmRemoveBookId(detailsBook.id)}
+              disabled={isRelinking}
             >
               Remove from Leaf
             </button>
-            <button type="button" className="btn-ghost" onClick={closeDetails}>Close</button>
+            <button type="button" className="btn-ghost" onClick={closeDetails} disabled={isRelinking}>Close</button>
           </div>
           {detailsBook.availability !== "readable" ? (
-            <p className="details-note">This book can't be opened right now. You can still remove the Leaf entry; the original file stays untouched.</p>
+            <p className="details-note">This book can't be opened right now. You can re-select the original file, or remove the Leaf entry. The original file stays untouched.</p>
           ) : null}
         </ModalShell>
       ) : null}

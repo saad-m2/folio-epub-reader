@@ -137,6 +137,42 @@ function makeBridge(overrides: Partial<LeafAndroidBridge> & { books?: AndroidLib
     async getBookCover(request) {
       return { ok: true, value: { bookId: request.bookId, dataUrl: null } };
     },
+    async revalidateLibrary() {
+      return { ok: true, value: { checkedCount: 0, updatedCount: 0, erasedCount: 0, books: [...books] } };
+    },
+    async prepareOpenBook(request) {
+      const open = await base.openSession(request);
+      if (!open.ok) {
+        return {
+          ok: true,
+          value: {
+            outcome: "error" as const,
+            session: null,
+            book: books.find((item) => item.id === request.bookId) ?? null,
+            conflictItem: null,
+            cloudOfflineHint: false,
+            errorCode: open.error.code,
+            message: `Couldn't open "${books.find((item) => item.id === request.bookId)?.title ?? "book"}" (${open.error.code}).`,
+          },
+        };
+      }
+      const book = books.find((item) => item.id === request.bookId) ?? null;
+      return {
+        ok: true,
+        value: {
+          outcome: "opened" as const,
+          session: open.value,
+          book,
+          conflictItem: null,
+          cloudOfflineHint: false,
+          errorCode: null,
+          message: "Opened.",
+        },
+      };
+    },
+    async relinkBook() {
+      return { ok: true, value: { cancelled: true, item: null } };
+    },
   };
 
   return Object.assign(base, overrides);
@@ -1070,5 +1106,285 @@ describe("Android shell (A08)", () => {
     expect(container.querySelector('[role="dialog"]')).toBeNull();
     expect(container.textContent).toContain("Recovered Book");
     expect(container.querySelectorAll(".book-card").length).toBe(1);
+  });
+});
+
+describe("Android shell (A09)", () => {
+  let container: HTMLElement;
+  let root: Root;
+
+  beforeEach(() => {
+    document.body.innerHTML = "";
+  });
+
+  afterEach(async () => {
+    if (root) {
+      await act(async () => {
+        root.unmount();
+      });
+    }
+    if (container?.parentNode) container.parentNode.removeChild(container);
+    document.body.innerHTML = "";
+    vi.restoreAllMocks();
+  });
+
+  it("event-driven revalidation fires on mount, foreground visibilitychange, and switching into Home/Library (no polling timers)", async () => {
+    const setIntervalSpy = vi.spyOn(window, "setInterval");
+    const books: AndroidLibraryBook[] = [
+      makeBook({ id: "11111111-1111-4111-8111-111111111111", title: "Dune", author: "Frank Herbert", progress: 0.2, availability: "readable", lastOpenedAt: 100 }),
+    ];
+    let revalidateCalls = 0;
+    const revalidateLibrary = vi.fn(async () => {
+      revalidateCalls += 1;
+      // After first mount call, simulate availability change then erasure.
+      if (revalidateCalls === 2) {
+        books[0] = { ...books[0], availability: "temporarily_unavailable" };
+        return { ok: true as const, value: { checkedCount: 1, updatedCount: 1, erasedCount: 0, books: [...books] } };
+      }
+      if (revalidateCalls === 3) {
+        books.splice(0, books.length);
+        return { ok: true as const, value: { checkedCount: 1, updatedCount: 0, erasedCount: 1, books: [] } };
+      }
+      return { ok: true as const, value: { checkedCount: 1, updatedCount: 0, erasedCount: 0, books: [...books] } };
+    });
+    const bridge = makeBridge({
+      books,
+      revalidateLibrary,
+      listLibrary: async () => ({ ok: true, value: [...books] }),
+      getLaunchState: async () => ({ ok: true, value: { hasSavedInstanceState: false, coldLaunchOpensLibrary: true, bookCount: books.length } }),
+    });
+
+    ({ container, root } = await renderApp(bridge));
+
+    // mount trigger (after refreshAll + consumePendingImports)
+    expect(revalidateLibrary).toHaveBeenCalledTimes(1);
+
+    // Foreground visibilitychange triggers revalidate and updates card status
+    await act(async () => {
+      document.dispatchEvent(new Event("visibilitychange"));
+    });
+    await act(async () => { await Promise.resolve(); });
+    expect(revalidateLibrary.mock.calls.length).toBeGreaterThanOrEqual(2);
+    expect(container.textContent).toContain("Temporarily unavailable");
+
+    // Switch to settings (no revalidate) then back to Home (triggers revalidate) -> erasure notice
+    const callsBefore = revalidateLibrary.mock.calls.length;
+    await act(async () => { (container.querySelector('button[data-nav="settings"]') as HTMLButtonElement).click(); });
+    expect(revalidateLibrary.mock.calls.length).toBe(callsBefore);
+    await act(async () => { (container.querySelector('button[data-nav="home"]') as HTMLButtonElement).click(); });
+    await act(async () => { await Promise.resolve(); }); await act(async () => { await Promise.resolve(); });
+    expect(revalidateLibrary.mock.calls.length).toBeGreaterThan(callsBefore);
+    expect(container.textContent).toContain("Removed 1 book whose original file was deleted.");
+
+    // Clicking already-active Home tab does not spam calls
+    const callsAfterHome = revalidateLibrary.mock.calls.length;
+    await act(async () => { (container.querySelector('button[data-nav="home"]') as HTMLButtonElement).click(); });
+    expect(revalidateLibrary.mock.calls.length).toBe(callsAfterHome);
+
+    // Switching into Library triggers
+    await act(async () => { (container.querySelector('button[data-nav="reader"]') as HTMLButtonElement).click(); });
+    const callsBeforeLibrary = revalidateLibrary.mock.calls.length;
+    await act(async () => { (container.querySelector('button[data-nav="library"]') as HTMLButtonElement).click(); });
+    await act(async () => { await Promise.resolve(); });
+    expect(revalidateLibrary.mock.calls.length).toBeGreaterThan(callsBeforeLibrary);
+
+    // No polling timers
+    expect(setIntervalSpy).not.toHaveBeenCalled();
+  });
+
+  it("pre-open source_changed with replacement confirmation preserves book and opens Replace/Cancel modal", async () => {
+    const book = makeBook({ id: "11111111-1111-4111-8111-111111111111", title: "Dune", author: "Frank Herbert", progress: 0.42, availability: "readable", lastOpenedAt: 100 });
+    const books: AndroidLibraryBook[] = [book];
+    const prepareOpenBook = vi.fn(async () => ({
+      ok: true as const,
+      value: {
+        outcome: "source_changed" as const,
+        session: null,
+        book: { ...book, availability: "temporarily_unavailable" as const },
+        conflictItem: {
+          outcome: "needs_replacement_confirmation" as const,
+          book: null,
+          shouldOpenReader: false,
+          pendingToken: "44444444-4444-4444-8444-444444444444",
+          existingBookId: book.id,
+          existingTitle: "Dune",
+          candidateTitle: "Dune",
+          canAddSeparately: false,
+          locatorReset: false,
+          errorCode: null,
+          message: "Needs confirmation.",
+        },
+        cloudOfflineHint: false,
+        errorCode: null,
+        message: "The original file changed since Leaf last opened it.",
+      },
+    }));
+    const bridge = makeBridge({
+      books,
+      prepareOpenBook,
+      listLibrary: async () => ({ ok: true, value: [...books] }),
+    });
+    ({ container, root } = await renderApp(bridge));
+
+    const openBtn = container.querySelector(".book-card-open") as HTMLButtonElement;
+    await act(async () => { openBtn.click(); });
+    await act(async () => { await Promise.resolve(); }); await act(async () => { await Promise.resolve(); }); await act(async () => { await Promise.resolve(); });
+
+    expect(prepareOpenBook).toHaveBeenCalledWith({ bookId: book.id });
+    // Book preserved in library
+    expect(container.textContent).toContain("Dune");
+    // Notice shown
+    expect(container.textContent).toContain("The original file changed since Leaf last opened it.");
+    // Conflict modal opened
+    expect(container.querySelectorAll('[role="dialog"]').length).toBe(1);
+    expect(container.textContent).toContain("Replace this book?");
+    expect(queryButtonByText(container, "Replace")).not.toBeNull();
+    expect(queryButtonByText(container, "Cancel")).not.toBeNull();
+    expect(queryButtonByText(container, "Add separately")).toBeNull();
+    // Still on browse screen (library)
+    expect(text(container.querySelector(".page-title"))).toBe("Library");
+  });
+
+  it("pre-open unavailable with cloudOfflineHint shows guidance, preserves progress, and opens details with Re-select file", async () => {
+    const book = makeBook({ id: "11111111-1111-4111-8111-111111111111", title: "Cloud Book", author: "Author C", progress: 0.37, availability: "readable", lastOpenedAt: 100 });
+    const books: AndroidLibraryBook[] = [book];
+    const prepareOpenBook = vi.fn(async () => ({
+      ok: true as const,
+      value: {
+        outcome: "unavailable" as const,
+        session: null,
+        book: { ...book, availability: "temporarily_unavailable" as const },
+        conflictItem: null,
+        cloudOfflineHint: true,
+        errorCode: "SOURCE_UNREADABLE" as const,
+        message: "This book is temporarily unavailable.",
+      },
+    }));
+    const bridge = makeBridge({
+      books,
+      prepareOpenBook,
+      listLibrary: async () => {
+        // reflect updated availability after refresh
+        books[0] = { ...book, availability: "temporarily_unavailable" };
+        return { ok: true, value: [...books] };
+      },
+    });
+    ({ container, root } = await renderApp(bridge));
+
+    const openBtn = container.querySelector(".book-card-open") as HTMLButtonElement;
+    await act(async () => { openBtn.click(); });
+    await act(async () => { await Promise.resolve(); }); await act(async () => { await Promise.resolve(); }); await act(async () => { await Promise.resolve(); });
+
+    // Preserved in library with progress
+    expect(container.textContent).toContain("Cloud Book");
+    expect(container.textContent).toContain("37%");
+
+    // Calm banner with cloud-offline guidance and no-copy message
+    expect(container.textContent).toContain("Cloud-stored files must be made available offline on this device");
+    expect(container.textContent).toContain("Leaf never copies them into an app collection");
+    expect(container.textContent).not.toContain("Downloading");
+    expect(container.textContent).not.toContain("copying into Leaf");
+
+    // Details sheet opened with Re-select file
+    expect(container.querySelectorAll('[role="dialog"]').length).toBe(1);
+    expect(container.textContent).toContain("Book details & actions");
+    expect(queryButtonByText(container, "Re-select file")).not.toBeNull();
+    expect(container.textContent).toContain("disconnected");
+    expect(container.textContent).toContain("cloud-provider");
+    // stays on browse screen behind dialog
+    expect(text(container.querySelector(".page-title"))).toBe("Library");
+  });
+
+  it("Re-select file relinks matching SHA to readable with confirmation banner, and mismatched SHA routes to Replace/Cancel modal", async () => {
+    const book = makeBook({ id: "11111111-1111-4111-8111-111111111111", title: "Relink Book", author: "Author R", progress: 0.51, availability: "temporarily_unavailable", lastOpenedAt: 100 });
+    const books: AndroidLibraryBook[] = [book];
+    const relinkCalls: Array<{ bookId: string }> = [];
+    let relinkMode: "match" | "mismatch" = "match";
+    const relinkBook = vi.fn(async (request: { bookId: string }) => {
+      relinkCalls.push(request);
+      if (relinkMode === "match") {
+        books[0] = { ...books[0], availability: "readable", accessGeneration: 2 };
+        return {
+          ok: true as const,
+          value: {
+            cancelled: false,
+            item: {
+              outcome: "duplicate_preserved" as const,
+              book: { ...books[0] },
+              shouldOpenReader: false,
+              pendingToken: null,
+              existingBookId: book.id,
+              existingTitle: book.title,
+              candidateTitle: book.title,
+              canAddSeparately: false,
+              locatorReset: false,
+              errorCode: null,
+              message: "File access restored. Your reading place was preserved.",
+            },
+          },
+        };
+      }
+      return {
+        ok: true as const,
+        value: {
+          cancelled: false,
+          item: {
+            outcome: "needs_replacement_confirmation" as const,
+            book: null,
+            shouldOpenReader: false,
+            pendingToken: "55555555-5555-4555-8555-555555555555",
+            existingBookId: book.id,
+            existingTitle: book.title,
+            candidateTitle: "Relink Book",
+            canAddSeparately: false,
+            locatorReset: false,
+            errorCode: null,
+            message: "Needs confirmation.",
+          },
+        },
+      };
+    });
+    const bridge = makeBridge({
+      books,
+      relinkBook,
+      listLibrary: async () => ({ ok: true, value: [...books] }),
+    });
+    ({ container, root } = await renderApp(bridge));
+
+    // Open details for unavailable book
+    const moreBtn = container.querySelector(".book-more-btn") as HTMLButtonElement;
+    await act(async () => { moreBtn.click(); });
+    expect(container.textContent).toContain("Book details & actions");
+    const relinkBtn = queryButtonByText(container, "Re-select file");
+    expect(relinkBtn).not.toBeNull();
+
+    // Matching SHA relink
+    await act(async () => { relinkBtn!.click(); });
+    await act(async () => { await Promise.resolve(); }); await act(async () => { await Promise.resolve(); }); await act(async () => { await Promise.resolve(); });
+    expect(relinkCalls).toEqual([{ bookId: book.id }]);
+    expect(container.textContent).toContain("File access restored. Your reading place was preserved.");
+    expect(container.querySelector('[role="dialog"]')).toBeNull();
+    // Book is readable now (no unavailable badge)
+    expect(container.textContent).not.toContain("Temporarily unavailable");
+
+    // Now mismatched SHA path: make the book unavailable again and refresh via revalidate on tab switch
+    relinkMode = "mismatch";
+    books[0] = { ...books[0], availability: "temporarily_unavailable", accessGeneration: 3 };
+    await act(async () => { (container.querySelector('button[data-nav="settings"]') as HTMLButtonElement).click(); });
+    await act(async () => { await Promise.resolve(); });
+    await act(async () => { (container.querySelector('button[data-nav="library"]') as HTMLButtonElement).click(); });
+    await act(async () => { await Promise.resolve(); }); await act(async () => { await Promise.resolve(); });
+
+    const moreBtn2 = container.querySelector(".book-more-btn") as HTMLButtonElement;
+    await act(async () => { moreBtn2.click(); });
+    expect(queryButtonByText(container, "Re-select file")).not.toBeNull();
+    await act(async () => { getButtonByText(container, "Re-select file").click(); });
+    await act(async () => { await Promise.resolve(); }); await act(async () => { await Promise.resolve(); }); await act(async () => { await Promise.resolve(); });
+
+    expect(container.querySelectorAll('[role="dialog"]').length).toBe(1);
+    expect(container.textContent).toContain("Replace this book?");
+    expect(queryButtonByText(container, "Replace")).not.toBeNull();
+    expect(queryButtonByText(container, "Cancel")).not.toBeNull();
+    expect(queryButtonByText(container, "Add separately")).toBeNull();
   });
 });

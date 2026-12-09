@@ -604,7 +604,8 @@ public final class LeafLibraryService {
                 requireUuid(bookId, "bookId");
                 Objects.requireNonNull(availability, "availability");
                 if (availability != BookAvailability.PERMISSION_LOST
-                        && availability != BookAvailability.TEMPORARILY_UNAVAILABLE) {
+                        && availability != BookAvailability.TEMPORARILY_UNAVAILABLE
+                        && availability != BookAvailability.RESTORED_NEEDS_RELINK) {
                     return BridgeResult.error(SafeErrorCode.INVALID_REQUEST, cid);
                 }
                 if (nowMs < 0L) {
@@ -630,6 +631,70 @@ public final class LeafLibraryService {
                 }
                 invalidateSessionsForBook(bookId);
                 return BridgeResult.ok(updated, cid);
+            } catch (IllegalArgumentException e) {
+                return BridgeResult.error(SafeErrorCode.INVALID_REQUEST, cid);
+            }
+        }
+    }
+
+    /**
+     * Restores a TEMPORARILY_UNAVAILABLE book to READABLE only when the access generation still
+     * matches the probed generation. Preserves locator/progress and does not invalidate sessions.
+     */
+    public BridgeResult<LibraryBookRecord> markReadableFromTemporaryUnavailability(
+            String bookId,
+            int expectedGeneration,
+            long nowMs) {
+        synchronized (lock) {
+            String cid = newCorrelationId();
+            try {
+                requireUuid(bookId, "bookId");
+                if (expectedGeneration < 1) {
+                    return BridgeResult.error(SafeErrorCode.INVALID_REQUEST, cid);
+                }
+                if (nowMs < 0L) {
+                    return BridgeResult.error(SafeErrorCode.INVALID_REQUEST, cid);
+                }
+                LibraryBookRecord book = store.getBook(bookId);
+                if (book == null) {
+                    return BridgeResult.error(SafeErrorCode.NOT_FOUND, cid);
+                }
+                if (book.accessGeneration() != expectedGeneration) {
+                    return BridgeResult.error(SafeErrorCode.SOURCE_CHANGED, cid);
+                }
+                if (book.availability() != BookAvailability.TEMPORARILY_UNAVAILABLE) {
+                    // Already readable or in a different state; no-op success when readable.
+                    if (book.availability() == BookAvailability.READABLE) {
+                        return BridgeResult.ok(book, cid);
+                    }
+                    return BridgeResult.error(SafeErrorCode.SOURCE_UNREADABLE, cid);
+                }
+                LeafStoreBackend.Transaction tx = store.beginTransaction();
+                try {
+                    LibraryBookRecord current = store.getBook(bookId);
+                    if (current == null) {
+                        tx.rollback();
+                        return BridgeResult.error(SafeErrorCode.NOT_FOUND, cid);
+                    }
+                    if (current.accessGeneration() != expectedGeneration) {
+                        tx.rollback();
+                        return BridgeResult.error(SafeErrorCode.SOURCE_CHANGED, cid);
+                    }
+                    if (current.availability() != BookAvailability.TEMPORARILY_UNAVAILABLE) {
+                        tx.rollback();
+                        if (current.availability() == BookAvailability.READABLE) {
+                            return BridgeResult.ok(current, cid);
+                        }
+                        return BridgeResult.error(SafeErrorCode.SOURCE_UNREADABLE, cid);
+                    }
+                    LibraryBookRecord updated = current.withAvailability(BookAvailability.READABLE, nowMs);
+                    tx.putBook(updated);
+                    tx.commit();
+                    return BridgeResult.ok(updated, cid);
+                } catch (RuntimeException e) {
+                    safeRollback(tx);
+                    throw e;
+                }
             } catch (IllegalArgumentException e) {
                 return BridgeResult.error(SafeErrorCode.INVALID_REQUEST, cid);
             }
