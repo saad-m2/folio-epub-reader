@@ -55,7 +55,9 @@ import org.leafreader.android.core.importflow.ImportEvaluationOutcome;
 import org.leafreader.android.core.model.AppSettingsRecord;
 import org.leafreader.android.core.model.BookAvailability;
 import org.leafreader.android.core.model.BridgeResult;
-import org.leafreader.android.core.model.FontRecord;
+import org.leafreader.android.core.fonts.FontCatalogManager;
+import org.leafreader.android.core.fonts.FontDataPayload;
+import org.leafreader.android.core.fonts.FontStatusItem;
 import org.leafreader.android.core.model.LibraryBookRecord;
 import org.leafreader.android.core.model.ReaderSession;
 import org.leafreader.android.core.model.SafeErrorCode;
@@ -69,6 +71,8 @@ import org.leafreader.android.core.revalidation.SourceRevalidationCoordinator;
 import org.leafreader.android.core.revalidation.ValidatedEpubSupplier;
 import org.leafreader.android.core.store.LeafLibraryService;
 import org.leafreader.android.storage.AndroidCoverStore;
+import org.leafreader.android.storage.AndroidFontHttpsDownloader;
+import org.leafreader.android.storage.AndroidFontStore;
 import org.leafreader.android.storage.SqliteLeafStoreBackend;
 
 @CapacitorPlugin(name = "LeafBridge")
@@ -114,6 +118,7 @@ public class LeafBridgePlugin extends Plugin {
     private ImportCoordinator importCoordinator;
     private SourceRevalidationCoordinator revalidationCoordinator;
     private AndroidCoverStore coverStore;
+    private FontCatalogManager fontCatalogManager;
     private ExecutorService ioExecutor;
 
     @Override
@@ -122,6 +127,7 @@ public class LeafBridgePlugin extends Plugin {
             store = new SqliteLeafStoreBackend(getContext());
             libraryService = new LeafLibraryService(store);
             coverStore = new AndroidCoverStore(getContext(), EpubBudgetLimits.DEFAULT_MAX_COVER_BYTES);
+            fontCatalogManager = new FontCatalogManager(libraryService, new AndroidFontStore(getContext()), new AndroidFontHttpsDownloader());
             importCoordinator = new ImportCoordinator(libraryService, store);
             revalidationCoordinator = new SourceRevalidationCoordinator(libraryService, store, importCoordinator, new SourceAccessClassifier());
             ioExecutor = Executors.newSingleThreadExecutor();
@@ -138,6 +144,7 @@ public class LeafBridgePlugin extends Plugin {
             ioExecutor = null;
             revalidationCoordinator = null;
             importCoordinator = null;
+            fontCatalogManager = null;
             coverStore = null;
             libraryService = null;
             SqliteLeafStoreBackend toClose = store;
@@ -895,29 +902,138 @@ public class LeafBridgePlugin extends Plugin {
         if (!requireEmptyRequest(call)) {
             return;
         }
-        LeafLibraryService service = serviceOrUnavailable(call);
-        if (service == null) {
+        final FontCatalogManager fonts;
+        synchronized (lock) {
+            fonts = fontCatalogManager;
+        }
+        if (fonts == null || serviceOrUnavailable(call) == null) {
             return;
         }
-        try {
-            BridgeResult<List<FontRecord>> result = service.listFonts();
+        executeIo(call, () -> {
+            BridgeResult<List<FontStatusItem>> result = fonts.listFonts();
             if (!result.ok()) {
                 resolveBridgeError(call, result);
                 return;
             }
             JSArray arr = new JSArray();
-            for (FontRecord font : result.value()) {
+            for (FontStatusItem font : result.value()) {
                 JSObject obj = new JSObject();
                 obj.put("fontId", font.fontId());
                 obj.put("familyName", font.familyName());
+                obj.put("label", font.label());
                 obj.put("sourceKind", font.sourceKind());
-                obj.put("installedAt", font.installedAtEpochMs());
+                obj.put("bundled", font.bundled());
+                obj.put("installed", font.installed());
+                obj.put("installedAt", font.installedAt());
+                JSObject license = new JSObject();
+                license.put("name", font.license().name());
+                license.put("url", font.license().url());
+                license.put("copyright", font.license().copyright());
+                obj.put("license", license);
                 arr.put(obj);
             }
             resolveOk(call, arr);
-        } catch (RuntimeException e) {
-            resolveServiceUnavailable(call);
+        });
+    }
+
+    @PluginMethod
+    public void downloadFont(PluginCall call) {
+        if (!authorize(call)) {
+            return;
         }
+        if (!rejectUnknownKeys(call, new String[] { "fontId" })) {
+            return;
+        }
+        JSObject data = call.getData();
+        if (data == null || !data.has("fontId") || data.isNull("fontId")) {
+            resolveInvalidRequest(call);
+            return;
+        }
+        Object rawFontId = data.opt("fontId");
+        if (!(rawFontId instanceof String)) {
+            resolveInvalidRequest(call);
+            return;
+        }
+        String fontId = (String) rawFontId;
+        if (fontId.isBlank()) {
+            resolveInvalidRequest(call);
+            return;
+        }
+        final FontCatalogManager fonts;
+        synchronized (lock) {
+            fonts = fontCatalogManager;
+        }
+        if (fonts == null || serviceOrUnavailable(call) == null) {
+            return;
+        }
+        executeIo(call, () -> {
+            BridgeResult<FontStatusItem> result = fonts.downloadFont(fontId, System.currentTimeMillis());
+            if (!result.ok()) {
+                resolveBridgeError(call, result);
+                return;
+            }
+            FontStatusItem font = result.value();
+            JSObject obj = new JSObject();
+            obj.put("fontId", font.fontId());
+            obj.put("familyName", font.familyName());
+            obj.put("label", font.label());
+            obj.put("sourceKind", font.sourceKind());
+            obj.put("bundled", font.bundled());
+            obj.put("installed", font.installed());
+            obj.put("installedAt", font.installedAt());
+            JSObject license = new JSObject();
+            license.put("name", font.license().name());
+            license.put("url", font.license().url());
+            license.put("copyright", font.license().copyright());
+            obj.put("license", license);
+            resolveOk(call, obj);
+        });
+    }
+
+    @PluginMethod
+    public void getFontData(PluginCall call) {
+        if (!authorize(call)) {
+            return;
+        }
+        if (!rejectUnknownKeys(call, new String[] { "fontId" })) {
+            return;
+        }
+        JSObject data = call.getData();
+        if (data == null || !data.has("fontId") || data.isNull("fontId")) {
+            resolveInvalidRequest(call);
+            return;
+        }
+        Object rawFontId = data.opt("fontId");
+        if (!(rawFontId instanceof String)) {
+            resolveInvalidRequest(call);
+            return;
+        }
+        String fontId = (String) rawFontId;
+        if (fontId.isBlank()) {
+            resolveInvalidRequest(call);
+            return;
+        }
+        final FontCatalogManager fonts;
+        synchronized (lock) {
+            fonts = fontCatalogManager;
+        }
+        if (fonts == null || serviceOrUnavailable(call) == null) {
+            return;
+        }
+        executeIo(call, () -> {
+            BridgeResult<FontDataPayload> result = fonts.getFontData(fontId);
+            if (!result.ok()) {
+                resolveBridgeError(call, result);
+                return;
+            }
+            FontDataPayload payload = result.value();
+            JSObject obj = new JSObject();
+            obj.put("fontId", payload.fontId());
+            obj.put("familyName", payload.familyName());
+            obj.put("mime", payload.mime());
+            obj.put("dataBase64", payload.data());
+            resolveOk(call, obj);
+        });
     }
 
     @PluginMethod

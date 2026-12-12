@@ -1,6 +1,7 @@
 import fs from "node:fs/promises";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import crypto from "node:crypto";
 
 const scriptDir = path.dirname(fileURLToPath(import.meta.url));
 const appDir = path.resolve(scriptDir, "..");
@@ -26,6 +27,38 @@ async function assertNonEmpty(filePath, description) {
   return stats.size;
 }
 
+const bundledFontFileName = "LiberationSans-Regular.ttf";
+const bundledFontLicenseName = "OFL-Liberation.txt";
+const expectedBundledFontSha256 = "f8ace1f892b2bd9dc1792ba7f097fa7588f84fed48321480e04de5390828221f";
+
+async function sha256Hex(filePath) {
+  const bytes = await fs.readFile(filePath);
+  const hash = await crypto.subtle.digest("SHA-256", bytes);
+  return Array.from(new Uint8Array(hash)).map((b) => b.toString(16).padStart(2, "0")).join("");
+}
+
+async function copyBundledFontsToAndroidAssets() {
+  const assetsStats = await fs.stat(androidAssetsDir).catch(() => undefined);
+  if (!assetsStats || !assetsStats.isDirectory()) {
+    return false;
+  }
+  const repoRoot = path.resolve(appDir, "..", "..");
+  const sourceFont = path.join(repoRoot, "src", "renderer", "public", "fonts", bundledFontFileName);
+  const sourceLicense = path.join(repoRoot, "src", "renderer", "public", "fonts", bundledFontLicenseName);
+  await assertReadable(sourceFont, "bundled Liberation Sans font");
+  await assertReadable(sourceLicense, "bundled Liberation Sans license");
+  const actualSha = await sha256Hex(sourceFont);
+  if (actualSha !== expectedBundledFontSha256) {
+    throw new Error(`Bundled font SHA-256 mismatch for ${bundledFontFileName}: expected ${expectedBundledFontSha256}, got ${actualSha}`);
+  }
+  const fontsDir = path.join(androidAssetsDir, "fonts");
+  await fs.rm(fontsDir, { recursive: true, force: true });
+  await fs.mkdir(fontsDir, { recursive: true });
+  await fs.copyFile(sourceFont, path.join(fontsDir, bundledFontFileName));
+  await fs.copyFile(sourceLicense, path.join(fontsDir, bundledFontLicenseName));
+  return true;
+}
+
 async function copyWebToAndroidAssets() {
   const assetsStats = await fs.stat(androidAssetsDir).catch(() => undefined);
   if (!assetsStats || !assetsStats.isDirectory()) {
@@ -40,6 +73,7 @@ async function copyWebToAndroidAssets() {
   const capacitorConfigSrc = path.join(appDir, "capacitor.config.json");
   const capacitorConfigDest = path.join(androidAssetsDir, "capacitor.config.json");
   await fs.copyFile(capacitorConfigSrc, capacitorConfigDest);
+  await copyBundledFontsToAndroidAssets();
   return true;
 }
 

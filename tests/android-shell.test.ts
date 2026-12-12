@@ -128,7 +128,7 @@ function makeBridge(overrides: Partial<LeafAndroidBridge> & {
       const value: Settings = {
         mode: "continuous",
         pageLayout: "single",
-        appearance: { theme: "dark", fontSize: 18, margin: 24, lineHeight: 1.5, paragraphSpacing: 1, fontFamily: "Georgia" },
+        appearance: { theme: "dark", fontSize: 18, margin: 24, lineHeight: 1.5, paragraphSpacing: 1, fontFamily: "Liberation Sans Reader" },
       };
       return { ok: true, value };
     },
@@ -136,7 +136,13 @@ function makeBridge(overrides: Partial<LeafAndroidBridge> & {
       return { ok: true, value: request };
     },
     async listFonts() {
-      return { ok: true, value: [] };
+      return { ok: true, value: [{ fontId: 'liberation-sans', familyName: 'Liberation Sans Reader', label: 'Liberation Sans', sourceKind: 'bundled', bundled: true, installed: true, installedAt: 100, license: { name: 'SIL Open Font License 1.1', url: 'https://github.com/liberationfonts/liberation-fonts/blob/main/LICENSE', copyright: 'Digitized data copyright (c) 2010 Google Corporation; Copyright (c) 2012 Red Hat, Inc. Reserved Font Name: Liberation.' } }] };
+    },
+    async downloadFont(request) {
+      return { ok: true, value: { fontId: request.fontId, familyName: 'Atkinson Hyperlegible Reader', label: 'Atkinson Hyperlegible', sourceKind: 'downloaded', bundled: false, installed: true, installedAt: 200, license: { name: 'SIL Open Font License 1.1', url: 'https://github.com/google/fonts/blob/1b22086d13bdbbf5ec63d01a39a49246e4ac355f/ofl/atkinsonhyperlegible/OFL.txt', copyright: 'Copyright 2020 Braille Institute of America, Inc.' } } };
+    },
+    async getFontData(request) {
+      return { ok: true, value: { fontId: request.fontId, familyName: request.fontId === 'atkinson-hyperlegible' ? 'Atkinson Hyperlegible Reader' : 'Liberation Sans Reader', mime: 'font/ttf', dataBase64: 'dGVzdA==' } };
     },
     async getGuardStats() {
       return { ok: true, value: { blockedNavigations: 0, blockedResources: 0, blockedDownloads: 0 } };

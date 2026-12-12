@@ -1,6 +1,6 @@
-# Leaf Android App (`EA02` + `A10` reader core complete: `A06`–`A10`)
+# Leaf Android App
 
-This folder contains the production Android host, responsive UI shell, guarded EPUB import pipeline, source revalidation/erasure engine, and touch EPUB reader core for Leaf (`A06`–`A10`):
+The Android app includes the guarded EPUB import pipeline, source revalidation, browse and reader views, and offline appearance controls.
 
 - `src/` + `web/`: Capacitor React 18 web bundle (typed bridge contract, Play Books / ReadEra charcoal-and-sage shell, Home, Library, full-viewport touch `AndroidReaderView` + `reader-layout` helpers, Settings, import/conflict/recovery/relink/cover flows)
 - `core-java/`: domain/storage contracts, guarded streaming EPUB validator, image bounds prober, import/conflict/recovery coordinator, and source revalidation/erasure coordinator
@@ -16,7 +16,7 @@ This folder contains the production Android host, responsive UI shell, guarded E
   - app-private library DB: `databases/leaf_library.db` (`journal_mode=DELETE`, foreign keys on)
   - backup-excluded device URI bindings DB: `no_backup/leaf_device_bindings.db` (`journal_mode=DELETE`, foreign keys on), attached via `ATTACH DATABASE ... AS bindings` onto `libraryDb` so a single SQLite transaction atomically commits or rolls back both files via SQLite's master journal
 - Versioned schema migrations (`schema_migrations`, schema version 1)
-- Backup/transfer exclusions and manifest hardening (no `INTERNET`, no storage permissions)
+- Backup/transfer exclusions and manifest hardening (zero storage, media, or location permissions; `android.permission.INTERNET` declared strictly for native HTTPS pinned-host optional font downloads, while `LeafGuardedWebViewClient` continues to reject external WebView/network requests with HTTP `403`)
 - Charcoal-and-sage responsive shell (`A07`): phone sticky bottom navigation bar + Add book FAB (`<760dp`), tablet sticky `240px` side rail (`>=760dp`, ending cleanly with Settings), wide 5-column grid & conditional 2-column Home layout (`>=1120dp`), real persisted Home & Library reading-state views (`All`, `Reading`, `To read`, `Finished` derived from progress), separate `48px` card action button opening an accessible focus-trapped Book details sheet with two-step confirmed removal, Reader pick-a-book state, Settings with collapsible Host diagnostics, and Android hardware Back unwinding (`MainActivity` `OnBackPressedCallback` -> `window.__leafHandleBack`).
 - Three source-preserving EPUB entry points & guarded validation (`A08`):
   - **Add books inside Leaf** (`ACTION_OPEN_DOCUMENT`, multi-select), **Open with Leaf** (`ACTION_VIEW`, `content://`), and **Share to Leaf** (`ACTION_SEND`, `content://`, staying in Library with confirmation per owner decision).
@@ -30,6 +30,12 @@ This folder contains the production Android host, responsive UI shell, guarded E
   - Full-viewport quiet `Reader` (`AndroidReaderView.tsx` + `reader-layout.ts`): hides browse navigation (`.side-rail`, `.topbar`, `.bottom-nav`, `.fab-add`), hides continuous-mode scrollbars via shared `ReaderAdapter` `hideScrollbars`, and toggles floating top/bottom chrome on blank center taps with `.inert` + focused-descendant blur guard.
   - Semantic nested TOC sheet with `#fragment` jumps, active location marker, and focus restoration; Reader settings sheet with **Continuous scrolling** / **Page-by-page**, **Single page** / **Two pages** spread preference (`>=760px` threshold with narrow-screen fallback note), and `System` / `Light` / `Sepia` / `Dark` theme switching.
   - Passage-preserving reflow (`ReaderAdapter` `"preserve-passage"` option keeping Windows desktop `"section-start"` intact), no in-app orientation lock (`SCREEN_ORIENTATION_HITS=0`), Android hardware Back unwinding (sheet -> Reader -> prior browse view), and updated `web/index.html` strict CSP (`default-src 'none'` with `blob:`/`srcdoc` publication support).
+
+## Reading appearance and fonts
+
+Use **Settings** or the in-book **Reader settings** sheet to change the theme, text size, page margins, line height, and paragraph spacing. In **Custom colors**, choose **Background** or **Font**, adjust the wheel, brightness, or hex value, then apply the color. Use **Reset font color to automatic** to restore automatic contrast. The saved margin stays the same when a narrow layout needs a smaller inset.
+
+Liberation Sans is bundled for offline reading. Download Atkinson Hyperlegible or Source Serif 4 from the font catalog and select it under **Reading font**. Once installed, the font is available offline in both reading modes. Downloads run through the native Android font catalog and verify the pinned SHA-256 and TTF header before installation.
 
 ## Verification
 
@@ -95,5 +101,5 @@ Invalid values fail during Gradle configuration. Non-`none` values are rejected 
 
 ## Notes
 
-- This slice implements the Android offline foundation (`A06`), responsive browse shell (`A07`), guarded SAF/intent import flows (`A08`), source revalidation/erasure engine (`A09`), and EPUB 2/3 touch reader core (`A10`). Full appearance/custom color wheel & offline fonts (`A11`), non-conflicting gestures/links/conveniences (`A12`–`A13`), and cloud translation (`EA04`) remain follow-on slices.
+- Gestures, links, reading conveniences (A12 and A13), and cloud translation (EA04) are follow-on slices.
 - The plugin returns safe bridge envelopes only; no document URIs or raw filesystem paths are exposed to web content.

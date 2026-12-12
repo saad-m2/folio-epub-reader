@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type {
+  AndroidFontRecord,
   AndroidGuardStats,
   AndroidImportBatchResponse,
   AndroidImportEntryPoint,
@@ -13,6 +14,10 @@ import type {
 } from "./bridge/android-bridge";
 import { AndroidReaderView, type ReaderAdapterLike } from "./AndroidReaderView";
 import { createLeafAndroidBridge } from "./bridge/android-bridge";
+import { AndroidAppearancePanel } from "./AndroidAppearancePanel";
+import { createBridgeFontProvider, ensureShellFontLoaded } from "./font-loader";
+import { appearanceColors } from "../../../src/renderer/appearance";
+import { DEFAULT_ANDROID_APPEARANCE, normalizeReaderSettings, resolveEffectiveAppearance, resolveEffectivePageLayout } from "./reader-layout";
 import {
   countBooksByFilter,
   filterBooks,
@@ -84,7 +89,7 @@ function settingsSummary(settings: Settings | null): string {
   const mode = settings.mode ?? "continuous";
   const layout = settings.pageLayout ?? "single";
   const theme = settings.appearance?.theme ?? "system";
-  const font = settings.appearance?.fontFamily ?? "Georgia";
+  const font = settings.appearance?.fontFamily ?? "Liberation Sans Reader";
   const size = settings.appearance?.fontSize ?? 18;
   return `${mode}, ${layout}, ${theme}, ${font} ${size}px`;
 }
@@ -394,7 +399,7 @@ export function LeafApp({ bridge, onRegisterBackHandler, readerAdapterFactory }:
   const [lastBrowseTab, setLastBrowseTab] = useState<BrowseTab>("library");
   const [books, setBooks] = useState<AndroidLibraryBook[]>([]);
   const [settings, setSettings] = useState<Settings | null>(null);
-  const [fonts, setFonts] = useState<Array<{ fontId: string; familyName: string; sourceKind: string; installedAt: number }>>([]);
+  const [fonts, setFonts] = useState<AndroidFontRecord[]>([]);
   const [launch, setLaunch] = useState<AndroidLaunchState | null>(null);
   const [guard, setGuard] = useState<AndroidGuardStats | null>(null);
   const [filter, setFilter] = useState<ReadingStateFilter>("all");
@@ -407,6 +412,8 @@ export function LeafApp({ bridge, onRegisterBackHandler, readerAdapterFactory }:
   const [isRemoving, setIsRemoving] = useState(false);
   const [diagnosticsOpen, setDiagnosticsOpen] = useState(false);
   const [verifyResult, setVerifyResult] = useState<VerifyResult>({ message: "Not run.", state: "idle" });
+  const [downloadingFontId, setDownloadingFontId] = useState<string | null>(null);
+  const [fontError, setFontError] = useState<string | null>(null);
 
   const [coverUrls, setCoverUrls] = useState<Record<string, string | null | undefined>>({});
   const [importBanner, setImportBanner] = useState<ImportBanner>(null);
@@ -437,6 +444,9 @@ export function LeafApp({ bridge, onRegisterBackHandler, readerAdapterFactory }:
   const pendingFocusRestoreRef = useRef<
     "after_remove" | "details_trigger" | "add_book_trigger" | "import_prompt_trigger" | null
   >(null);
+  const fontsRef = useRef<AndroidFontRecord[]>([]);
+  const downloadInFlightRef = useRef<Set<string>>(new Set());
+  useEffect(() => { fontsRef.current = fonts; }, [fonts]);
 
   const activeImportPrompt = importPrompts[0] ?? null;
 
@@ -506,7 +516,14 @@ export function LeafApp({ bridge, onRegisterBackHandler, readerAdapterFactory }:
       });
     }
     if (settingsRes.ok) setSettings(settingsRes.value);
-    if (fontsRes.ok) setFonts(fontsRes.value);
+    if (fontsRes.ok) {
+      setFonts(fontsRes.value);
+      for (const font of fontsRes.value) {
+        if (font.installed) {
+          void ensureShellFontLoaded(bridge, font);
+        }
+      }
+    }
     if (guardRes.ok) setGuard(guardRes.value);
     return { launchRes, libraryRes };
   }, [bridge]);
@@ -514,6 +531,36 @@ export function LeafApp({ bridge, onRegisterBackHandler, readerAdapterFactory }:
   useEffect(() => {
     activeBookRef.current = activeBook;
   }, [activeBook]);
+
+  const fontProvider = useMemo(() => createBridgeFontProvider(bridge, () => fontsRef.current), [bridge]);
+
+  const onDownloadFont = useCallback(async (fontId: string) => {
+    if (downloadInFlightRef.current.has(fontId)) return;
+    downloadInFlightRef.current.add(fontId);
+    setDownloadingFontId(fontId);
+    setFontError(null);
+    try {
+      const result = await bridge.downloadFont({ fontId });
+      if (!result.ok) {
+        setFontError("Couldn't download this font right now. Check your connection and try again.");
+        return;
+      }
+      const nextFont = result.value;
+      setFonts((prev) => {
+        const next = prev.some((font) => font.fontId === nextFont.fontId)
+          ? prev.map((font) => (font.fontId === nextFont.fontId ? nextFont : font))
+          : [...prev, nextFont];
+        fontsRef.current = next;
+        return next;
+      });
+      await ensureShellFontLoaded(bridge, nextFont);
+    } catch {
+      setFontError("Couldn't download this font right now. Check your connection and try again.");
+    } finally {
+      downloadInFlightRef.current.delete(fontId);
+      setDownloadingFontId((current) => (current === fontId ? null : current));
+    }
+  }, [bridge]);
 
   const revalidateLibrary = useCallback(async () => {
     if (revalidateInFlightRef.current) {
@@ -1521,6 +1568,11 @@ export function LeafApp({ bridge, onRegisterBackHandler, readerAdapterFactory }:
                   settings={settings}
                   browseLabel={browseLabel}
                   adapterFactory={readerAdapterFactory}
+                  fonts={fonts}
+                  downloadingFontId={downloadingFontId}
+                  fontError={fontError}
+                  onDownloadFont={onDownloadFont}
+                  fontProvider={fontProvider}
                   onRegisterReaderBackHandler={(handler) => { readerBackHandlerRef.current = handler; }}
                   onBack={() => {
                     setActiveTab(lastBrowseTab);
@@ -1556,39 +1608,84 @@ export function LeafApp({ bridge, onRegisterBackHandler, readerAdapterFactory }:
 
           {activeTab === "settings" ? (
             <div className="view-settings">
-              <section className="panel settings-panel" aria-labelledby="reading-settings-title">
-                <div className="panel-heading">
-                  <h2 id="reading-settings-title" className="panel-title">Reading</h2>
-                  <p className="panel-note">These settings are stored locally on this device.</p>
-                </div>
-                <dl className="settings-list">
-                  <div className="settings-row">
-                    <dt>Reading mode</dt>
-                    <dd>{settings?.mode ?? "continuous"}</dd>
-                  </div>
-                  <div className="settings-row">
-                    <dt>Page layout</dt>
-                    <dd>{settings?.pageLayout ?? "single"}</dd>
-                  </div>
-                  <div className="settings-row">
-                    <dt>Theme</dt>
-                    <dd>{settings?.appearance?.theme ?? "system"}</dd>
-                  </div>
-                  <div className="settings-row">
-                    <dt>Font</dt>
-                    <dd>{(settings?.appearance?.fontFamily ?? "Georgia") + ` · ${settings?.appearance?.fontSize ?? 18}px`}</dd>
-                  </div>
-                  <div className="settings-row">
-                    <dt>Registered fonts</dt>
-                    <dd>{fonts.length}</dd>
-                  </div>
-                  <div className="settings-row">
-                    <dt>Summary</dt>
-                    <dd>{settingsSummary(settings)}</dd>
-                  </div>
-                </dl>
-              </section>
+              {(() => {
+                const normalized = normalizeReaderSettings(settings);
+                const effectiveLayout = resolveEffectivePageLayout(normalized.mode, normalized.pageLayout, typeof window !== "undefined" ? window.innerWidth : 1024);
+                const installedFamilies = fonts.filter((font) => font.installed).map((font) => font.familyName);
+                const resolved = resolveEffectiveAppearance(normalized.appearance, typeof window !== "undefined" ? window.innerWidth : 1024, effectiveLayout, installedFamilies);
+                const systemDark = typeof window !== "undefined" && typeof window.matchMedia === "function" && window.matchMedia("(prefers-color-scheme: dark)").matches;
+                const previewColors = appearanceColors(resolved.appearance, systemDark);
+                const previewMargin = Math.min(55, Math.round(resolved.appearance.margin / 2));
+                const onChangeSettings = async (next: Settings) => {
+                  setSettings(next);
+                  const saved = await bridge.saveSettings(next);
+                  if (saved.ok) setSettings(saved.value);
+                };
+                return (
+                  <section className="panel settings-panel" aria-labelledby="reading-settings-title">
+                    <div className="panel-heading">
+                      <h2 id="reading-settings-title" className="panel-title">Reading</h2>
+                      <p className="panel-note">These settings are stored locally on this device and used the next time you open a book.</p>
+                    </div>
 
+                    <div className="reader-settings-group" role="group" aria-label="Reading mode">
+                      <p className="reader-settings-label">Reading mode</p>
+                      <div className="segmented-row">
+                        <button type="button" className={["segmented-btn", normalized.mode === "continuous" ? "active" : ""].join(" ")} aria-pressed={normalized.mode === "continuous"} onClick={() => { void onChangeSettings({ ...normalized, mode: "continuous" }); }}>Continuous scrolling</button>
+                        <button type="button" className={["segmented-btn", normalized.mode === "paginated" ? "active" : ""].join(" ")} aria-pressed={normalized.mode === "paginated"} onClick={() => { void onChangeSettings({ ...normalized, mode: "paginated" }); }}>Page-by-page</button>
+                      </div>
+                    </div>
+
+                    <div className="reader-settings-group" role="group" aria-label="Page layout">
+                      <p className="reader-settings-label">Page layout</p>
+                      <div className="segmented-row">
+                        <button type="button" className={["segmented-btn", normalized.pageLayout === "single" ? "active" : ""].join(" ")} aria-pressed={normalized.pageLayout === "single"} onClick={() => { void onChangeSettings({ ...normalized, pageLayout: "single" }); }}>Single page</button>
+                        <button type="button" className={["segmented-btn", normalized.pageLayout === "double" ? "active" : ""].join(" ")} aria-pressed={normalized.pageLayout === "double"} onClick={() => { void onChangeSettings({ ...normalized, pageLayout: "double" }); }}>Two pages</button>
+                      </div>
+                      {normalized.pageLayout === "double" && (typeof window !== "undefined" ? window.innerWidth : 1024) < 760 ? (
+                        <p className="reader-settings-note">Two pages turns on automatically on wider screens or in landscape.</p>
+                      ) : null}
+                    </div>
+
+                    <div className="reader-settings-group" aria-label="Reading appearance preview">
+                      <p className="reader-settings-label">Reading appearance preview</p>
+                      <div
+                        className="type-preview"
+                        style={{
+                          background: previewColors.background,
+                          color: previewColors.color,
+                          padding: `${previewMargin}px`,
+                          fontFamily: `"${resolved.appearance.fontFamily}", sans-serif`,
+                          fontSize: `${resolved.appearance.fontSize}px`,
+                          lineHeight: String(resolved.appearance.lineHeight),
+                        }}
+                      >
+                        <p style={{ margin: 0, marginBottom: `${resolved.appearance.paragraphSpacing}em` }}>
+                          Leaf keeps your reading place and appearance on this device.
+                        </p>
+                        <p style={{ margin: 0 }}>
+                          This preview shows your font, spacing, and color choices.
+                        </p>
+                      </div>
+                    </div>
+
+                    <AndroidAppearancePanel
+                      idPrefix="settings"
+                      surface="settings"
+                      appearance={normalized.appearance}
+                      fonts={fonts}
+                      downloadingFontId={downloadingFontId}
+                      fontError={fontError}
+                      marginClamped={resolved.marginClamped}
+                      requestedMargin={normalized.appearance.margin}
+                      onChangeAppearance={(appearance) => { void onChangeSettings({ ...normalized, appearance }); }}
+                      onDownloadFont={onDownloadFont}
+                    />
+
+                    <p className="panel-note">Summary: {settingsSummary(settings ?? { ...normalized, appearance: { ...normalized.appearance, fontFamily: normalized.appearance.fontFamily || "Liberation Sans Reader" } })}</p>
+                  </section>
+                );
+              })()}
               <section className="panel settings-panel" aria-labelledby="diagnostics-title">
                 <div className="panel-heading diagnostics-heading">
                   <div>

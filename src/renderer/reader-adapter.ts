@@ -17,7 +17,8 @@ export type ReaderInteraction =
   | { kind: "key"; key: string; shiftKey: boolean }
   | { kind: "wheel"; deltaY: number };
 export type ReflowPolicy = "section-start" | "preserve-passage";
-export type ReaderAdapterOptions = { reflowPolicy?: ReflowPolicy; hideScrollbars?: boolean };
+export type ReaderFontProvider = { getFontData(family: string): Promise<{ family: string; mime: "font/ttf"; data: string } | undefined> };
+export type ReaderAdapterOptions = { reflowPolicy?: ReflowPolicy; hideScrollbars?: boolean; paginatedPageMargins?: boolean; fontProvider?: ReaderFontProvider };
 type Listener = (snapshot: ReaderSnapshot) => void;
 type FrameContents = { document: Document; window?: Window; cfiFromRange?: (range: Range) => string };
 
@@ -141,6 +142,8 @@ export class ReaderAdapter {
   private frameCleanups = new Map<Document, () => void>();
   private readonly reflowPolicy: ReflowPolicy;
   private readonly hideScrollbars: boolean;
+  private readonly paginatedPageMargins: boolean;
+  private readonly fontProvider?: ReaderFontProvider;
   private readonly onHostClick = (event: MouseEvent): void => {
     if (!this.book || event.button !== 0) return;
     this.selectionDocument?.getSelection()?.removeAllRanges();
@@ -151,6 +154,8 @@ export class ReaderAdapter {
   constructor(private readonly host: HTMLElement, options?: ReaderAdapterOptions) {
     this.reflowPolicy = options?.reflowPolicy ?? "section-start";
     this.hideScrollbars = options?.hideScrollbars ?? false;
+    this.paginatedPageMargins = options?.paginatedPageMargins ?? false;
+    this.fontProvider = options?.fontProvider;
   }
 
   static async inspect(archiveBytes: ArrayBuffer): Promise<{ title: string; author: string; packageId?: string }> {
@@ -218,13 +223,14 @@ export class ReaderAdapter {
 
   async setMode(mode: ReaderMode, appearance: Appearance, pageLayout: PageLayout = this.pageLayout): Promise<ReaderSnapshot> {
     this.clearSelection();
-    return this.queueLayout(async () => {
-      const marker = this.reflowPolicy === "preserve-passage" ? this.captureLocationWithQuote() : this.captureLocation();
-      await this.createRendition(mode, appearance, pageLayout);
-      const resolved = await this.resolveLocation(marker);
-      await this.restore(resolved);
-      return this.updateSnapshot();
-    });
+    return this.queueLayout(() => this.rerenderAtReadingPosition(mode, appearance, pageLayout));
+  }
+
+  private async rerenderAtReadingPosition(mode: ReaderMode, appearance: Appearance, pageLayout: PageLayout): Promise<ReaderSnapshot> {
+    const marker = this.reflowPolicy === "preserve-passage" ? this.captureLocationWithQuote() : this.captureLocation();
+    await this.createRendition(mode, appearance, pageLayout);
+    await this.restore(await this.resolveLocation(marker));
+    return this.updateSnapshot();
   }
 
   async setPageLayout(pageLayout: PageLayout, appearance: Appearance): Promise<ReaderSnapshot> {
@@ -234,6 +240,9 @@ export class ReaderAdapter {
   async applyAppearance(appearance: Appearance): Promise<ReaderSnapshot> {
     this.clearSelection();
     return this.queueLayout(async () => {
+      if (this.paginatedPageMargins && this.mode === "paginated" && appearance.margin !== this.currentAppearance?.margin) {
+        return this.rerenderAtReadingPosition(this.mode, appearance, this.pageLayout);
+      }
       if (this.reflowPolicy === "preserve-passage") {
         const marker = this.captureLocationWithQuote();
         this.currentAppearance = appearance;
@@ -482,7 +491,9 @@ export class ReaderAdapter {
       allowScriptedContent: false,
       manager: mode === "continuous" ? "continuous" : "default",
       flow: mode === "continuous" ? "scrolled-doc" : "paginated",
-      spread: mode === "paginated" && pageLayout === "double" ? "always" : "none"
+      spread: mode === "paginated" && pageLayout === "double" ? "always" : "none",
+      // epub.js sets each horizontal page inset to half of the column gap.
+      ...(this.paginatedPageMargins && mode === "paginated" ? { gap: appearance.margin * 2 } : {})
     });
     this.renditionSpineHooks = (contentHooks?.list() ?? []).filter(hook => !previousHooks.has(hook));
 
@@ -557,21 +568,34 @@ export class ReaderAdapter {
     if (fontFace === undefined) {
       fontFace = "";
       try {
-        const readerApi = (window as Window & {
-          readerApi?: { listFonts(): Promise<unknown>; getFontData(fontId: string): Promise<unknown> };
-        }).readerApi;
-        if (readerApi) {
-          const list = await readerApi.listFonts() as { ok: boolean; value?: Array<{ id: string; family: string; installed: boolean }> };
-          const font = list.ok ? list.value?.find(item => item.installed && item.family === family) : undefined;
-          if (font) {
-            const data = await readerApi.getFontData(font.id) as { ok: boolean; value?: { family: string; mime: string; data: string } };
-            if (data.ok && data.value?.family === family && data.value.mime === "font/ttf" && /^[A-Za-z0-9+/=]+$/.test(data.value.data)) {
-              fontFace = `@font-face { font-family: '${family}'; src: url(data:font/ttf;base64,${data.value.data}) format('truetype'); font-display: swap; }`;
+        const provider = this.fontProvider;
+        if (provider) {
+          const data = await provider.getFontData(family);
+          if (data
+            && data.family === family
+            && data.mime === "font/ttf"
+            && typeof data.data === "string"
+            && data.data.length > 0
+            && /^[A-Za-z0-9+/=]+$/.test(data.data)) {
+            fontFace = `@font-face { font-family: '${family}'; src: url(data:font/ttf;base64,${data.data}) format('truetype'); font-display: swap; }`;
+          }
+        } else {
+          const readerApi = (window as Window & {
+            readerApi?: { listFonts(): Promise<unknown>; getFontData(fontId: string): Promise<unknown> };
+          }).readerApi;
+          if (readerApi) {
+            const list = await readerApi.listFonts() as { ok: boolean; value?: Array<{ id: string; family: string; installed: boolean }> };
+            const font = list.ok ? list.value?.find(item => item.installed && item.family === family) : undefined;
+            if (font) {
+              const data = await readerApi.getFontData(font.id) as { ok: boolean; value?: { family: string; mime: string; data: string } };
+              if (data.ok && data.value?.family === family && data.value.mime === "font/ttf" && /^[A-Za-z0-9+/=]+$/.test(data.value.data)) {
+                fontFace = `@font-face { font-family: '${family}'; src: url(data:font/ttf;base64,${data.value.data}) format('truetype'); font-display: swap; }`;
+              }
             }
           }
         }
       } catch { /* A missing font falls back to the system font without blocking reading. */ }
-      ReaderAdapter.fontCss.set(family, fontFace);
+      if (fontFace) ReaderAdapter.fontCss.set(family, fontFace);
     }
     const fontColorOverride = appearance.theme === "custom" && appearance.fontColor
       ? `body * { color: ${palette.color} !important; }` : "";

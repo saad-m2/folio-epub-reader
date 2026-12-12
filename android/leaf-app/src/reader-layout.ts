@@ -10,8 +10,58 @@ export const DEFAULT_ANDROID_APPEARANCE: Appearance = {
   margin: 24,
   lineHeight: 1.55,
   paragraphSpacing: 0.75,
-  fontFamily: "Georgia",
+  fontFamily: "Liberation Sans Reader",
 };
+
+export const APPEARANCE_BOUNDS = {
+  fontSize: { min: 12, max: 36, step: 1 },
+  margin: { min: 16, max: 120, step: 8 },
+  lineHeight: { min: 1.1, max: 2.5, step: 0.1 },
+  paragraphSpacing: { min: 0, max: 4, step: 0.1 },
+} as const;
+
+const MIN_READABLE_COLUMN_PX = 240;
+const MIN_VIEWPORT_PX = 240;
+
+export function clampEffectiveMargin(
+  requestedMarginPx: number,
+  viewportWidthPx: number,
+  effectivePageLayout: PageLayout,
+): { margin: number; clamped: boolean } {
+  const requested = Number.isFinite(requestedMarginPx)
+    ? Math.max(APPEARANCE_BOUNDS.margin.min, Math.min(APPEARANCE_BOUNDS.margin.max, Math.round(requestedMarginPx)))
+    : APPEARANCE_BOUNDS.margin.min;
+  const safeViewport = Number.isFinite(viewportWidthPx) && viewportWidthPx > 0 ? viewportWidthPx : MIN_VIEWPORT_PX;
+  const pageWidth = effectivePageLayout === "double" ? Math.max(MIN_VIEWPORT_PX, safeViewport / 2) : Math.max(MIN_VIEWPORT_PX, safeViewport);
+  const maxSafeMargin = Math.max(APPEARANCE_BOUNDS.margin.min, Math.floor((pageWidth - MIN_READABLE_COLUMN_PX) / 2));
+  const margin = Math.max(APPEARANCE_BOUNDS.margin.min, Math.min(requested, maxSafeMargin));
+  return { margin, clamped: margin < requested };
+}
+
+export function resolveEffectiveAppearance(
+  appearance: Appearance,
+  viewportWidthPx: number,
+  effectivePageLayout: PageLayout,
+  installedFamilies?: readonly string[],
+): { appearance: Appearance; marginClamped: boolean; requestedMargin: number } {
+  const requestedMargin = Number.isFinite(appearance.margin) ? appearance.margin : DEFAULT_ANDROID_APPEARANCE.margin;
+  const marginResult = clampEffectiveMargin(requestedMargin, viewportWidthPx, effectivePageLayout);
+  let fontFamily = appearance.fontFamily;
+  if (installedFamilies && installedFamilies.length > 0 && !installedFamilies.includes(fontFamily)) {
+    fontFamily = installedFamilies.includes(DEFAULT_ANDROID_APPEARANCE.fontFamily)
+      ? DEFAULT_ANDROID_APPEARANCE.fontFamily
+      : installedFamilies[0] ?? DEFAULT_ANDROID_APPEARANCE.fontFamily;
+  }
+  return {
+    appearance: {
+      ...appearance,
+      margin: marginResult.margin,
+      fontFamily,
+    },
+    marginClamped: marginResult.clamped,
+    requestedMargin,
+  };
+}
 
 export type NormalizedReaderSettings = {
   mode: ReaderMode;

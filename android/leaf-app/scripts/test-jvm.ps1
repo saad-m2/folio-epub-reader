@@ -48,3 +48,7 @@ if ($LASTEXITCODE -ne 0) {
 if ($LASTEXITCODE -ne 0) {
     throw "SourceRevalidationAndErasureTest failed with exit code $LASTEXITCODE"
 }
+& $java -cp $out org.leafreader.android.core.FontCatalogManagerTest
+if ($LASTEXITCODE -ne 0) {
+    throw "FontCatalogManagerTest failed with exit code $LASTEXITCODE"
+}

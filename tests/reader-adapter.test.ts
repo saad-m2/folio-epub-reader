@@ -747,6 +747,27 @@ describe("ReaderAdapter", () => {
     await adapter.close();
   });
 
+  it("updates Android pagination insets through the engine gap when the effective margin changes", async () => {
+    const book = createMockBook();
+    vi.doMock("epubjs", () => ({ default: vi.fn().mockReturnValue(book) }));
+    const { ReaderAdapter } = await import("../src/renderer/reader-adapter");
+    const appearance = { theme: "light" as const, fontSize: 16, margin: 24, lineHeight: 1.5, paragraphSpacing: 0, fontFamily: "Georgia" };
+    const adapter = new ReaderAdapter(host, { reflowPolicy: "preserve-passage", paginatedPageMargins: true });
+    await adapter.open({ archiveBytes: new ArrayBuffer(0), mode: "paginated", appearance });
+    expect(book.renderTo).toHaveBeenLastCalledWith(host, expect.objectContaining({ gap: 48 }));
+    await adapter.applyAppearance({ ...appearance, margin: 70 });
+    expect(book.renderTo).toHaveBeenLastCalledWith(host, expect.objectContaining({ gap: 140 }));
+    expect(book.renderTo).toHaveBeenCalledTimes(2);
+    await adapter.applyAppearance({ ...appearance, margin: 70, fontSize: 20 });
+    expect(book.renderTo).toHaveBeenCalledTimes(2);
+    await adapter.close();
+
+    const desktop = new ReaderAdapter(host);
+    await desktop.open({ archiveBytes: new ArrayBuffer(0), mode: "paginated", appearance });
+    expect(book.renderTo.mock.lastCall?.[1]).not.toHaveProperty("gap");
+    await desktop.close();
+  });
+
   it("injects scrollbar-hiding rules only when requested", async () => {
     const mockBook = createMockBook();
     vi.doMock("epubjs", () => ({ default: vi.fn().mockReturnValue(mockBook) }));
@@ -768,6 +789,81 @@ describe("ReaderAdapter", () => {
     await normal.close();
   });
 
+
+  it("uses fontProvider for font CSS and validates payload", async () => {
+    const mockBook = createMockBook();
+    vi.doMock("epubjs", () => ({ default: vi.fn().mockReturnValue(mockBook) }));
+    const { ReaderAdapter } = await import("../src/renderer/reader-adapter");
+    const host = createMockHost();
+    const fontProvider = { getFontData: vi.fn().mockResolvedValue({ family: "Atkinson Hyperlegible Reader", mime: "font/ttf", data: "QUJDRA==" }) };
+    const adapter = new ReaderAdapter(host, { fontProvider });
+    const appearance = { theme: "light" as const, fontSize: 16, margin: 40, lineHeight: 1.5, paragraphSpacing: 0, fontFamily: "Atkinson Hyperlegible Reader" };
+    await adapter.open({ archiveBytes: new ArrayBuffer(0), mode: "continuous", appearance });
+    const css = renderedStyles(mockBook.renderTo());
+    expect(fontProvider.getFontData).toHaveBeenCalledWith("Atkinson Hyperlegible Reader");
+    expect(css).toContain("@font-face");
+    expect(css).toContain("font-family: 'Atkinson Hyperlegible Reader'");
+    expect(css).toContain("base64,QUJDRA==");
+    await adapter.close();
+    host.remove();
+  });
+
+  it("rejects invalid or mismatched fontProvider payloads", async () => {
+    const mockBook = createMockBook();
+    vi.doMock("epubjs", () => ({ default: vi.fn().mockReturnValue(mockBook) }));
+    const { ReaderAdapter } = await import("../src/renderer/reader-adapter");
+    const host = createMockHost();
+    const fontProvider = { getFontData: vi.fn().mockResolvedValue({ family: "Other Font", mime: "font/ttf", data: "QUJDRA==" }) };
+    const adapter = new ReaderAdapter(host, { fontProvider });
+    const appearance = { theme: "light" as const, fontSize: 16, margin: 40, lineHeight: 1.5, paragraphSpacing: 0, fontFamily: "Atkinson Hyperlegible Reader" };
+    await adapter.open({ archiveBytes: new ArrayBuffer(0), mode: "continuous", appearance });
+    const css = renderedStyles(mockBook.renderTo());
+    expect(css).not.toContain("base64,QUJDRA==");
+    expect(css).not.toContain("@font-face");
+    await adapter.close();
+    host.remove();
+  });
+
+  it("retries after an initial empty miss once a font becomes available", async () => {
+    const mockBook = createMockBook();
+    vi.doMock("epubjs", () => ({ default: vi.fn().mockReturnValue(mockBook) }));
+    const { ReaderAdapter } = await import("../src/renderer/reader-adapter");
+    const host = createMockHost();
+    const fontProvider = { getFontData: vi.fn()
+      .mockResolvedValueOnce(undefined)
+      .mockResolvedValueOnce({ family: "Source Serif 4 Reader", mime: "font/ttf", data: "Rk9OVA==" }) };
+    const adapter = new ReaderAdapter(host, { fontProvider });
+    const appearance = { theme: "light" as const, fontSize: 16, margin: 40, lineHeight: 1.5, paragraphSpacing: 0, fontFamily: "Source Serif 4 Reader" };
+    await adapter.open({ archiveBytes: new ArrayBuffer(0), mode: "continuous", appearance });
+    let css = renderedStyles(mockBook.renderTo());
+    expect(css).not.toContain("base64,Rk9OVA==");
+    await adapter.applyAppearance({ ...appearance, fontSize: 17 });
+    css = renderedStyles(mockBook.renderTo());
+    expect(fontProvider.getFontData).toHaveBeenCalledTimes(2);
+    expect(css).toContain("base64,Rk9OVA==");
+    await adapter.close();
+    host.remove();
+  });
+
+  it("falls back to window.readerApi when no fontProvider is supplied", async () => {
+    const mockBook = createMockBook();
+    vi.doMock("epubjs", () => ({ default: vi.fn().mockReturnValue(mockBook) }));
+    const { ReaderAdapter } = await import("../src/renderer/reader-adapter");
+    const host = createMockHost();
+    (window as any).readerApi = {
+      listFonts: vi.fn().mockResolvedValue({ ok: true, value: [{ id: "atkinson-hyperlegible", family: "Atkinson Hyperlegible Reader", installed: true }] }),
+      getFontData: vi.fn().mockResolvedValue({ ok: true, value: { family: "Atkinson Hyperlegible Reader", mime: "font/ttf", data: "REVTS1RPUA==" } })
+    };
+    const adapter = new ReaderAdapter(host);
+    const appearance = { theme: "light" as const, fontSize: 16, margin: 40, lineHeight: 1.5, paragraphSpacing: 0, fontFamily: "Atkinson Hyperlegible Reader" };
+    await adapter.open({ archiveBytes: new ArrayBuffer(0), mode: "continuous", appearance });
+    const css = renderedStyles(mockBook.renderTo());
+    expect((window as any).readerApi.getFontData).toHaveBeenCalledWith("atkinson-hyperlegible");
+    expect(css).toContain("base64,REVTS1RPUA==");
+    await adapter.close();
+    delete (window as any).readerApi;
+    host.remove();
+  });
   it("reports overallProgress in snapshot for TOC and non-TOC books", async () => {
     const mockBook = createMockBook();
     (mockBook.packaging as any).spine = [{}, {}, {}, {}];

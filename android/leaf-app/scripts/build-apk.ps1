@@ -93,6 +93,7 @@ if ($LASTEXITCODE -ne 0) { throw "aapt2 dump xmltree failed with exit code $LAST
 $manifestText = ($manifest | Out-String)
 
 $requiredManifestPatterns = @(
+  'android\.permission\.INTERNET',
   'android:allowBackup\(.*\)=(\(type 0x12\)0x0|false)',
   'android:usesCleartextTraffic\(.*\)=(\(type 0x12\)0x0|false)',
   'android:fullBackupContent\(.*\)=(@0x7f|\(type 0x1\)@0x7f)',
@@ -105,13 +106,13 @@ foreach ($pattern in $requiredManifestPatterns) {
 }
 
 $forbiddenManifestPatterns = @(
-  'android.permission.INTERNET',
   'android.permission.READ_EXTERNAL_STORAGE',
   'android.permission.WRITE_EXTERNAL_STORAGE',
   'android.permission.MANAGE_EXTERNAL_STORAGE',
   'android.permission.READ_MEDIA_IMAGES',
   'android.permission.READ_MEDIA_VIDEO',
-  'android.permission.READ_MEDIA_AUDIO'
+  'android.permission.READ_MEDIA_AUDIO',
+  'android:screenOrientation'
 )
 foreach ($pattern in $forbiddenManifestPatterns) {
   if ($manifestText -match [Regex]::Escape($pattern)) {

@@ -1,9 +1,10 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { CSSProperties } from "react";
 import type { Appearance, PageLayout, ReaderLocation, ReaderMode } from "../../../src/shared/contracts";
-import { ReaderAdapter, type ReaderInteraction, type ReaderSnapshot, type TocItem } from "../../../src/renderer/reader-adapter";
+import { ReaderAdapter, type ReaderFontProvider, type ReaderInteraction, type ReaderSnapshot, type TocItem } from "../../../src/renderer/reader-adapter";
 import {
   loadSessionArchiveBytes,
+  type AndroidFontRecord,
   type AndroidLibraryBook,
   type AndroidOpenSessionResponse,
   type LeafAndroidBridge,
@@ -15,10 +16,12 @@ import {
   computeReaderStatus,
   flattenToc,
   normalizeReaderSettings,
+  resolveEffectiveAppearance,
   resolveEffectivePageLayout,
   shouldTriggerViewportReflow,
   type NormalizedReaderSettings,
 } from "./reader-layout";
+import { AndroidAppearancePanel } from "./AndroidAppearancePanel";
 
 export interface ReaderAdapterLike {
   open(input: { archiveBytes: ArrayBuffer; mode: ReaderMode; pageLayout?: PageLayout; appearance: Appearance; initialLocation?: ReaderLocation }): Promise<ReaderSnapshot>;
@@ -49,6 +52,11 @@ export interface AndroidReaderViewProps {
   onSessionInvalidated: (bookId: string, message: string) => void;
   onRegisterReaderBackHandler?: (handler: (() => boolean) | null) => void;
   adapterFactory?: (host: HTMLElement) => ReaderAdapterLike;
+  fonts: readonly AndroidFontRecord[];
+  downloadingFontId: string | null;
+  fontError: string | null;
+  onDownloadFont: (fontId: string) => Promise<void>;
+  fontProvider?: ReaderFontProvider;
 }
 
 const SAVE_DEBOUNCE_MS = 500;
@@ -124,7 +132,24 @@ function TocTree(props: {
 }
 
 export function AndroidReaderView(props: AndroidReaderViewProps): JSX.Element {
-  const { bridge, book, session, settings, browseLabel, onBack, onSettingsChange, onProgressSaved, onSessionInvalidated, onRegisterReaderBackHandler, adapterFactory } = props;
+  const {
+    bridge,
+    book,
+    session,
+    settings,
+    browseLabel,
+    onBack,
+    onSettingsChange,
+    onProgressSaved,
+    onSessionInvalidated,
+    onRegisterReaderBackHandler,
+    adapterFactory,
+    fonts,
+    downloadingFontId,
+    fontError,
+    onDownloadFont,
+    fontProvider,
+  } = props;
   const normalized = useMemo(() => normalizeReaderSettings(settings), [settings]);
   const [snapshot, setSnapshot] = useState<ReaderSnapshot | null>(null);
   const [isLoading, setIsLoading] = useState(true);
@@ -133,6 +158,7 @@ export function AndroidReaderView(props: AndroidReaderViewProps): JSX.Element {
   const [activeSheet, setActiveSheet] = useState<ActiveSheet>(null);
   const [viewportWidth, setViewportWidth] = useState<number>(typeof window !== "undefined" ? window.innerWidth : 390);
   const [localSettings, setLocalSettings] = useState<NormalizedReaderSettings>(() => normalizeReaderSettings(settings));
+  const [marginClamped, setMarginClamped] = useState(false);
 
   const stageRef = useRef<HTMLDivElement | null>(null);
   const topbarRef = useRef<HTMLElement | null>(null);
@@ -143,6 +169,7 @@ export function AndroidReaderView(props: AndroidReaderViewProps): JSX.Element {
   const resizeTimerRef = useRef<number | null>(null);
   const prevSizeRef = useRef<{ width: number; height: number }>({ width: 0, height: 0 });
   const lastAppliedLayoutRef = useRef<PageLayout>(resolveEffectivePageLayout(normalized.mode, normalized.pageLayout, viewportWidth));
+  const lastAppliedMarginRef = useRef<number>(localSettings.appearance.margin);
   const settingsRef = useRef<NormalizedReaderSettings>(localSettings);
   const activeSheetRef = useRef<ActiveSheet>(null);
   const sessionRef = useRef(session);
@@ -151,6 +178,9 @@ export function AndroidReaderView(props: AndroidReaderViewProps): JSX.Element {
   const tocDialogRef = useRef<HTMLDivElement | null>(null);
   const settingsDialogRef = useRef<HTMLDivElement | null>(null);
   const openingRef = useRef(false);
+  const installedFamilies = useMemo(() => fonts.filter((font) => font.installed).map((font) => font.familyName), [fonts]);
+  const installedFamiliesRef = useRef(installedFamilies);
+  useEffect(() => { installedFamiliesRef.current = installedFamilies; }, [installedFamilies]);
 
   useEffect(() => { sessionRef.current = session; }, [session]);
   useEffect(() => { settingsRef.current = localSettings; }, [localSettings]);
@@ -230,7 +260,9 @@ export function AndroidReaderView(props: AndroidReaderViewProps): JSX.Element {
     let cancelled = false;
     const controller = new AbortController();
     const host = stageRef.current;
-    const adapter = adapterFactory ? adapterFactory(host!) : new ReaderAdapter(host!, { reflowPolicy: "preserve-passage", hideScrollbars: true });
+    const adapter = adapterFactory
+      ? adapterFactory(host!)
+      : new ReaderAdapter(host!, { reflowPolicy: "preserve-passage", hideScrollbars: true, paginatedPageMargins: true, fontProvider });
     adapterRef.current = adapter;
     openingRef.current = true;
     setIsLoading(true);
@@ -261,11 +293,14 @@ export function AndroidReaderView(props: AndroidReaderViewProps): JSX.Element {
         const initial = initialSettingsRef.current;
         const initialLayout = resolveEffectivePageLayout(initial.mode ?? "continuous", initial.pageLayout ?? "single", stageRef.current?.clientWidth || window.innerWidth);
         lastAppliedLayoutRef.current = initialLayout;
+        const resolved = resolveEffectiveAppearance(initial.appearance ?? DEFAULT_ANDROID_APPEARANCE, stageRef.current?.clientWidth || window.innerWidth, initialLayout, installedFamiliesRef.current);
+        lastAppliedMarginRef.current = resolved.appearance.margin;
+        setMarginClamped(resolved.marginClamped);
         const opened = await adapter.open({
           archiveBytes: archiveResult.value,
           mode: (initial.mode ?? "continuous") as ReaderMode,
           pageLayout: initialLayout,
-          appearance: initial.appearance ?? DEFAULT_ANDROID_APPEARANCE,
+          appearance: resolved.appearance,
           initialLocation: session.locator ?? undefined,
         });
         if (cancelled) return;
@@ -356,7 +391,14 @@ export function AndroidReaderView(props: AndroidReaderViewProps): JSX.Element {
     const onChange = () => {
       const adapter = adapterRef.current;
       if (!adapter || isLoading) return;
-      void adapter.applyAppearance(settingsRef.current.appearance ?? DEFAULT_ANDROID_APPEARANCE);
+      const width = stageRef.current?.clientWidth || window.innerWidth;
+      const resolved = resolveEffectiveAppearance(
+        settingsRef.current.appearance,
+        width,
+        lastAppliedLayoutRef.current,
+        installedFamiliesRef.current,
+      );
+      void adapter.applyAppearance(resolved.appearance);
     };
     mql.addEventListener?.("change", onChange);
     return () => mql.removeEventListener?.("change", onChange);
@@ -392,12 +434,20 @@ export function AndroidReaderView(props: AndroidReaderViewProps): JSX.Element {
         if (!adapter || isLoading || error) return;
         const currentSettings = settingsRef.current;
         const nextEffective = resolveEffectivePageLayout(currentSettings.mode, currentSettings.pageLayout, next.width);
+        const resolved = resolveEffectiveAppearance(currentSettings.appearance, next.width, nextEffective, installedFamiliesRef.current);
+        const marginChanged = resolved.appearance.margin !== lastAppliedMarginRef.current;
+        setMarginClamped(resolved.marginClamped);
+        lastAppliedMarginRef.current = resolved.appearance.margin;
         if (currentSettings.mode === "paginated" && nextEffective !== lastAppliedLayoutRef.current) {
           lastAppliedLayoutRef.current = nextEffective;
-          void adapter.setPageLayout(nextEffective, currentSettings.appearance);
+          void adapter.setPageLayout(nextEffective, resolved.appearance);
           return;
         }
-        void adapter.reflow(currentSettings.appearance);
+        if (marginChanged) {
+          void adapter.applyAppearance(resolved.appearance);
+          return;
+        }
+        void adapter.reflow(resolved.appearance);
       }, RESIZE_DEBOUNCE_MS);
     };
 
@@ -482,21 +532,25 @@ export function AndroidReaderView(props: AndroidReaderViewProps): JSX.Element {
 
     const adapter = adapterRef.current;
     if (!adapter || isLoading || error) return;
-    const nextEffective = resolveEffectivePageLayout(next.mode, next.pageLayout, stageRef.current?.clientWidth || window.innerWidth);
+    const stageWidth = stageRef.current?.clientWidth || window.innerWidth;
+    const nextEffective = resolveEffectivePageLayout(next.mode, next.pageLayout, stageWidth);
+    const resolved = resolveEffectiveAppearance(next.appearance, stageWidth, nextEffective, installedFamiliesRef.current);
+    setMarginClamped(resolved.marginClamped);
+    lastAppliedMarginRef.current = resolved.appearance.margin;
     if (next.mode !== prev.mode) {
       lastAppliedLayoutRef.current = nextEffective;
-      await adapter.setMode(next.mode, next.appearance, nextEffective);
+      await adapter.setMode(next.mode, resolved.appearance, nextEffective);
       return;
     }
     if (next.pageLayout !== prev.pageLayout && next.mode === "paginated") {
       if (nextEffective !== lastAppliedLayoutRef.current) {
         lastAppliedLayoutRef.current = nextEffective;
-        await adapter.setPageLayout(nextEffective, next.appearance);
+        await adapter.setPageLayout(nextEffective, resolved.appearance);
       }
       // when not effective (narrow), still keep setting; no-op for adapter
     }
     if (JSON.stringify(next.appearance) !== JSON.stringify(prev.appearance)) {
-      await adapter.applyAppearance(next.appearance);
+      await adapter.applyAppearance(resolved.appearance);
     }
   }, [bridge, error, isLoading, onSettingsChange]);
 
@@ -653,19 +707,18 @@ export function AndroidReaderView(props: AndroidReaderViewProps): JSX.Element {
                 ) : null}
               </div>
 
-              <div className="reader-settings-group" role="group" aria-label="Page theme">
-                <p className="reader-settings-label">Page theme</p>
-                <div className="segmented-row segmented-row-wrap">
-                  {(["system", "light", "sepia", "dark"] as const).map((theme) => {
-                    const currentTheme = (localSettings.appearance ?? DEFAULT_ANDROID_APPEARANCE).theme;
-                    return (
-                      <button key={theme} type="button" className={["segmented-btn", currentTheme === theme ? "active" : ""].join(" ")} aria-pressed={currentTheme === theme} onClick={() => { void persistAndApplySettings({ ...settingsRef.current, appearance: { ...(settingsRef.current.appearance ?? DEFAULT_ANDROID_APPEARANCE), theme } }); }}>
-                        {theme === "system" ? "System" : theme === "light" ? "Light" : theme === "sepia" ? "Sepia" : "Dark"}
-                      </button>
-                    );
-                  })}
-                </div>
-              </div>
+              <AndroidAppearancePanel
+                idPrefix="reader"
+                surface="reader"
+                appearance={localSettings.appearance ?? DEFAULT_ANDROID_APPEARANCE}
+                fonts={fonts}
+                downloadingFontId={downloadingFontId}
+                fontError={fontError}
+                marginClamped={marginClamped}
+                requestedMargin={localSettings.appearance.margin}
+                onChangeAppearance={(appearance) => { void persistAndApplySettings({ ...settingsRef.current, appearance }); }}
+                onDownloadFont={onDownloadFont}
+              />
             </div>
           </div>
         </div>

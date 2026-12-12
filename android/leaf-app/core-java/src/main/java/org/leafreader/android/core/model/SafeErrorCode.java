@@ -14,5 +14,6 @@ public enum SafeErrorCode {
     QUOTA_EXCEEDED,
     CANCELLED,
     TIMEOUT,
+    HELPER_FAILED,
     SERVICE_UNAVAILABLE
 }

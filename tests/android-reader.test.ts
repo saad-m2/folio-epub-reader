@@ -173,7 +173,46 @@ function makeBridge(
       return ok(request);
     },
     async listFonts() {
-      return ok([]);
+      return ok([
+        {
+          fontId: "liberation-sans",
+          familyName: "Liberation Sans Reader",
+          label: "Liberation Sans",
+          sourceKind: "bundled",
+          bundled: true,
+          installed: true,
+          installedAt: 100,
+          license: {
+            name: "SIL Open Font License 1.1",
+            url: "https://github.com/liberationfonts/liberation-fonts/blob/main/LICENSE",
+            copyright: "Digitized data copyright (c) 2010 Google Corporation; Copyright (c) 2012 Red Hat, Inc. Reserved Font Name: Liberation.",
+          },
+        },
+      ]);
+    },
+    async downloadFont(request: any) {
+      return ok({
+        fontId: request.fontId,
+        familyName: "Atkinson Hyperlegible Reader",
+        label: "Atkinson Hyperlegible",
+        sourceKind: "downloaded",
+        bundled: false,
+        installed: true,
+        installedAt: 200,
+        license: {
+          name: "SIL Open Font License 1.1",
+          url: "https://github.com/google/fonts/blob/1b22086d13bdbbf5ec63d01a39a49246e4ac355f/ofl/atkinsonhyperlegible/OFL.txt",
+          copyright: "Copyright 2020 Braille Institute of America, Inc.",
+        },
+      });
+    },
+    async getFontData(request: any) {
+      return ok({
+        fontId: request.fontId,
+        familyName: request.fontId === "atkinson-hyperlegible" ? "Atkinson Hyperlegible Reader" : "Liberation Sans Reader",
+        mime: "font/ttf" as const,
+        dataBase64: "dGVzdA==",
+      });
     },
     async getGuardStats() {
       return ok({ blockedNavigations: 0, blockedResources: 0, blockedDownloads: 0 });

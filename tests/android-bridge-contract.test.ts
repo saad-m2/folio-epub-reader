@@ -86,7 +86,7 @@ function makePlugin(overrides: Partial<LeafBridgePlugin> = {}): LeafBridgePlugin
           margin: 24,
           lineHeight: 1.5,
           paragraphSpacing: 1,
-          fontFamily: "Georgia",
+          fontFamily: "Liberation Sans Reader",
         },
       },
     })),
@@ -98,12 +98,46 @@ function makePlugin(overrides: Partial<LeafBridgePlugin> = {}): LeafBridgePlugin
       ok: true,
       value: [
         {
-          fontId: "georgia",
-          familyName: "Georgia",
+          fontId: "liberation-sans",
+          familyName: "Liberation Sans Reader",
+          label: "Liberation Sans",
           sourceKind: "bundled",
+          bundled: true,
+          installed: true,
           installedAt: 100,
+          license: {
+            name: "SIL Open Font License 1.1",
+            url: "https://github.com/liberationfonts/liberation-fonts/blob/main/LICENSE",
+            copyright: "Digitized data copyright (c) 2010 Google Corporation; Copyright (c) 2012 Red Hat, Inc. Reserved Font Name: Liberation.",
+          },
         },
       ],
+    })),
+    downloadFont: vi.fn(async () => ({
+      ok: true,
+      value: {
+        fontId: "atkinson-hyperlegible",
+        familyName: "Atkinson Hyperlegible Reader",
+        label: "Atkinson Hyperlegible",
+        sourceKind: "downloaded",
+        bundled: false,
+        installed: true,
+        installedAt: 200,
+        license: {
+          name: "SIL Open Font License 1.1",
+          url: "https://github.com/google/fonts/blob/1b22086d13bdbbf5ec63d01a39a49246e4ac355f/ofl/atkinsonhyperlegible/OFL.txt",
+          copyright: "Copyright 2020 Braille Institute of America, Inc.",
+        },
+      },
+    })),
+    getFontData: vi.fn(async () => ({
+      ok: true,
+      value: {
+        fontId: "liberation-sans",
+        familyName: "Liberation Sans Reader",
+        mime: "font/ttf",
+        dataBase64: "dGVzdA==",
+      },
     })),
     getGuardStats: vi.fn(async () => ({
       ok: true,
@@ -309,16 +343,78 @@ describe("android bridge contract", () => {
     const bridge = createLeafAndroidBridge(plugin);
 
     const fonts = await bridge.listFonts();
-    expect(fonts).toEqual({
-      ok: true,
-      value: [{ fontId: "georgia", familyName: "Georgia", sourceKind: "bundled", installedAt: 100 }],
-    });
+    expect(fonts.ok).toBe(true);
+    if (fonts.ok) {
+      expect(fonts.value[0]).toMatchObject({
+        fontId: "liberation-sans",
+        familyName: "Liberation Sans Reader",
+        label: "Liberation Sans",
+        sourceKind: "bundled",
+        bundled: true,
+        installed: true,
+      });
+      expect(fonts.value[0].license.name).toContain("SIL Open Font License");
+      expect("filePath" in fonts.value[0]).toBe(false);
+    }
 
     const guard = await bridge.getGuardStats();
     expect(guard).toEqual({
       ok: true,
       value: { blockedNavigations: 2, blockedResources: 3, blockedDownloads: 1 },
     });
+  });
+
+  it("downloadFont/getFontData validate requests and responses (no path leakage)", async () => {
+    const plugin = makePlugin();
+    const bridge = createLeafAndroidBridge(plugin);
+
+    const badId = await bridge.downloadFont({ fontId: "../bad id!" as unknown as string });
+    expect(badId.ok).toBe(false);
+    if (!badId.ok) expect(badId.error.code).toBe("INVALID_REQUEST");
+    expect(plugin.downloadFont).not.toHaveBeenCalled();
+
+    const download = await bridge.downloadFont({ fontId: "atkinson-hyperlegible" });
+    expect(download.ok).toBe(true);
+    if (download.ok) {
+      expect(download.value.familyName).toBe("Atkinson Hyperlegible Reader");
+      expect(download.value.installed).toBe(true);
+      expect("filePath" in download.value).toBe(false);
+    }
+
+    const badDataReq = await bridge.getFontData({ fontId: "BAD/ID" as unknown as string });
+    expect(badDataReq.ok).toBe(false);
+    if (!badDataReq.ok) expect(badDataReq.error.code).toBe("INVALID_REQUEST");
+
+    const data = await bridge.getFontData({ fontId: "liberation-sans" });
+    expect(data).toEqual({
+      ok: true,
+      value: {
+        fontId: "liberation-sans",
+        familyName: "Liberation Sans Reader",
+        mime: "font/ttf",
+        dataBase64: "dGVzdA==",
+      },
+    });
+
+    const leaking = createLeafAndroidBridge(makePlugin({
+      getFontData: vi.fn(async () => ({
+        ok: true,
+        value: { fontId: "atkinson-hyperlegible", familyName: "Atkinson Hyperlegible Reader", mime: "font/ttf", dataBase64: "dGVzdA==", filePath: "/data/fonts/atkinson.ttf" },
+      })),
+    }));
+    const leaked = await leaking.getFontData({ fontId: "atkinson-hyperlegible" });
+    expect(leaked.ok).toBe(false);
+    if (!leaked.ok) expect(leaked.error.code).toBe("SERVICE_UNAVAILABLE");
+
+    const unsafeFamily = createLeafAndroidBridge(makePlugin({
+      getFontData: vi.fn(async () => ({
+        ok: true,
+        value: { fontId: "atkinson-hyperlegible", familyName: "Bad;Font()", mime: "font/ttf", dataBase64: "dGVzdA==" },
+      })),
+    }));
+    const unsafeFamilyRes = await unsafeFamily.getFontData({ fontId: "atkinson-hyperlegible" });
+    expect(unsafeFamilyRes.ok).toBe(false);
+    if (!unsafeFamilyRes.ok) expect(unsafeFamilyRes.error.code).toBe("SERVICE_UNAVAILABLE");
   });
 
   it("rejects malformed UUIDs before calling native", async () => {

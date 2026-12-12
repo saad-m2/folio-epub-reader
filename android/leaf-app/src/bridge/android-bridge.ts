@@ -125,12 +125,37 @@ export type AndroidRemoveBookRequest = z.infer<typeof AndroidRemoveBookRequestSc
 export const AndroidFontRecordSchema = z
   .object({
     fontId: z.string().min(1).max(100),
-    familyName: z.string().min(1).max(100),
+    familyName: z.string().min(1).max(100).regex(/^[A-Za-z0-9 ]+$/),
+    label: z.string().min(1).max(100),
     sourceKind: z.enum(["bundled", "downloaded"]),
+    bundled: z.boolean(),
+    installed: z.boolean(),
     installedAt: z.number().int().nonnegative(),
+    license: z
+      .object({
+        name: z.string().min(1).max(200),
+        url: z.string().min(1).max(500),
+        copyright: z.string().min(1).max(300),
+      })
+      .strict(),
   })
   .strict();
 export type AndroidFontRecord = z.infer<typeof AndroidFontRecordSchema>;
+
+export const AndroidFontIdRequestSchema = z
+  .object({ fontId: z.string().regex(/^[a-z0-9-]+$/).max(100) })
+  .strict();
+export type AndroidFontIdRequest = z.infer<typeof AndroidFontIdRequestSchema>;
+
+export const AndroidFontDataResponseSchema = z
+  .object({
+    fontId: z.string().min(1).max(100),
+    familyName: z.string().min(1).max(100).regex(/^[A-Za-z0-9 ]+$/),
+    mime: z.literal("font/ttf"),
+    dataBase64: z.string().min(1).regex(/^[A-Za-z0-9+/=]+$/),
+  })
+  .strict();
+export type AndroidFontDataResponse = z.infer<typeof AndroidFontDataResponseSchema>;
 
 export const AndroidGuardStatsSchema = z
   .object({
@@ -291,6 +316,8 @@ export interface LeafBridgePlugin {
   getSettings(request?: Record<string, never>): Promise<unknown>;
   saveSettings(request: unknown): Promise<unknown>;
   listFonts(request?: Record<string, never>): Promise<unknown>;
+  downloadFont(request: unknown): Promise<unknown>;
+  getFontData(request: unknown): Promise<unknown>;
   getGuardStats(request?: Record<string, never>): Promise<unknown>;
   pickBooks(request?: Record<string, never>): Promise<unknown>;
   consumePendingImports(request?: Record<string, never>): Promise<unknown>;
@@ -314,6 +341,8 @@ export interface LeafAndroidBridge {
   getSettings(): Promise<LeafBridgeResult<Settings>>;
   saveSettings(request: Settings): Promise<LeafBridgeResult<Settings>>;
   listFonts(): Promise<LeafBridgeResult<AndroidFontRecord[]>>;
+  downloadFont(request: AndroidFontIdRequest): Promise<LeafBridgeResult<AndroidFontRecord>>;
+  getFontData(request: AndroidFontIdRequest): Promise<LeafBridgeResult<AndroidFontDataResponse>>;
   getGuardStats(): Promise<LeafBridgeResult<AndroidGuardStats>>;
   pickBooks(): Promise<LeafBridgeResult<AndroidImportBatchResponse>>;
   consumePendingImports(): Promise<LeafBridgeResult<AndroidImportBatchResponse>>;
@@ -518,6 +547,12 @@ export function createLeafAndroidBridge(rawPlugin?: unknown): LeafAndroidBridge 
     listFonts() {
       return callPlugin(rawPlugin, "listFonts", EmptyRequestSchema, z.array(AndroidFontRecordSchema), {});
     },
+    downloadFont(request: AndroidFontIdRequest) {
+      return callPlugin(rawPlugin, "downloadFont", AndroidFontIdRequestSchema, AndroidFontRecordSchema, request);
+    },
+    getFontData(request: AndroidFontIdRequest) {
+      return callPlugin(rawPlugin, "getFontData", AndroidFontIdRequestSchema, AndroidFontDataResponseSchema, request);
+    },
     getGuardStats() {
       return callPlugin(rawPlugin, "getGuardStats", EmptyRequestSchema, AndroidGuardStatsSchema, {});
     },
@@ -609,6 +644,8 @@ export const AndroidBridgeContract = {
   ReadArchiveChunkResponseSchema: AndroidReadArchiveChunkResponseSchema,
   RemoveBookRequestSchema: AndroidRemoveBookRequestSchema,
   FontRecordSchema: AndroidFontRecordSchema,
+  FontIdRequestSchema: AndroidFontIdRequestSchema,
+  FontDataResponseSchema: AndroidFontDataResponseSchema,
   GuardStatsSchema: AndroidGuardStatsSchema,
   ImportEntryPointSchema: AndroidImportEntryPointSchema,
   ImportOutcomeSchema: AndroidImportOutcomeSchema,

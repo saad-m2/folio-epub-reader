@@ -6,4 +6,4 @@ android/.gradle/
 android/app/build/
 android/local.properties
 node_modules/
-
+android/app/src/main/assets/fonts/
