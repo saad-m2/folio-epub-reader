@@ -1,4 +1,4 @@
-# Leaf — Windows EPUB Reader
+# Leaf — Windows EPUB Reader (with an android version also in development)
 
 A desktop EPUB reader for Windows x64, with a visual library, saved reading positions, continuous and paginated reading, reading themes, and optional German-to-English translation through local Ollama or user-owned cloud accounts.
 
