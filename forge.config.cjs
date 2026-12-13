@@ -3,6 +3,8 @@ module.exports = {
     // Keep the existing package/output identity for installed-app upgrades.
     name: "windows-epub-reader",
     asar: true,
+    icon: "assets/leaf",
+    extraResource: ["assets/leaf.ico"],
     // Renderer dependencies are compiled into Vite assets. Main requires only
     // zod; retain epub.js source as patch/provenance evidence as well.
     ignore: [/^[/\\](?!(?:dist|node_modules)(?:[/\\]|$)|package\.json$)/, /^[/\\]node_modules[/\\](?!(?:zod|epubjs)(?:[/\\]|$))/],
@@ -25,6 +27,7 @@ module.exports = {
         name: "WindowsEpubReader",
         title: "Leaf",
         setupExe: "WindowsEpubReaderSetup.exe",
+        setupIcon: "assets/leaf.ico",
         noMsi: true,
       },
       platforms: ["win32"],

@@ -103,3 +103,9 @@ Invalid values fail during Gradle configuration. Non-`none` values are rejected 
 
 - Gestures, links, reading conveniences (A12 and A13), and cloud translation (EA04) are follow-on slices.
 - The plugin returns safe bridge envelopes only; no document URIs or raw filesystem paths are exposed to web content.
+
+## Personal Android prerelease
+
+The signed Android alpha is distributed separately from the Windows updater. Build the web bundle, assemble the Gradle release variant with the default fault mode, and sign the aligned APK with the dedicated Leaf Android release key. Verify the APK with the SDK `apksigner verify --print-certs` before uploading it. Keep the keystore and its password outside Git and back them up securely. Later APKs must use that same signing identity and a higher version code to upgrade in place.
+
+A debug installation uses a different signing key. Android requires removal of that debug installation before installing the signed alpha under the same application ID. Removing the debug app erases its Leaf library references, reading positions, settings, and downloaded fonts. Original EPUB files remain in their own locations.

@@ -94,7 +94,7 @@ async function createWindow(): Promise<void> {
   // Qualification waits for painted frames, including in hidden/occluded windows.
   // Normal desktop sessions retain Chromium's default background throttling.
   const automated = process.env.E01_AUTOMATED_PROOF === "1" || process.env.E06_RELEASE_TEST === "1" || process.env.E06_UI_TEST === "1";
-  window = new BrowserWindow({ width: 1200, height: 800, show: process.env.E01_AUTOMATED_PROOF !== "1", webPreferences: { preload: path.join(__dirname, "..", "preload", "index.js"), partition: "persist:app", backgroundThrottling: !automated, sandbox: true, contextIsolation: true, nodeIntegration: false, webSecurity: true, allowRunningInsecureContent: false } });
+  window = new BrowserWindow({ width: 1200, height: 800, icon: app.isPackaged ? path.join(process.resourcesPath, "leaf.ico") : path.join(app.getAppPath(), "assets", "leaf.ico"), show: process.env.E01_AUTOMATED_PROOF !== "1", webPreferences: { preload: path.join(__dirname, "..", "preload", "index.js"), partition: "persist:app", backgroundThrottling: !automated, sandbox: true, contextIsolation: true, nodeIntegration: false, webSecurity: true, allowRunningInsecureContent: false } });
   window.webContents.setWindowOpenHandler(() => ({ action: "deny" }));
   window.webContents.on("context-menu", (_event, params) => {
     if (!params.selectionText && !params.isEditable) return;

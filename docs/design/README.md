@@ -6,6 +6,10 @@ The approved direction is Design A, Quiet bookshelf, implemented in the live Rea
 
 The approved [Android design reference](android/index.html) uses the Play Books and ReadEra concept. Keep Leaf's charcoal and sage surfaces, a Home screen centered on Continue Reading, a Library with reading-state filters, and Settings. Use a bottom navigation bar on phones and a side rail on tablets. The reader retains Leaf's quiet page and puts Contents and Appearance within reach. Use the [Android requirements](../product/ANDROID-REQUIREMENTS.md) for product behavior. The HTML uses sample books and simulated actions.
 
+## Launcher icon
+
+Leaf uses the approved open-book artwork with a leaf bookmark. Windows packages the [multi-resolution icon](../../assets/leaf.ico) for the app and installer. Android uses the same artwork in its [adaptive launcher layer](../../android/leaf-app/android/app/src/main/res/drawable-nodpi/leaf_launcher.png), framed to fit round launcher masks.
+
 ## Current visual rules
 
 - Library and Settings use fixed charcoal surfaces, muted sage actions, thin borders, restrained corners, and book-led hierarchy.
