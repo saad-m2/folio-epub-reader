@@ -115,7 +115,7 @@ async function main() {
 
   let rawOutput;
   try {
-    const executable = path.join(__dirname, "..", "node_modules", ".bin", process.platform === "win32" ? "license-checker.cmd" : "license-checker");
+    const executable = path.join(__dirname, "..", "node_modules", ".bin", process.platform === "win32" ? "license-checker-rseidelsohn.cmd" : "license-checker-rseidelsohn");
     rawOutput = execSync(`"${executable}" --json --unknown`, {
       stdio: ["pipe", "pipe", "inherit"],
       cwd: path.join(__dirname, ".."),

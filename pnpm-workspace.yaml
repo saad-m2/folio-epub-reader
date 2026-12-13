@@ -4,7 +4,6 @@ allowBuilds:
   electron-winstaller: true
   es5-ext: false
   esbuild: true
-  libxmljs2: true
 blockExoticSubdeps: false
 overrides:
   '@xmldom/xmldom': 0.9.12
@@ -14,6 +13,10 @@ overrides:
   tar: 8.0.2
   cross-spawn: 7.1.1
   ws: 8.23.0
+  "@electron/asar": 4.3.4
+  "glob@>=9 <14.0.6": 14.0.6
+  "minimatch@>=7 <11.0.10": 11.0.10
+  "temp@0.9.4>rimraf": "-"
   ip-address: 10.7.4
   undici@6: 6.29.1
   undici@7: 7.30.1
@@ -23,6 +26,6 @@ nodeLinker: hoisted
 onlyBuiltDependencies:
   - electron
   - esbuild
-  - libxmljs2
 patchedDependencies:
   epubjs@0.3.93: patches/epubjs@0.3.93.patch
+  temp@0.9.4: patches/temp@0.9.4.patch
