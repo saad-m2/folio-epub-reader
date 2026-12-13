@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { CSSProperties } from "react";
 import type { Appearance, PageLayout, ReaderLocation, ReaderMode } from "../../../src/shared/contracts";
-import { ReaderAdapter, type ReaderFontProvider, type ReaderInteraction, type ReaderSnapshot, type TocItem } from "../../../src/renderer/reader-adapter";
+import { ReaderAdapter, type ReaderFontProvider, type ReaderInteraction, type ReaderSelection, type ReaderSnapshot, type TocItem } from "../../../src/renderer/reader-adapter";
 import {
   loadSessionArchiveBytes,
   type AndroidFontRecord,
@@ -9,6 +9,8 @@ import {
   type AndroidOpenSessionResponse,
   type LeafAndroidBridge,
   type Settings,
+  type TranslationProvider,
+  type TranslationProvidersSnapshot,
 } from "./bridge/android-bridge";
 import {
   DEFAULT_ANDROID_APPEARANCE,
@@ -22,6 +24,8 @@ import {
   type NormalizedReaderSettings,
 } from "./reader-layout";
 import { AndroidAppearancePanel } from "./AndroidAppearancePanel";
+import { AndroidTranslationProviderSelect, AndroidTranslationResult } from "./AndroidTranslationPanel";
+import { useReaderTranslation } from "./use-reader-translation";
 
 export interface ReaderAdapterLike {
   open(input: { archiveBytes: ArrayBuffer; mode: ReaderMode; pageLayout?: PageLayout; appearance: Appearance; initialLocation?: ReaderLocation }): Promise<ReaderSnapshot>;
@@ -36,6 +40,8 @@ export interface ReaderAdapterLike {
   captureLocation(): ReaderLocation;
   subscribe(listener: (snapshot: ReaderSnapshot) => void): () => void;
   subscribeInteraction(listener: (interaction: ReaderInteraction) => void): () => void;
+  subscribeSelection?(listener: (selection: ReaderSelection | undefined) => void): () => void;
+  subscribeSelectionTooLong?(listener: () => void): () => void;
 }
 
 type ActiveSheet = "toc" | "settings" | null;
@@ -57,6 +63,9 @@ export interface AndroidReaderViewProps {
   fontError: string | null;
   onDownloadFont: (fontId: string) => Promise<void>;
   fontProvider?: ReaderFontProvider;
+  translationSnapshot: TranslationProvidersSnapshot | null;
+  onTranslationSnapshot: (snapshot: TranslationProvidersSnapshot) => void;
+  onChooseTranslationProvider: (provider: TranslationProvider) => Promise<boolean>;
 }
 
 const SAVE_DEBOUNCE_MS = 500;
@@ -149,7 +158,12 @@ export function AndroidReaderView(props: AndroidReaderViewProps): JSX.Element {
     fontError,
     onDownloadFont,
     fontProvider,
+    translationSnapshot,
+    onTranslationSnapshot,
+    onChooseTranslationProvider,
   } = props;
+  const translation = useReaderTranslation(bridge, session.sessionId, translationSnapshot, onTranslationSnapshot);
+  const { resultRef: translationResultRef, close: closeTranslation } = translation;
   const normalized = useMemo(() => normalizeReaderSettings(settings), [settings]);
   const [snapshot, setSnapshot] = useState<ReaderSnapshot | null>(null);
   const [isLoading, setIsLoading] = useState(true);
@@ -161,6 +175,8 @@ export function AndroidReaderView(props: AndroidReaderViewProps): JSX.Element {
   const [marginClamped, setMarginClamped] = useState(false);
 
   const stageRef = useRef<HTMLDivElement | null>(null);
+  const translateButtonRef = useRef<HTMLButtonElement | null>(null);
+  const translationSheetRef = useRef<HTMLDivElement | null>(null);
   const topbarRef = useRef<HTMLElement | null>(null);
   const bottombarRef = useRef<HTMLElement | null>(null);
   const adapterRef = useRef<ReaderAdapterLike | null>(null);
@@ -181,6 +197,14 @@ export function AndroidReaderView(props: AndroidReaderViewProps): JSX.Element {
   const installedFamilies = useMemo(() => fonts.filter((font) => font.installed).map((font) => font.familyName), [fonts]);
   const installedFamiliesRef = useRef(installedFamilies);
   useEffect(() => { installedFamiliesRef.current = installedFamilies; }, [installedFamilies]);
+
+  const dismissTranslation = useCallback(() => {
+    const restoreFocus = translationSheetRef.current?.contains(document.activeElement);
+    closeTranslation();
+    if (restoreFocus) {
+      window.setTimeout(() => (translateButtonRef.current ?? stageRef.current)?.focus({ preventScroll: true }), 0);
+    }
+  }, [closeTranslation]);
 
   useEffect(() => { sessionRef.current = session; }, [session]);
   useEffect(() => { settingsRef.current = localSettings; }, [localSettings]);
@@ -328,6 +352,10 @@ export function AndroidReaderView(props: AndroidReaderViewProps): JSX.Element {
 
     const unsubscribeInteraction = adapter.subscribeInteraction((interaction: ReaderInteraction) => {
       if (cancelled || activeSheetRef.current !== null) return;
+      if (interaction.kind === "key" && interaction.key === "Escape" && translationResultRef.current) {
+        dismissTranslation();
+        return;
+      }
       if (interaction.kind === "reader-click") {
         if (settingsRef.current.mode === "paginated") {
           if (interaction.zone === "left") { void adapter.previous(); return; }
@@ -350,12 +378,16 @@ export function AndroidReaderView(props: AndroidReaderViewProps): JSX.Element {
         }
       }
     });
+    const unsubscribeSelection = adapter.subscribeSelection?.(translation.onSelection);
+    const unsubscribeSelectionTooLong = adapter.subscribeSelectionTooLong?.(translation.onSelectionTooLong);
 
     return () => {
       cancelled = true;
       clearSaveTimer();
       unsubscribe();
       unsubscribeInteraction();
+      unsubscribeSelection?.();
+      unsubscribeSelectionTooLong?.();
       void (async () => {
         try {
           await adapter.close();
@@ -489,13 +521,17 @@ export function AndroidReaderView(props: AndroidReaderViewProps): JSX.Element {
         closeSheet("settings");
         return true;
       }
+      if (translationResultRef.current) {
+        dismissTranslation();
+        return true;
+      }
       void flushLocation();
       void onBack();
       return true;
     };
     onRegisterReaderBackHandler(handler);
     return () => onRegisterReaderBackHandler(null);
-  }, [closeSheet, flushLocation, onBack, onRegisterReaderBackHandler]);
+  }, [closeSheet, dismissTranslation, flushLocation, onBack, onRegisterReaderBackHandler, translationResultRef]);
 
   // Sheet focus trap / escape
   useEffect(() => {
@@ -645,6 +681,37 @@ export function AndroidReaderView(props: AndroidReaderViewProps): JSX.Element {
         ) : <div className="reader-page-controls" aria-hidden="true" />}
       </footer>
 
+      {activeSheet === null && !isLoading && !error ? (
+        translation.result ? (
+          <div ref={translationSheetRef} onMouseDown={(event) => {
+            if ((event.target as HTMLElement).closest("button")) event.preventDefault();
+          }}>
+            <AndroidTranslationResult
+              state={translation.result}
+              onClose={dismissTranslation}
+              onRetry={() => { void translation.translate(); }}
+              onCopy={translation.copy}
+            />
+          </div>
+        ) : translation.hasSelection || translation.selectionTooLong ? (
+          <div className="reader-translation-action">
+            {translation.hasSelection ? (
+              <button ref={translateButtonRef} type="button" className="btn-primary"
+                onMouseDown={(event) => event.preventDefault()}
+                onClick={(event) => {
+                  const focusSheet = event.detail === 0 && document.activeElement === event.currentTarget;
+                  void translation.translate();
+                  if (focusSheet) {
+                    window.setTimeout(() => translationSheetRef.current?.querySelector("button")?.focus(), 0);
+                  }
+                }}>
+                Translate
+              </button>
+            ) : <p role="status">Select up to 5,000 characters to translate.</p>}
+          </div>
+        ) : null
+      ) : null}
+
       {activeSheet === "toc" ? (
         <div className="reader-sheet-backdrop" onMouseDown={(e) => { if (e.target === e.currentTarget) closeSheet("toc"); }}>
           <div className="reader-sheet" role="dialog" aria-modal="true" aria-labelledby="reader-toc-title" id="reader-toc-sheet" ref={tocDialogRef} tabIndex={-1}>
@@ -688,6 +755,13 @@ export function AndroidReaderView(props: AndroidReaderViewProps): JSX.Element {
               <button type="button" className="btn-ghost" onClick={() => closeSheet("settings")}>Close</button>
             </div>
             <div className="reader-sheet-body reader-settings-body">
+              <AndroidTranslationProviderSelect
+                snapshot={translationSnapshot}
+                onChoose={(provider) => {
+                  closeTranslation();
+                  return onChooseTranslationProvider(provider);
+                }}
+              />
               <div className="reader-settings-group" role="group" aria-label="Reading mode">
                 <p className="reader-settings-label">Reading mode</p>
                 <div className="segmented-row">

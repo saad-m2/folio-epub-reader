@@ -1,6 +1,6 @@
 # Leaf Android App
 
-The Android app includes the guarded EPUB import pipeline, source revalidation, browse and reader views, and offline appearance controls.
+The Android app includes the guarded EPUB import pipeline, source revalidation, browse and reader views, offline appearance controls, and optional cloud translation.
 
 - `src/` + `web/`: Capacitor React 18 web bundle (typed bridge contract, Play Books / ReadEra charcoal-and-sage shell, Home, Library, full-viewport touch `AndroidReaderView` + `reader-layout` helpers, Settings, import/conflict/recovery/relink/cover flows)
 - `core-java/`: domain/storage contracts, guarded streaming EPUB validator, image bounds prober, import/conflict/recovery coordinator, and source revalidation/erasure coordinator
@@ -37,6 +37,14 @@ Use **Settings** or the in-book **Reader settings** sheet to change the theme, t
 
 Liberation Sans is bundled for offline reading. Download Atkinson Hyperlegible or Source Serif 4 from the font catalog and select it under **Reading font**. Once installed, the font is available offline in both reading modes. Downloads run through the native Android font catalog and verify the pinned SHA-256 and TTF header before installation.
 
+## Translate while reading
+
+Open **Settings → Cloud translation**, connect one or more providers with your own credentials, then choose a **Translation service**. Leaf supports Microsoft Translator, ZPK, Lara Translate, Traduck, and DeepL. **Check availability** is manual. DeepL reads account usage, while the other providers receive the fixed test phrase `Guten Tag.`. See the [provider setup guide](../../docs/product/CLOUD-TRANSLATION-SETUP.md) for credential types and free-tier limits.
+
+Long-press and select German text in a book, then tap **Translate**. The bottom sheet shows the English result and provider, with **Expand** and **Copy**. Switch the service under **Reader settings**. If the current allowance is exhausted, Leaf can send the selected passage to another connected provider in the fixed fallback order and keep that provider selected.
+
+Accounts are encrypted with Android Keystore, with routing data and ciphertext stored in the app's no-backup directory. Selected passages and results are kept in memory. Leaving the app or locking the screen cancels a running translation. Use **Retry** to send the selection again. Reading works offline.
+
 ## Verification
 
 From `android/leaf-app`:
@@ -70,7 +78,7 @@ The build script expects the local Android spike toolchain layout:
 - `$env:LEAF_SPIKE_ROOT` (optional override), otherwise `%LOCALAPPDATA%\LeafAndroidSpike`
 - JDK: `%LOCALAPPDATA%\LeafAndroidSpike\jdk-21.0.13.1+2`
 - Android SDK: `%LOCALAPPDATA%\LeafAndroidSpike\sdk`
-- Gradle cache/home: `%LOCALAPPDATA%\LeafAndroidSpike\gradle`
+- Gradle cache/home: `$env:GRADLE_USER_HOME` when set, otherwise `%LOCALAPPDATA%\LeafAndroidSpike\gradle`. Run the build with `-Online` to cache missing Maven dependencies for subsequent offline builds.
 - Capacitor Android module from sibling spike: `../candidate-a/node_modules/.pnpm/@capacitor+android@8.6.3_@capacitor+core@8.6.3/...`
 
 ## Build (default, no fault injection)
@@ -101,7 +109,7 @@ Invalid values fail during Gradle configuration. Non-`none` values are rejected 
 
 ## Notes
 
-- Gestures, links, reading conveniences (A12 and A13), and cloud translation (EA04) are follow-on slices.
+- Gestures, links, and reading conveniences (A12 and A13) are follow-on slices.
 - The plugin returns safe bridge envelopes only; no document URIs or raw filesystem paths are exposed to web content.
 
 ## Personal Android prerelease

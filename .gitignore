@@ -21,6 +21,7 @@ pnpm-debug.log*
 dist/
 out/
 .epubjs-patch/
+/android/leaf-app/android/.kotlin/
 tests/fixtures/*.epub
 
 # Generated diagnostics can contain user paths, network configuration, or book text.

@@ -5,6 +5,7 @@ import fs from "node:fs";
 import path from "node:path";
 import JSZip from "jszip";
 import type { SafeError } from "../src/shared/contracts";
+import type { ReaderSelection } from "../src/renderer/reader-adapter";
 
 import { LeafApp } from "../android/leaf-app/src/LeafApp";
 import type {
@@ -13,8 +14,9 @@ import type {
   AndroidOpenSessionResponse,
   LeafAndroidBridge,
   Settings,
+  TranslationProvidersSnapshot,
 } from "../android/leaf-app/src/bridge/android-bridge";
-import { loadSessionArchiveBytes } from "../android/leaf-app/src/bridge/android-bridge";
+import { createLeafAndroidBridge, loadSessionArchiveBytes } from "../android/leaf-app/src/bridge/android-bridge";
 import {
   DEFAULT_ANDROID_APPEARANCE,
   computeReaderStatus,
@@ -125,6 +127,7 @@ function makeBridge(
   const openSessionCalls: any[] = [];
   const saveSettingsCalls: Settings[] = [];
   const base: any = {
+    ...createLeafAndroidBridge({}),
     closeSessionCalls,
     saveLocatorCalls,
     openSessionCalls,
@@ -306,6 +309,7 @@ type FakeAdapter = ReaderAdapterLike & {
   calls: Record<string, any[]>;
   emit: (patch?: Partial<ReaderSnapshotLike>) => void;
   emitInteraction: (interaction: any) => void;
+  emitSelection: (selection: ReaderSelection | undefined) => void;
 };
 
 function makeFakeAdapter(initial: ReaderSnapshotLike = makeSnapshot()): {
@@ -315,6 +319,7 @@ function makeFakeAdapter(initial: ReaderSnapshotLike = makeSnapshot()): {
   let snapshot = { ...initial };
   let listener: ((s: ReaderSnapshotLike) => void) | null = null;
   let interactionListener: ((i: any) => void) | null = null;
+  let selectionListener: ((selection: ReaderSelection | undefined) => void) | null = null;
   const calls: Record<string, any[]> = {
     open: [],
     close: [],
@@ -393,6 +398,10 @@ function makeFakeAdapter(initial: ReaderSnapshotLike = makeSnapshot()): {
         if (interactionListener === fn) interactionListener = null;
       };
     },
+    subscribeSelection(fn) {
+      selectionListener = fn;
+      return () => { selectionListener = null; };
+    },
     emit(patch) {
       snapshot = { ...snapshot, ...patch };
       listener?.(snapshot);
@@ -400,6 +409,7 @@ function makeFakeAdapter(initial: ReaderSnapshotLike = makeSnapshot()): {
     emitInteraction(interaction) {
       interactionListener?.(interaction);
     },
+    emitSelection(selection) { selectionListener?.(selection); },
   };
   return { factory: () => adapter, adapter };
 }
@@ -569,6 +579,70 @@ describe("android reader (A10)", () => {
         expect(Buffer.from(result.value).equals(bytes)).toBe(true);
       }
     }
+  });
+
+  it("translates only on demand, discards changed selections and requires explicit Retry after backgrounding", async () => {
+    const { factory, adapter } = makeFakeAdapter();
+    const providers: TranslationProvidersSnapshot = {
+      current: "microsoft",
+      providers: (["microsoft", "zpk", "lara", "traduck", "deepl"] as const).map((provider) => ({
+        provider,
+        configured: provider === "microsoft" || provider === "deepl",
+        availability: "unknown",
+        credentialError: false,
+      })),
+    };
+    const translate = vi.fn<LeafAndroidBridge["translateSelection"]>();
+    let finish!: (response: Awaited<ReturnType<typeof translate>>) => void;
+    translate.mockImplementation(() => new Promise((resolve) => { finish = resolve; }));
+    const cancel = vi.fn<LeafAndroidBridge["cancelTranslation"]>().mockResolvedValue(ok({}));
+    const copy = vi.fn<LeafAndroidBridge["copyTranslation"]>().mockResolvedValue(ok({}));
+    const bridge = makeBridge({
+      listTranslationProviders: async () => ok(providers),
+      translateSelection: translate,
+      cancelTranslation: cancel,
+      copyTranslation: copy,
+    });
+    ({ container, root } = await render(React.createElement(LeafApp, { bridge, readerAdapterFactory: factory })));
+    await act(async () => { container.querySelector<HTMLButtonElement>(".book-card-open")!.click(); });
+    await act(async () => { adapter.emitSelection({ text: "Guten Tag.", cfi: "passage-1", rects: [] }); });
+    expect(translate).not.toHaveBeenCalled();
+
+    await act(async () => { byText(container, "button", "Translate").click(); });
+    const first = translate.mock.calls[0][0];
+    expect(first).toMatchObject({ sessionId: SESSION_ID, text: "Guten Tag." });
+    await act(async () => { adapter.emitSelection({ text: "Wie geht es dir?", cfi: "passage-2", rects: [] }); });
+    expect(cancel).toHaveBeenCalledWith({ sessionId: SESSION_ID, requestId: first.requestId });
+    await act(async () => {
+      finish(ok({ requestId: first.requestId, provider: "microsoft", text: "Stale result", fallback: false, snapshot: providers }));
+    });
+    expect(container.textContent).not.toContain("Stale result");
+    expect(translate).toHaveBeenCalledTimes(1);
+
+    await act(async () => { byText(container, "button", "Translate").click(); });
+    await act(async () => {
+      Object.defineProperty(document, "visibilityState", { value: "hidden", configurable: true });
+      document.dispatchEvent(new Event("visibilitychange"));
+    });
+    expect(cancel).toHaveBeenCalledTimes(2);
+    await act(async () => {
+      Object.defineProperty(document, "visibilityState", { value: "visible", configurable: true });
+      document.dispatchEvent(new Event("visibilitychange"));
+    });
+    expect(translate).toHaveBeenCalledTimes(2);
+    await act(async () => { byText(container, "button", "Retry").click(); });
+    const retry = translate.mock.calls[2][0];
+    expect(retry.text).toBe("Wie geht es dir?");
+    const result = "<b>How are you?</b>";
+    await act(async () => {
+      finish(ok({ requestId: retry.requestId, provider: "deepl", text: result, fallback: true, snapshot: { ...providers, current: "deepl" } }));
+    });
+    expect(container.querySelector(".android-translation-text")?.textContent).toBe(result);
+    expect(container.querySelector(".android-translation-text b")).toBeNull();
+    await act(async () => { byText(container, "button", "Expand").click(); });
+    expect(container.querySelector(".android-translation-result")?.getAttribute("data-expanded")).toBe("true");
+    await act(async () => { byText(container, "button", "Copy").click(); });
+    expect(copy).toHaveBeenCalledWith({ sessionId: SESSION_ID, requestId: retry.requestId });
   });
 
   it("hides global chrome, toggles quiet controls, navigates nested TOC with focus restore, and persists mode/spread/theme", async () => {

@@ -9,12 +9,15 @@ import type {
   AndroidLibraryBook,
   AndroidOpenSessionResponse,
   LeafAndroidBridge,
+  LeafBridgeResult,
   LeafBridgePlugin,
   Settings,
+  TranslationProvidersSnapshot,
 } from "./bridge/android-bridge";
 import { AndroidReaderView, type ReaderAdapterLike } from "./AndroidReaderView";
-import { createLeafAndroidBridge } from "./bridge/android-bridge";
+import { createLeafAndroidBridge, translationFailureCode } from "./bridge/android-bridge";
 import { AndroidAppearancePanel } from "./AndroidAppearancePanel";
+import { AndroidTranslationPanel, translationErrorMessage } from "./AndroidTranslationPanel";
 import { createBridgeFontProvider, ensureShellFontLoaded } from "./font-loader";
 import { appearanceColors } from "../../../src/renderer/appearance";
 import { DEFAULT_ANDROID_APPEARANCE, normalizeReaderSettings, resolveEffectiveAppearance, resolveEffectivePageLayout } from "./reader-layout";
@@ -395,7 +398,30 @@ function BookCard({
 }
 
 export function LeafApp({ bridge, onRegisterBackHandler, readerAdapterFactory }: LeafAppProps): JSX.Element {
+  const [translationSnapshot, setTranslationSnapshot] = useState<TranslationProvidersSnapshot | null>(null);
+  const [translationSettingsError, setTranslationSettingsError] = useState<string | null>(null);
+  const translationSettingsVersion = useRef(0);
+  const updateTranslationSettings = useCallback(async (
+    operation: () => Promise<LeafBridgeResult<TranslationProvidersSnapshot>>,
+  ) => {
+    const version = ++translationSettingsVersion.current;
+    setTranslationSettingsError(null);
+    const response = await operation();
+    if (version !== translationSettingsVersion.current) return false;
+    if (response.ok) {
+      setTranslationSnapshot(response.value);
+    } else {
+      setTranslationSettingsError(translationErrorMessage(translationFailureCode(response.error.code)));
+    }
+    return response.ok;
+  }, []);
   const [activeTab, setActiveTab] = useState<Tab>("library");
+  useEffect(() => {
+    if (activeTab === "settings" || activeTab === "reader") {
+      void updateTranslationSettings(() => bridge.listTranslationProviders());
+    }
+    return () => { translationSettingsVersion.current += 1; };
+  }, [activeTab, bridge, updateTranslationSettings]);
   const [lastBrowseTab, setLastBrowseTab] = useState<BrowseTab>("library");
   const [books, setBooks] = useState<AndroidLibraryBook[]>([]);
   const [settings, setSettings] = useState<Settings | null>(null);
@@ -1562,6 +1588,7 @@ export function LeafApp({ bridge, onRegisterBackHandler, readerAdapterFactory }:
             <div className="view-reader">
               {activeSession && currentBookForReader ? (
                 <AndroidReaderView
+                  key={activeSession.sessionId}
                   bridge={bridge}
                   book={currentBookForReader}
                   session={activeSession}
@@ -1573,6 +1600,9 @@ export function LeafApp({ bridge, onRegisterBackHandler, readerAdapterFactory }:
                   fontError={fontError}
                   onDownloadFont={onDownloadFont}
                   fontProvider={fontProvider}
+                  translationSnapshot={translationSnapshot}
+                  onTranslationSnapshot={setTranslationSnapshot}
+                  onChooseTranslationProvider={(provider) => updateTranslationSettings(() => bridge.chooseTranslationProvider(provider))}
                   onRegisterReaderBackHandler={(handler) => { readerBackHandlerRef.current = handler; }}
                   onBack={() => {
                     setActiveTab(lastBrowseTab);
@@ -1608,6 +1638,15 @@ export function LeafApp({ bridge, onRegisterBackHandler, readerAdapterFactory }:
 
           {activeTab === "settings" ? (
             <div className="view-settings">
+              <AndroidTranslationPanel
+                snapshot={translationSnapshot}
+                onSave={(provider, credentials) => updateTranslationSettings(() => bridge.saveTranslationAccount({ provider, ...credentials }))}
+                onRemove={(provider) => updateTranslationSettings(() => bridge.removeTranslationAccount(provider))}
+                onCheck={(provider) => updateTranslationSettings(() => bridge.checkTranslationProvider(provider))}
+                onChoose={(provider) => updateTranslationSettings(() => bridge.chooseTranslationProvider(provider))}
+                error={translationSettingsError}
+                onReload={() => { void updateTranslationSettings(() => bridge.listTranslationProviders()); }}
+              />
               {(() => {
                 const normalized = normalizeReaderSettings(settings);
                 const effectiveLayout = resolveEffectivePageLayout(normalized.mode, normalized.pageLayout, typeof window !== "undefined" ? window.innerWidth : 1024);

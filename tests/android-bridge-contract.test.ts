@@ -18,7 +18,19 @@ function expectUuid(value: unknown): void {
 }
 
 function makePlugin(overrides: Partial<LeafBridgePlugin> = {}): LeafBridgePlugin {
+  const unavailable = async () => ({
+    ok: false,
+    error: { code: "SERVICE_UNAVAILABLE", correlationId: SESSION_ID },
+  });
   const base: LeafBridgePlugin = {
+    listTranslationProviders: vi.fn(unavailable),
+    saveTranslationAccount: vi.fn(unavailable),
+    removeTranslationAccount: vi.fn(unavailable),
+    checkTranslationProvider: vi.fn(unavailable),
+    chooseTranslationProvider: vi.fn(unavailable),
+    translateSelection: vi.fn(unavailable),
+    cancelTranslation: vi.fn(unavailable),
+    copyTranslation: vi.fn(unavailable),
     getLaunchState: vi.fn(async () => ({
       ok: true,
       value: { hasSavedInstanceState: false, coldLaunchOpensLibrary: true, bookCount: 2 },
@@ -218,6 +230,23 @@ function makePlugin(overrides: Partial<LeafBridgePlugin> = {}): LeafBridgePlugin
   };
   return { ...base, ...overrides };
 }
+
+describe("Android cloud translation bridge", () => {
+  it("validates selection length, session ID and request ID before calling native code", async () => {
+    const plugin = makePlugin();
+    const bridge = createLeafAndroidBridge(plugin);
+    const request = { sessionId: SESSION_ID, requestId: BOOK_ID, text: "Guten Tag." };
+    await expect(bridge.translateSelection({ ...request, text: "x".repeat(5001) })).resolves.toMatchObject({
+      ok: false, error: { code: "INVALID_REQUEST" },
+    });
+    await expect(bridge.translateSelection({ ...request, sessionId: "invalid" })).resolves.toMatchObject({
+      ok: false, error: { code: "INVALID_REQUEST" },
+    });
+    expect(plugin.translateSelection).not.toHaveBeenCalled();
+    await bridge.translateSelection(request);
+    expect(plugin.translateSelection).toHaveBeenCalledWith(request);
+  });
+});
 
 describe("android bridge contract", () => {
   it("returns cold-launch state and confirms cold launch opens library", async () => {

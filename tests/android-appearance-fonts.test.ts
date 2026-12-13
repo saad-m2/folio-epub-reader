@@ -3,6 +3,7 @@ import React, { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import type { SafeError } from "../src/shared/contracts";
 import { LeafApp } from "../android/leaf-app/src/LeafApp";
+import { createLeafAndroidBridge } from "../android/leaf-app/src/bridge/android-bridge";
 import type { ReaderAdapterLike } from "../android/leaf-app/src/AndroidReaderView";
 import { AndroidAppearancePanel } from "../android/leaf-app/src/AndroidAppearancePanel";
 import {
@@ -95,6 +96,7 @@ function makeBridge(overrides: Partial<LeafAndroidBridge> & { fonts?: AndroidFon
       return ok({ fontId: font.fontId, familyName: font.familyName, mime: "font/ttf" as const, dataBase64: "dGVzdA==" });
     };
   const bridge: any = {
+    ...createLeafAndroidBridge({}),
     ...calls,
     async getLaunchState() { return ok<AndroidLaunchState>({ hasSavedInstanceState: false, coldLaunchOpensLibrary: true, bookCount: 1 }); },
     async listLibrary() { return ok([makeBook()]); },

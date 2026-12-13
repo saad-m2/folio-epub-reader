@@ -19,6 +19,7 @@ if (leafFaultInjectMode != "none" && nonDebugBuildRequested) {
 }
 
 apply plugin: 'com.android.application'
+apply plugin: 'org.jetbrains.kotlin.android'
 
 android {
     namespace = "org.leafreader.android"
@@ -31,8 +32,8 @@ android {
         applicationId "org.leafreader.android"
         minSdkVersion rootProject.ext.minSdkVersion
         targetSdkVersion rootProject.ext.targetSdkVersion
-        versionCode 2
-        versionName "0.1.1-alpha"
+        versionCode 3
+        versionName "0.1.2-alpha"
         buildConfigField "String", "LEAF_FAULT_INJECT_MODE", "\"${leafFaultInjectMode}\""
         aaptOptions {
             ignoreAssetsPattern = '!.svn:!.git:!.ds_store:!*.scc:.*:!CVS:!thumbs.db:!picasa.ini:!*~'
@@ -42,6 +43,10 @@ android {
         sourceCompatibility JavaVersion.VERSION_17
         targetCompatibility JavaVersion.VERSION_17
     }
+    kotlinOptions {
+        jvmTarget = "17"
+        allWarningsAsErrors = true
+    }
     buildTypes {
         release {
             minifyEnabled false
@@ -50,7 +55,11 @@ android {
     }
     sourceSets {
         main {
-            java.srcDirs += [ file('../../core-java/src/main/java') ]
+            java.srcDirs += [
+                file('../../core-java/src/main/java'),
+                file('../../../translation-routing-proof/src/main/kotlin'),
+                file('../../../translation-adapter-proof/src/main/kotlin')
+            ]
         }
     }
 }
@@ -60,6 +69,8 @@ dependencies {
     implementation "androidx.appcompat:appcompat:$androidxAppCompatVersion"
     implementation "androidx.webkit:webkit:$androidxWebkitVersion"
     implementation "androidx.core:core-splashscreen:$coreSplashScreenVersion"
+    implementation 'org.jetbrains.kotlinx:kotlinx-coroutines-core:1.9.0'
+    implementation 'com.google.code.gson:gson:2.11.0'
 }
 
 tasks.withType(JavaCompile).configureEach {

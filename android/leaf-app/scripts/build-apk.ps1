@@ -1,6 +1,7 @@
 [CmdletBinding()]
 param(
-  [string]$FaultInject = 'none'
+  [string]$FaultInject = 'none',
+  [switch]$Online
 )
 
 $ErrorActionPreference = 'Stop'
@@ -32,7 +33,7 @@ $androidDir = Join-Path $appRoot 'android'
 $spikeRoot = Resolve-LeafSpikeRoot
 $jdkRoot = Join-Path $spikeRoot 'jdk-21.0.13.1+2'
 $sdkRoot = Join-Path $spikeRoot 'sdk'
-$gradleHome = Join-Path $spikeRoot 'gradle'
+$gradleHome = if ($env:GRADLE_USER_HOME) { $env:GRADLE_USER_HOME } else { Join-Path $spikeRoot 'gradle' }
 $gradlew = (Resolve-Path -LiteralPath (Join-Path $appRoot '..\candidate-a\android\gradlew.bat')).Path
 
 if (-not (Test-Path -LiteralPath $jdkRoot)) { throw "JDK not found at $jdkRoot" }
@@ -58,7 +59,9 @@ $env:GRADLE_USER_HOME = $gradleHome
 $env:Path = "$jdkRoot\bin;$sdkRoot\platform-tools;$sdkRoot\cmdline-tools\latest\bin;$env:Path"
 
 Write-Host "==> Assembling debug APK (leafFaultInject=$FaultInject)"
-& $gradlew -p $androidDir :app:assembleDebug "-PleafFaultInject=$FaultInject" --no-daemon --offline
+$gradleArgs = @('-p', $androidDir, ':app:assembleDebug', "-PleafFaultInject=$FaultInject", '--no-daemon')
+if (-not $Online) { $gradleArgs += '--offline' }
+& $gradlew @gradleArgs
 if ($LASTEXITCODE -ne 0) { throw "Gradle assemble failed with exit code $LASTEXITCODE" }
 
 $apk = Join-Path $androidDir 'app\build\outputs\apk\debug\app-debug.apk'

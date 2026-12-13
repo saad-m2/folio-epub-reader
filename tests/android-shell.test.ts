@@ -4,6 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import fs from "node:fs";
 import path from "node:path";
 import { LeafApp } from "../android/leaf-app/src/LeafApp";
+import { createLeafAndroidBridge } from "../android/leaf-app/src/bridge/android-bridge";
 import type { ReaderAdapterLike } from "../android/leaf-app/src/AndroidReaderView";
 import type {
   AndroidImportBatchResponse,
@@ -84,6 +85,7 @@ function makeBridge(overrides: Partial<LeafAndroidBridge> & {
     openSessionCalls,
     removeBookCalls,
     closeSessionCalls,
+    ...createLeafAndroidBridge({}),
     async getLaunchState() {
       const value: AndroidLaunchState = { hasSavedInstanceState: false, coldLaunchOpensLibrary: true, bookCount: books.length };
       return { ok: true, value };

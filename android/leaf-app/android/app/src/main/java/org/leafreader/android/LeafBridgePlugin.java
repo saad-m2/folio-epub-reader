@@ -120,6 +120,7 @@ public class LeafBridgePlugin extends Plugin {
     private AndroidCoverStore coverStore;
     private FontCatalogManager fontCatalogManager;
     private ExecutorService ioExecutor;
+    private AndroidTranslationBridge translation;
 
     @Override
     public void load() {
@@ -132,11 +133,26 @@ public class LeafBridgePlugin extends Plugin {
             revalidationCoordinator = new SourceRevalidationCoordinator(libraryService, store, importCoordinator, new SourceAccessClassifier());
             ioExecutor = Executors.newSingleThreadExecutor();
             libraryService.reconcileRestoredRecords(System.currentTimeMillis());
+            LeafLibraryService sessionOwner = libraryService;
+            translation = new AndroidTranslationBridge(getContext(), id -> sessionOwner.getActiveSession(id).ok());
         }
     }
 
     @Override
+    protected void handleOnResume() {
+        translation.resume();
+        super.handleOnResume();
+    }
+
+    @Override
+    protected void handleOnPause() {
+        translation.pause();
+        super.handleOnPause();
+    }
+
+    @Override
     protected void handleOnDestroy() {
+        translation.destroy();
         ExecutorService executorToShutdown = null;
         closeAllCachedSessionFiles();
         synchronized (lock) {
@@ -169,6 +185,92 @@ public class LeafBridgePlugin extends Plugin {
             }
         }
         super.handleOnDestroy();
+    }
+
+    @PluginMethod
+    public void listTranslationProviders(PluginCall call) {
+        if (authorize(call) && requireEmptyRequest(call)) translation.list(call);
+    }
+
+    @PluginMethod
+    public void saveTranslationAccount(PluginCall call) {
+        if (!authorize(call) || !rejectUnknownKeys(call, new String[] { "provider", "primary", "secondary" })) return;
+        String provider = translationProvider(call);
+        if (provider == null) return;
+        Object primary = call.getData().remove("primary");
+        Object secondary = call.getData().remove("secondary");
+        if (!(primary instanceof String) || ((String) primary).length() > 512
+                || (secondary != null && (!(secondary instanceof String) || ((String) secondary).length() > 512))) {
+            resolveInvalidRequest(call);
+            return;
+        }
+        translation.save(call, provider, (String) primary, (String) secondary);
+    }
+
+    @PluginMethod
+    public void removeTranslationAccount(PluginCall call) {
+        String provider = translationProviderRequest(call);
+        if (provider != null) translation.remove(call, provider);
+    }
+
+    @PluginMethod
+    public void chooseTranslationProvider(PluginCall call) {
+        String provider = translationProviderRequest(call);
+        if (provider != null) translation.choose(call, provider);
+    }
+
+    @PluginMethod
+    public void checkTranslationProvider(PluginCall call) {
+        String provider = translationProviderRequest(call);
+        if (provider != null) translation.check(call, provider);
+    }
+
+    @PluginMethod
+    public void translateSelection(PluginCall call) {
+        if (!authorize(call) || !rejectUnknownKeys(call, new String[] { "sessionId", "requestId", "text" })) return;
+        String sessionId = requireUuidField(call, "sessionId");
+        if (sessionId == null) return;
+        String requestId = requireUuidField(call, "requestId");
+        if (requestId == null) return;
+        Object text = call.getData().remove("text");
+        if (!(text instanceof String) || ((String) text).length() > 5000 || ((String) text).isBlank()) {
+            resolveInvalidRequest(call);
+            return;
+        }
+        translation.translate(call, sessionId, requestId, (String) text);
+    }
+
+    @PluginMethod
+    public void cancelTranslation(PluginCall call) {
+        if (!authorize(call) || !rejectUnknownKeys(call, new String[] { "sessionId", "requestId" })) return;
+        String sessionId = requireUuidField(call, "sessionId");
+        if (sessionId == null) return;
+        String requestId = requireUuidField(call, "requestId");
+        if (requestId != null) translation.cancel(call, sessionId, requestId);
+    }
+
+    @PluginMethod
+    public void copyTranslation(PluginCall call) {
+        if (!authorize(call) || !rejectUnknownKeys(call, new String[] { "sessionId", "requestId" })) return;
+        String sessionId = requireUuidField(call, "sessionId");
+        if (sessionId == null) return;
+        String requestId = requireUuidField(call, "requestId");
+        if (requestId != null) translation.copy(call, sessionId, requestId);
+    }
+
+    private String translationProviderRequest(PluginCall call) {
+        if (!authorize(call) || !rejectUnknownKeys(call, new String[] { "provider" })) return null;
+        return translationProvider(call);
+    }
+
+    private static String translationProvider(PluginCall call) {
+        Object candidate = call.getData().opt("provider");
+        if (candidate instanceof String && switch ((String) candidate) {
+            case "microsoft", "zpk", "lara", "traduck", "deepl" -> true;
+            default -> false;
+        }) return (String) candidate;
+        resolveInvalidRequest(call);
+        return null;
     }
 
     @PluginMethod
@@ -328,6 +430,7 @@ public class LeafBridgePlugin extends Plugin {
                 return;
             }
             closeCachedSessionFile(sessionId);
+            translation.closeSession(sessionId);
             JSObject value = new JSObject();
             value.put("sessionId", sessionId);
             value.put("closed", true);
@@ -2447,14 +2550,14 @@ public class LeafBridgePlugin extends Plugin {
         }
     }
 
-    private static void resolveOk(PluginCall call, Object value) {
+    static void resolveOk(PluginCall call, Object value) {
         JSObject out = new JSObject();
         out.put("ok", true);
         out.put("value", value);
         call.resolve(out);
     }
 
-    private static void resolveError(PluginCall call, SafeErrorCode code) {
+    static void resolveError(PluginCall call, SafeErrorCode code) {
         JSObject err = new JSObject();
         err.put("code", code.name());
         err.put("correlationId", UUID.randomUUID().toString());

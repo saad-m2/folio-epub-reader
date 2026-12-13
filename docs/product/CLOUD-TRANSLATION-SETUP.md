@@ -1,6 +1,6 @@
 # Set up optional cloud translation
 
-This guide describes the E07 development implementation, not a claim that a published installer contains it or that real-account qualification is complete. See the [delivery status](epics/E07-optional-cloud-translation.md).
+The provider setup and availability guidance applies to both platforms. On Android, open **Settings → Cloud translation** to connect an account, then choose a service in Settings or Reader settings. The Ollama controls below apply to Windows. See [Android reading controls](../../android/leaf-app/README.md#translate-while-reading) and [Windows delivery status](epics/E07-optional-cloud-translation.md).
 
 Reading does not need an account or an internet connection. Cloud translation needs your own provider account and sends the selected German text to that provider for English translation. All connected cloud providers can be used automatically after confirmed allowance exhaustion. Leaf supplies no credentials and cannot guarantee zero charges if you connect paid credentials. Choose and retain a provider-enforced free cutoff, not a paid plan that merely includes a free allowance.
 

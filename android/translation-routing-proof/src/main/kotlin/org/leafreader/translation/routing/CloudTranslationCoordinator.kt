@@ -92,11 +92,14 @@ class CloudTranslationCoordinator(
 
     fun getProgress(): TranslationProgress = synchronized(lock) { progress }
 
-    fun onAccountSaved(provider: CloudProvider): TranslationProvidersSnapshot =
+    fun onAccountSaved(
+        provider: CloudProvider,
+        persistConfiguration: () -> Unit = { store.markConfigured(provider) },
+    ): TranslationProvidersSnapshot =
         synchronized(lock) {
             cancelLocked()
             runStore {
-                store.markConfigured(provider)
+                persistConfiguration()
                 store.getSnapshot()
             }
         }

@@ -3,6 +3,7 @@
   "appName": "Leaf",
   "webDir": "web",
   "android": {
+    "loggingBehavior": "none",
     "useLegacyBridge": false,
     "resolveServiceWorkerRequests": false
   }

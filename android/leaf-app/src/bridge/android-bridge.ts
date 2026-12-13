@@ -18,6 +18,51 @@ export type Settings = z.infer<typeof SettingsSchema>;
 
 const UuidSchema = z.string().uuid();
 
+const TranslationProviderSchema = z.enum(["microsoft", "zpk", "lara", "traduck", "deepl"]);
+export type TranslationProvider = z.infer<typeof TranslationProviderSchema>;
+const TranslationFailureCodeSchema = z.enum([
+  "exhausted", "rate_limited", "authentication", "network", "timeout", "cancelled",
+  "invalid_output", "service_error", "invalid_request", "storage", "not_configured",
+]);
+export type TranslationFailureCode = z.infer<typeof TranslationFailureCodeSchema>;
+export function translationFailureCode(code: SafeError["code"]): TranslationFailureCode {
+  if (code === "INVALID_REQUEST") return "invalid_request";
+  if (code === "UNAUTHORIZED" || code === "CANCELLED") return "cancelled";
+  const parsed = TranslationFailureCodeSchema.safeParse(code.startsWith("CLOUD_") ? code.slice(6).toLowerCase() : "");
+  return parsed.success ? parsed.data : "service_error";
+}
+
+const TranslationProvidersSchema = z.object({
+  current: TranslationProviderSchema.nullable(),
+  providers: z.array(z.object({
+    provider: TranslationProviderSchema,
+    configured: z.boolean(),
+    availability: z.enum(["available", "exhausted", "unknown"]),
+    resetAt: z.number().int().nonnegative().optional(),
+    credentialError: z.boolean(),
+  }).strict()).length(5),
+}).strict();
+export type TranslationProvidersSnapshot = z.infer<typeof TranslationProvidersSchema>;
+const TranslationProviderRequestSchema = z.object({ provider: TranslationProviderSchema }).strict();
+const TranslationAccountSchema = TranslationProviderRequestSchema.extend({
+  primary: z.string().min(1).max(512),
+  secondary: z.string().min(1).max(512).optional(),
+});
+type TranslationAccountRequest = z.infer<typeof TranslationAccountSchema>;
+const TranslationRequestKeySchema = z.object({ sessionId: UuidSchema, requestId: UuidSchema }).strict();
+type TranslationRequestKey = z.infer<typeof TranslationRequestKeySchema>;
+const TranslationRequestSchema = TranslationRequestKeySchema.extend({
+  text: z.string().trim().min(1).max(5000),
+});
+const TranslationResponseSchema = z.object({
+  requestId: UuidSchema,
+  provider: TranslationProviderSchema,
+  text: z.string().min(1).max(20000),
+  fallback: z.boolean(),
+  snapshot: TranslationProvidersSchema,
+}).strict();
+type TranslationResponse = z.infer<typeof TranslationResponseSchema>;
+
 export const MAX_ARCHIVE_CHUNK_BYTES = 512 * 1024;
 export const MAX_ARCHIVE_TOTAL_BYTES = 64 * 1024 * 1024;
 
@@ -306,6 +351,14 @@ export type AndroidRelinkBookResponse = z.infer<typeof AndroidRelinkBookResponse
 export type LeafBridgeResult<T> = { ok: true; value: T } | { ok: false; error: SafeError };
 
 export interface LeafBridgePlugin {
+  listTranslationProviders(request?: Record<string, never>): Promise<unknown>;
+  saveTranslationAccount(request: unknown): Promise<unknown>;
+  removeTranslationAccount(request: unknown): Promise<unknown>;
+  checkTranslationProvider(request: unknown): Promise<unknown>;
+  chooseTranslationProvider(request: unknown): Promise<unknown>;
+  translateSelection(request: unknown): Promise<unknown>;
+  cancelTranslation(request: unknown): Promise<unknown>;
+  copyTranslation(request: unknown): Promise<unknown>;
   getLaunchState(request?: Record<string, never>): Promise<unknown>;
   listLibrary(request?: Record<string, never>): Promise<unknown>;
   getBookDetails(request: unknown): Promise<unknown>;
@@ -331,6 +384,14 @@ export interface LeafBridgePlugin {
 }
 
 export interface LeafAndroidBridge {
+  listTranslationProviders(): Promise<LeafBridgeResult<TranslationProvidersSnapshot>>;
+  saveTranslationAccount(request: TranslationAccountRequest): Promise<LeafBridgeResult<TranslationProvidersSnapshot>>;
+  removeTranslationAccount(provider: TranslationProvider): Promise<LeafBridgeResult<TranslationProvidersSnapshot>>;
+  checkTranslationProvider(provider: TranslationProvider): Promise<LeafBridgeResult<TranslationProvidersSnapshot>>;
+  chooseTranslationProvider(provider: TranslationProvider): Promise<LeafBridgeResult<TranslationProvidersSnapshot>>;
+  translateSelection(request: TranslationRequestKey & { text: string }): Promise<LeafBridgeResult<TranslationResponse>>;
+  cancelTranslation(request: TranslationRequestKey): Promise<LeafBridgeResult<Record<string, never>>>;
+  copyTranslation(request: TranslationRequestKey): Promise<LeafBridgeResult<Record<string, never>>>;
   getLaunchState(): Promise<LeafBridgeResult<AndroidLaunchState>>;
   listLibrary(): Promise<LeafBridgeResult<AndroidLibraryBook[]>>;
   getBookDetails(request: { bookId: string }): Promise<LeafBridgeResult<AndroidLibraryBook>>;
@@ -505,6 +566,30 @@ export async function loadSessionArchiveBytes(
 
 export function createLeafAndroidBridge(rawPlugin?: unknown): LeafAndroidBridge {
   return {
+    listTranslationProviders() {
+      return callPlugin(rawPlugin, "listTranslationProviders", EmptyRequestSchema, TranslationProvidersSchema, {});
+    },
+    saveTranslationAccount(request) {
+      return callPlugin(rawPlugin, "saveTranslationAccount", TranslationAccountSchema, TranslationProvidersSchema, request);
+    },
+    removeTranslationAccount(provider) {
+      return callPlugin(rawPlugin, "removeTranslationAccount", TranslationProviderRequestSchema, TranslationProvidersSchema, { provider });
+    },
+    checkTranslationProvider(provider) {
+      return callPlugin(rawPlugin, "checkTranslationProvider", TranslationProviderRequestSchema, TranslationProvidersSchema, { provider });
+    },
+    chooseTranslationProvider(provider) {
+      return callPlugin(rawPlugin, "chooseTranslationProvider", TranslationProviderRequestSchema, TranslationProvidersSchema, { provider });
+    },
+    translateSelection(request) {
+      return callPlugin(rawPlugin, "translateSelection", TranslationRequestSchema, TranslationResponseSchema, request);
+    },
+    cancelTranslation(request) {
+      return callPlugin(rawPlugin, "cancelTranslation", TranslationRequestKeySchema, EmptyRequestSchema, request);
+    },
+    copyTranslation(request) {
+      return callPlugin(rawPlugin, "copyTranslation", TranslationRequestKeySchema, EmptyRequestSchema, request);
+    },
     getLaunchState() {
       return callPlugin(rawPlugin, "getLaunchState", EmptyRequestSchema, AndroidLaunchStateSchema, {});
     },

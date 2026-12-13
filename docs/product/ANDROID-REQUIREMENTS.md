@@ -77,7 +77,7 @@ Preserve German-to-English selected-text translation and the desktop provider be
 - Preserve provider-specific manual checks, quota explanations, exhaustion persistence and recovery. Do not perform background availability checks or assume all allowances reset monthly. See the [cloud setup guide](CLOUD-TRANSLATION-SETUP.md) for provider setup and checks.
 - Retain the desktop selection limit and friendly loading/error/retry behavior. Show bounded plain-text results in an **expandable bottom sheet with Copy**, keeping the selected source passage accessible.
 - Never persist or log selection text, translation text or raw responses. Translation history is outside the scope.
-- Cancel invalidated requests and discard late results after selection, account, provider, book or session changes. The final policy for a brief app switch/screen lock remains open; backgrounding alone has not been assigned a request-cancellation or transient-result-retention rule.
+- Cancel invalidated requests and discard late results after selection, account, provider, book or session changes. Cancel in-flight translation when the app pauses, including app switches and screen locks. Resubmission requires an explicit Retry.
 
 ## Deferred work
 
@@ -89,7 +89,6 @@ The other [desktop MVP exclusions](PRODUCT.md#12-mvp-boundaries), such as bookma
 
 ## Open product and design details
 
-- **Brief translation interruptions:** confirm whether selection and completed results remain in memory after an app switch/screen lock, and whether an unfinished request is cancelled with explicit Retry or allowed to complete. The discussion favored retaining transient context but did not resolve the final request policy. Do not infer permission for background translation or persist translation history.
 - **Android frontend details:** refine mobile control placement, post-Share navigation and initial defaults for the optional reading conveniences as those stories are implemented.
 - **Personal updates:** decide manual APK updates versus an explicit in-app check/download flow before release.
 - **Future Bluetooth work:** device combinations, initiation, conflict handling and credential transfer remain deferred decisions, not blockers for the initial reader.
