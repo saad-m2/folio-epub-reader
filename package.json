@@ -11,8 +11,8 @@
   "scripts": {
     "build": "tsc -p tsconfig.main.json && vite build",
     "check": "tsc --noEmit -p tsconfig.json && tsc --noEmit -p tsconfig.main.json",
-    "test": "vitest run",
-    "test:watch": "vitest",
+    "test": "pnpm generate:proof-fixture && vitest run",
+    "test:watch": "pnpm generate:proof-fixture && vitest",
     "generate:proof-fixture": "node scripts/generate-proof-fixture.cjs",
     "start": "pnpm generate:proof-fixture && pnpm build && electron .",
     "make": "pnpm generate:proof-fixture && pnpm build && electron-forge make",
