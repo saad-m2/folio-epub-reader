@@ -45,7 +45,7 @@ Mode and page-layout switching aim to retain the same logical passage through th
 
 ## Optional services and delivery
 
-The current product name is Leaf, formerly Folio. Runtime and Windows product display names use Leaf. Legacy package/executable/Squirrel identifiers, the Windows EPUB Reader data path, and the configured GitHub release repository are retained for compatibility; see [release naming](../release/UPDATES.md#product-name-and-upgrade-compatibility).
+Leaf is the product name shown by the app and Windows. Legacy package/executable/Squirrel identifiers, the Windows EPUB Reader data path, and the configured GitHub release repository are retained for compatibility; see [release naming](../release/UPDATES.md#product-name-and-upgrade-compatibility).
 
 The [local translation decision](decisions/LOCAL-TRANSLATION.md) defines fixed loopback Ollama access, explicit Load/Unload, session-bound selected-text translation, cancellation, and temporary plain-text results. The font manager bundles Liberation Sans and offers pinned Atkinson Hyperlegible and Source Serif 4 downloads with integrity checks and offline cache use.
 

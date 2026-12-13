@@ -9,9 +9,9 @@ module.exports = {
     arch: "x64",
     platform: "win32",
     executableName: "WindowsEpubReader",
-    appCopyright: "Copyright (c) 2025 Windows EPUB Reader contributors",
+    appCopyright: "Copyright (c) 2025 Leaf contributors",
     win32metadata: {
-      CompanyName: "Windows EPUB Reader contributors",
+      CompanyName: "Leaf contributors",
       FileDescription: "Leaf EPUB reader",
       OriginalFilename: "WindowsEpubReader.exe",
       ProductName: "Leaf",
