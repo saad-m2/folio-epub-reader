@@ -118,7 +118,7 @@ Run from the repository root:
 
 ## Milestone checkpoints
 
-Commit and push each verified milestone to its GitHub development branch. Before pushing, review the staged source and documentation, exclude generated evidence and private data, and verify the remote branch points to the intended commit. Record the checks and open gates in the relevant evidence ledger. Follow the release workflow and owner approval gates for merges and release publication.
+Commit each meaningful change as soon as its relevant checks pass, even for small fixes. Push each commit promptly to the working GitHub branch once it is ready to share. Keep related edits together and use commit messages that explain what changed. Before pushing, review the staged source and documentation, exclude generated evidence and private data, and verify the remote branch points to the intended commit. Record the checks and open gates in the relevant evidence ledger. Follow the release workflow and owner approval gates for merges and release publication.
 
 ## Choose checks for the change
 
