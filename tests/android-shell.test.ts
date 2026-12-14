@@ -688,6 +688,10 @@ describe("Android shell (A07)", () => {
 
     // 48px menu target
     expect(css).toMatch(/\.book-more-btn\s*\{[\s\S]*?min-width:\s*48px;[\s\S]*?min-height:\s*48px;[\s\S]*?\}/);
+
+    // Safe-area top inset and symmetric topbar vertical spacing
+    expect(css).toContain("--safe-top: max(env(safe-area-inset-top, 0px), var(--safe-area-inset-top, 0px))");
+    expect(css).toMatch(/\.topbar\s*\{[\s\S]*?padding-top:\s*calc\(18px \+ var\(--safe-top\)\);[\s\S]*?padding-bottom:\s*18px;[\s\S]*?\}/);
   });
 });
 

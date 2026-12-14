@@ -2,6 +2,12 @@
   "appId": "org.leafreader.android",
   "appName": "Leaf",
   "webDir": "web",
+  "plugins": {
+    "SystemBars": {
+      "initialViewportFitValueHint": "cover",
+      "style": "DARK"
+    }
+  },
   "android": {
     "loggingBehavior": "none",
     "useLegacyBridge": false,
