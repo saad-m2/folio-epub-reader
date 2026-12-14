@@ -324,6 +324,7 @@ function makeFakeAdapter(initial: ReaderSnapshotLike = makeSnapshot()): {
     open: [],
     close: [],
     goTo: [],
+    goToProgress: [],
     setMode: [],
     setPageLayout: [],
     applyAppearance: [],
@@ -349,6 +350,16 @@ function makeFakeAdapter(initial: ReaderSnapshotLike = makeSnapshot()): {
         label: location.navId === "c1-sub" ? "Opening Scene" : location.href,
         progress: 0.25,
         overallProgress: 0.35,
+      };
+      listener?.(snapshot);
+      return snapshot;
+    },
+    async goToProgress(fraction) {
+      calls.goToProgress.push(fraction);
+      snapshot = {
+        ...snapshot,
+        progress: fraction,
+        overallProgress: fraction,
       };
       listener?.(snapshot);
       return snapshot;
@@ -680,21 +691,45 @@ describe("android reader (A10)", () => {
     expect(container.querySelector(".reader-floating-topbar")?.getAttribute("data-chrome-visible")).toBe("false");
     expect(text(container.querySelector('[data-testid="reader-status-label"]'))).toBe("Chapter 1");
 
-    // Blank center tap reveals quiet Reader top and bottom bars.
+    // Blank center tap reveals Lithium-style icon-only top bar and bottom progress scrubber (never Previous/Next buttons).
     await act(async () => {
       adapter.emitInteraction({ kind: "reader-click", zone: "center" });
     });
     expect(container.querySelector(".reader-floating-topbar")?.getAttribute("data-chrome-visible")).toBe("true");
     expect(container.querySelector(".reader-floating-bottombar")?.getAttribute("data-chrome-visible")).toBe("true");
     expect(container.querySelector('button[aria-label="Previous page"]')).toBeNull();
+    expect(container.querySelector('button[aria-label="Next page"]')).toBeNull();
 
-    // Open nested TOC sheet, check active state + depth, navigate to #inner fragment, verify focus restore.
-    const contentsBtn = byText(container, "button", "Contents") as HTMLButtonElement;
+    // Top bar uses icon-only buttons without text labels for Contents and Reader settings.
+    const contentsBtn = container.querySelector('button[data-testid="reader-toc-trigger"]') as HTMLButtonElement;
+    const settingsBtn = container.querySelector('button[data-testid="reader-settings-trigger"]') as HTMLButtonElement;
+    expect(contentsBtn).not.toBeNull();
+    expect(settingsBtn).not.toBeNull();
+    expect(contentsBtn.getAttribute("aria-label")).toBe("Contents");
+    expect(settingsBtn.getAttribute("aria-label")).toBe("Reader settings");
+    expect(text(contentsBtn)).toBe("");
+    expect(text(settingsBtn)).toBe("");
+
+    // Bottom bar provides an interactive progress scrubber.
+    const scrubber = container.querySelector('input.reader-scrubber[type="range"]') as HTMLInputElement;
+    expect(scrubber).not.toBeNull();
+    const nativeInputValue = Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, "value");
+    await act(async () => {
+      nativeInputValue?.set?.call(scrubber, "65");
+      scrubber.dispatchEvent(new Event("change", { bubbles: true }));
+    });
+    await flushMicrotasks();
+    expect(adapter.calls.goToProgress).toContain(0.65);
+
+    // Open nested TOC sheet (no visible title heading), check active state + depth, navigate to #inner fragment, auto-hide chrome.
     contentsBtn.focus();
     await act(async () => {
       contentsBtn.click();
     });
-    expect(container.querySelector('#reader-toc-sheet[role="dialog"][aria-modal="true"]')).not.toBeNull();
+    const tocSheet = container.querySelector('#reader-toc-sheet[role="dialog"][aria-modal="true"]') as HTMLElement;
+    expect(tocSheet).not.toBeNull();
+    expect(tocSheet.getAttribute("aria-label")).toBe("Table of contents");
+    expect(tocSheet.querySelector(".reader-sheet-title")).toBeNull();
     expect(byText(container, "button", "Chapter 1").getAttribute("aria-current")).toBe("location");
     const subItemBtn = byText(container, "button", "Opening Scene");
     expect(subItemBtn.getAttribute("data-depth")).toBe("1");
@@ -708,10 +743,12 @@ describe("android reader (A10)", () => {
     await flushMicrotasks();
     expect(adapter.calls.goTo[0]).toEqual({ href: "chapter-1.xhtml#inner", navId: "c1-sub" });
     expect(container.querySelector("#reader-toc-sheet")).toBeNull();
-    expect(document.activeElement).toBe(contentsBtn);
+    expect(container.querySelector(".reader-floating-topbar")?.getAttribute("data-chrome-visible")).toBe("false");
 
-    // Open Reader settings sheet, enable Page-by-page + Two pages + Sepia, verify narrow fallback note.
-    const settingsBtn = byText(container, "button", "Reader settings") as HTMLButtonElement;
+    // Re-open chrome, open Reader settings via icon button, enable Page-by-page + Two pages + Sepia, verify narrow fallback note.
+    await act(async () => {
+      adapter.emitInteraction({ kind: "reader-click", zone: "center" });
+    });
     settingsBtn.focus();
     await act(async () => {
       settingsBtn.click();
@@ -741,9 +778,9 @@ describe("android reader (A10)", () => {
     expect(bridge.saveSettingsCalls.at(-1)?.appearance?.theme).toBe("sepia");
     expect(adapter.calls.applyAppearance.at(-1)?.[0]?.theme).toBe("sepia");
 
-    // Close settings and verify paginated edge taps + Previous/Next buttons work.
+    // Close settings via Close icon button -> restores focus; NO Previous/Next buttons in paginated mode!
     await act(async () => {
-      byText(container, "button", "Close").click();
+      (container.querySelector('#reader-settings-sheet button[aria-label="Close"]') as HTMLButtonElement).click();
     });
     await act(async () => {
       vi.advanceTimersByTime(10);
@@ -751,15 +788,24 @@ describe("android reader (A10)", () => {
     expect(container.querySelector("#reader-settings-sheet")).toBeNull();
     expect(document.activeElement).toBe(settingsBtn);
 
-    expect(container.querySelector('button[aria-label="Next page"]')).not.toBeNull();
+    expect(container.querySelector('button[aria-label="Previous page"]')).toBeNull();
+    expect(container.querySelector('button[aria-label="Next page"]')).toBeNull();
+
+    // Paginated edge taps and horizontal swipes turn pages cleanly without visible buttons.
     await act(async () => {
       adapter.emitInteraction({ kind: "reader-click", zone: "right" });
     });
     await act(async () => {
       adapter.emitInteraction({ kind: "reader-click", zone: "left" });
     });
-    expect(adapter.calls.next.length).toBe(1);
-    expect(adapter.calls.previous.length).toBe(1);
+    await act(async () => {
+      adapter.emitInteraction({ kind: "swipe", direction: "next" });
+    });
+    await act(async () => {
+      adapter.emitInteraction({ kind: "swipe", direction: "previous" });
+    });
+    expect(adapter.calls.next.length).toBe(2);
+    expect(adapter.calls.previous.length).toBe(2);
 
     // Resize from narrow phone (390px) to tablet width (900px): two-page spread activates automatically!
     Object.defineProperty(window, "innerWidth", { value: 900, writable: true, configurable: true });
@@ -789,7 +835,7 @@ describe("android reader (A10)", () => {
       adapter.emitInteraction({ kind: "reader-click", zone: "center" });
     });
     await act(async () => {
-      byText(container, "button", "Contents").click();
+      (container.querySelector('button[data-testid="reader-toc-trigger"]') as HTMLButtonElement).click();
     });
     expect(container.textContent).toContain("doesn't include a table of contents");
   });
@@ -856,7 +902,7 @@ describe("android reader (A10)", () => {
       adapter.emitInteraction({ kind: "reader-click", zone: "center" });
     });
     await act(async () => {
-      byText(container, "button", "Reader settings").click();
+      (container.querySelector('button[data-testid="reader-settings-trigger"]') as HTMLButtonElement).click();
     });
     expect(container.querySelector('#reader-settings-sheet[role="dialog"]')).not.toBeNull();
 

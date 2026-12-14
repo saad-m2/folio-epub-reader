@@ -26,11 +26,13 @@ import {
 import { AndroidAppearancePanel } from "./AndroidAppearancePanel";
 import { AndroidTranslationProviderSelect, AndroidTranslationResult } from "./AndroidTranslationPanel";
 import { useReaderTranslation } from "./use-reader-translation";
+import { appearanceColors } from "../../../src/renderer/appearance";
 
 export interface ReaderAdapterLike {
   open(input: { archiveBytes: ArrayBuffer; mode: ReaderMode; pageLayout?: PageLayout; appearance: Appearance; initialLocation?: ReaderLocation }): Promise<ReaderSnapshot>;
   close(): Promise<void>;
   goTo(location: ReaderLocation): Promise<ReaderSnapshot>;
+  goToProgress?(fraction: number): Promise<ReaderSnapshot>;
   setMode(mode: ReaderMode, appearance: Appearance, pageLayout?: PageLayout): Promise<ReaderSnapshot>;
   setPageLayout(pageLayout: PageLayout, appearance: Appearance): Promise<ReaderSnapshot>;
   applyAppearance(appearance: Appearance): Promise<ReaderSnapshot>;
@@ -173,6 +175,12 @@ export function AndroidReaderView(props: AndroidReaderViewProps): JSX.Element {
   const [viewportWidth, setViewportWidth] = useState<number>(typeof window !== "undefined" ? window.innerWidth : 390);
   const [localSettings, setLocalSettings] = useState<NormalizedReaderSettings>(() => normalizeReaderSettings(settings));
   const [marginClamped, setMarginClamped] = useState(false);
+  const [scrubDraft, setScrubDraft] = useState<number | null>(null);
+  const [systemDark, setSystemDark] = useState<boolean>(
+    typeof window !== "undefined" && typeof window.matchMedia === "function"
+      ? window.matchMedia("(prefers-color-scheme: dark)").matches
+      : true,
+  );
 
   const stageRef = useRef<HTMLDivElement | null>(null);
   const translateButtonRef = useRef<HTMLButtonElement | null>(null);
@@ -286,7 +294,13 @@ export function AndroidReaderView(props: AndroidReaderViewProps): JSX.Element {
     const host = stageRef.current;
     const adapter = adapterFactory
       ? adapterFactory(host!)
-      : new ReaderAdapter(host!, { reflowPolicy: "preserve-passage", hideScrollbars: true, paginatedPageMargins: true, fontProvider });
+      : new ReaderAdapter(host!, {
+        reflowPolicy: "preserve-passage",
+        hideScrollbars: true,
+        paginatedPageMargins: true,
+        touchNavigation: true,
+        fontProvider,
+      });
     adapterRef.current = adapter;
     openingRef.current = true;
     setIsLoading(true);
@@ -356,6 +370,13 @@ export function AndroidReaderView(props: AndroidReaderViewProps): JSX.Element {
         dismissTranslation();
         return;
       }
+      if (interaction.kind === "swipe") {
+        if (settingsRef.current.mode === "paginated") {
+          if (interaction.direction === "next") { void adapter.next(); return; }
+          if (interaction.direction === "previous") { void adapter.previous(); return; }
+        }
+        return;
+      }
       if (interaction.kind === "reader-click") {
         if (settingsRef.current.mode === "paginated") {
           if (interaction.zone === "left") { void adapter.previous(); return; }
@@ -417,10 +438,11 @@ export function AndroidReaderView(props: AndroidReaderViewProps): JSX.Element {
 
   // System theme change
   useEffect(() => {
-    if ((localSettings.appearance ?? DEFAULT_ANDROID_APPEARANCE).theme !== "system") return;
     const mql = window.matchMedia?.("(prefers-color-scheme: dark)");
     if (!mql) return;
     const onChange = () => {
+      setSystemDark(mql.matches);
+      if ((settingsRef.current.appearance ?? DEFAULT_ANDROID_APPEARANCE).theme !== "system") return;
       const adapter = adapterRef.current;
       if (!adapter || isLoading) return;
       const width = stageRef.current?.clientWidth || window.innerWidth;
@@ -434,7 +456,7 @@ export function AndroidReaderView(props: AndroidReaderViewProps): JSX.Element {
     };
     mql.addEventListener?.("change", onChange);
     return () => mql.removeEventListener?.("change", onChange);
-  }, [isLoading, localSettings.appearance?.theme]);
+  }, [isLoading]);
 
   // Resize/orientation observer
   useEffect(() => {
@@ -591,7 +613,23 @@ export function AndroidReaderView(props: AndroidReaderViewProps): JSX.Element {
   }, [bridge, error, isLoading, onSettingsChange]);
 
   const status = computeReaderStatus(snapshot, book.title, session.progress);
+  const overallPercent = Math.round(Math.max(0, Math.min(1, snapshot?.overallProgress ?? session.progress ?? 0)) * 100);
+  const scrubberPercent = scrubDraft ?? overallPercent;
+  const stageColors = useMemo(
+    () => appearanceColors(localSettings.appearance ?? DEFAULT_ANDROID_APPEARANCE, systemDark),
+    [localSettings.appearance, systemDark],
+  );
   const showChrome = chromeVisible || isLoading || Boolean(error) || activeSheet !== null;
+
+  const commitScrub = useCallback((percent: number) => {
+    const clamped = Math.max(0, Math.min(100, Math.round(percent)));
+    setScrubDraft(null);
+    const adapter = adapterRef.current;
+    if (!adapter || isLoading || error) return;
+    if (typeof adapter.goToProgress === "function") {
+      void adapter.goToProgress(clamped / 100);
+    }
+  }, [error, isLoading]);
 
   useEffect(() => {
     const active = document.activeElement as HTMLElement | null;
@@ -612,7 +650,14 @@ export function AndroidReaderView(props: AndroidReaderViewProps): JSX.Element {
   const canUseDouble = viewportWidth >= SPREAD_BREAKPOINT_PX;
 
   return (
-    <section className="reader-view" data-reader-active="true" data-reading-mode={localSettings.mode} data-effective-layout={effectiveLayout} aria-label={book.title}>
+    <section
+      className="reader-view"
+      data-reader-active="true"
+      data-reading-mode={localSettings.mode}
+      data-effective-layout={effectiveLayout}
+      aria-label={book.title}
+      style={{ backgroundColor: stageColors.background }}
+    >
       <div className="reader-stage-wrap">
         <div className="reader-stage" ref={stageRef} role="region" aria-label="Book content" tabIndex={-1} />
         {isLoading ? (
@@ -633,37 +678,49 @@ export function AndroidReaderView(props: AndroidReaderViewProps): JSX.Element {
       </div>
 
       <header ref={topbarRef} className="reader-floating-topbar" data-chrome-visible={showChrome ? "true" : "false"} aria-hidden={!showChrome}>
-        <button type="button" className="reader-chrome-btn reader-back-btn" onClick={onExit} aria-label={`Back to ${browseLabel}`}>
-          <svg className="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M15 5 8 12l7 7" /></svg>
-          <span className="reader-back-label">Back to {browseLabel}</span>
+        <button type="button" className="reader-icon-btn reader-back-btn" onClick={onExit} aria-label={`Back to ${browseLabel}`}>
+          <svg className="ico" viewBox="0 0 24 24" aria-hidden="true">
+            <path d="M19 12H5" />
+            <path d="m11 6-6 6 6 6" />
+          </svg>
         </button>
         <div className="reader-chrome-title-wrap">
-          <p className="reader-kicker">Reading</p>
           <h2 id="reader-book-title" className="reader-chrome-title">{book.title}</h2>
         </div>
         <div className="reader-chrome-actions">
           <button
             ref={tocTriggerRef}
             type="button"
-            className="reader-chrome-btn"
+            className={["reader-icon-btn", activeSheet === "toc" ? "active" : ""].filter(Boolean).join(" ")}
+            aria-label="Contents"
             aria-haspopup="dialog"
             aria-expanded={activeSheet === "toc"}
             aria-controls="reader-toc-sheet"
+            data-testid="reader-toc-trigger"
             onClick={() => { setChromeVisible(true); setActiveSheet((v) => (v === "toc" ? null : "toc")); }}
           >
-            Contents
+            <svg className="ico" viewBox="0 0 24 24" aria-hidden="true">
+              <path d="M9 6h11M9 12h11M9 18h11" />
+              <circle cx="4.5" cy="6" r="1.2" fill="currentColor" stroke="none" />
+              <circle cx="4.5" cy="12" r="1.2" fill="currentColor" stroke="none" />
+              <circle cx="4.5" cy="18" r="1.2" fill="currentColor" stroke="none" />
+            </svg>
           </button>
           <button
             ref={settingsTriggerRef}
             type="button"
-            className="reader-chrome-btn"
+            className={["reader-icon-btn", activeSheet === "settings" ? "active" : ""].filter(Boolean).join(" ")}
+            aria-label="Reader settings"
             aria-haspopup="dialog"
             aria-expanded={activeSheet === "settings"}
             aria-controls="reader-settings-sheet"
-            onClick={() => { setChromeVisible(true); setActiveSheet((v) => (v === "settings" ? null : "settings")); }}
             data-testid="reader-settings-trigger"
+            onClick={() => { setChromeVisible(true); setActiveSheet((v) => (v === "settings" ? null : "settings")); }}
           >
-            Reader settings
+            <svg className="ico" viewBox="0 0 24 24" aria-hidden="true">
+              <path d="M12 8.2a3.8 3.8 0 1 0 0 7.6 3.8 3.8 0 0 0 0-7.6Z" />
+              <path d="M4.5 12h2M17.5 12h2M12 4.5v2M12 17.5v2M6.7 6.7l1.4 1.4M15.9 15.9l1.4 1.4M17.3 6.7l-1.4 1.4M8.1 15.9l-1.4 1.4" />
+            </svg>
           </button>
         </div>
       </header>
@@ -671,14 +728,29 @@ export function AndroidReaderView(props: AndroidReaderViewProps): JSX.Element {
       <footer ref={bottombarRef} className="reader-floating-bottombar" data-chrome-visible={showChrome ? "true" : "false"} aria-hidden={!showChrome}>
         <div className="reader-status">
           <span className="reader-status-label" data-testid="reader-status-label">{status.label}</span>
-          <span className="reader-status-percent">{status.percent}%</span>
+          <span className="reader-status-percent" data-testid="reader-status-percent">{scrubberPercent}%</span>
         </div>
-        {localSettings.mode === "paginated" ? (
-          <div className="reader-page-controls">
-            <button type="button" className="reader-chrome-btn" onClick={() => { void adapterRef.current?.previous(); }} aria-label="Previous page">Previous</button>
-            <button type="button" className="reader-chrome-btn" onClick={() => { void adapterRef.current?.next(); }} aria-label="Next page">Next</button>
-          </div>
-        ) : <div className="reader-page-controls" aria-hidden="true" />}
+        <div className="reader-scrubber-row">
+          <input
+            type="range"
+            className="reader-scrubber"
+            min={0}
+            max={100}
+            step={1}
+            value={scrubberPercent}
+            aria-label="Reading progress"
+            aria-valuetext={`${scrubberPercent}%`}
+            style={{ "--scrub-pct": `${scrubberPercent}%` } as CSSProperties}
+            onInput={(event) => {
+              const nextVal = Number((event.target as HTMLInputElement).value);
+              setScrubDraft(nextVal);
+            }}
+            onChange={(event) => {
+              const nextVal = Number(event.target.value);
+              commitScrub(nextVal);
+            }}
+          />
+        </div>
       </footer>
 
       {activeSheet === null && !isLoading && !error ? (
@@ -713,15 +785,13 @@ export function AndroidReaderView(props: AndroidReaderViewProps): JSX.Element {
       ) : null}
 
       {activeSheet === "toc" ? (
-        <div className="reader-sheet-backdrop" onMouseDown={(e) => { if (e.target === e.currentTarget) closeSheet("toc"); }}>
-          <div className="reader-sheet" role="dialog" aria-modal="true" aria-labelledby="reader-toc-title" id="reader-toc-sheet" ref={tocDialogRef} tabIndex={-1}>
+        <div className="reader-sheet-backdrop" onMouseDown={(e) => { if (e.target === e.currentTarget) { closeSheet(null); setChromeVisible(false); } }}>
+          <div className="reader-sheet reader-toc-sheet" role="dialog" aria-modal="true" aria-label="Table of contents" id="reader-toc-sheet" ref={tocDialogRef} tabIndex={-1}>
             <div className="reader-sheet-handle" aria-hidden="true" />
-            <div className="reader-sheet-header">
-              <div>
-                <p className="reader-kicker">Contents</p>
-                <h3 id="reader-toc-title" className="reader-sheet-title">Table of contents</h3>
-              </div>
-              <button type="button" className="btn-ghost" onClick={() => closeSheet("toc")}>Close</button>
+            <div className="reader-sheet-header reader-toc-header">
+              <button type="button" className="reader-icon-btn reader-sheet-close" aria-label="Close" onClick={() => closeSheet("toc")}>
+                <svg className="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6 6 18" /></svg>
+              </button>
             </div>
             <div className="reader-sheet-body">
               {hasToc ? (
@@ -732,7 +802,9 @@ export function AndroidReaderView(props: AndroidReaderViewProps): JSX.Element {
                     const adapter = adapterRef.current;
                     if (!adapter) return;
                     void adapter.goTo({ href: item.href, navId: item.id });
-                    closeSheet("toc");
+                    closeSheet(null);
+                    setChromeVisible(false);
+                    stageRef.current?.focus();
                   }}
                 />
               ) : (
@@ -744,15 +816,14 @@ export function AndroidReaderView(props: AndroidReaderViewProps): JSX.Element {
       ) : null}
 
       {activeSheet === "settings" ? (
-        <div className="reader-sheet-backdrop" onMouseDown={(e) => { if (e.target === e.currentTarget) closeSheet("settings"); }}>
+        <div className="reader-sheet-backdrop" onMouseDown={(e) => { if (e.target === e.currentTarget) { closeSheet(null); setChromeVisible(false); } }}>
           <div className="reader-sheet" role="dialog" aria-modal="true" aria-labelledby="reader-settings-title" id="reader-settings-sheet" ref={settingsDialogRef} tabIndex={-1}>
             <div className="reader-sheet-handle" aria-hidden="true" />
             <div className="reader-sheet-header">
-              <div>
-                <p className="reader-kicker">Reader</p>
-                <h3 id="reader-settings-title" className="reader-sheet-title">Reader settings</h3>
-              </div>
-              <button type="button" className="btn-ghost" onClick={() => closeSheet("settings")}>Close</button>
+              <h3 id="reader-settings-title" className="reader-sheet-title">Reader settings</h3>
+              <button type="button" className="reader-icon-btn reader-sheet-close" aria-label="Close" onClick={() => closeSheet("settings")}>
+                <svg className="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6 6 18" /></svg>
+              </button>
             </div>
             <div className="reader-sheet-body reader-settings-body">
               <AndroidTranslationProviderSelect

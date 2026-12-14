@@ -244,7 +244,7 @@ describe("android appearance/fonts (A11)", () => {
     // Reader surface
     await act(async () => { byText(container, "button", "Home").click(); }); await flush();
     await act(async () => { (container.querySelector(".book-card-open") as HTMLButtonElement).click(); }); await flush();
-    await act(async () => { byText(container, "button", "Reader settings").click(); }); await flush();
+    await act(async () => { (container.querySelector('button[data-testid="reader-settings-trigger"]') as HTMLButtonElement).click(); }); await flush();
     for (const label of ["System", "Light", "Sepia", "Dark", "Custom"]) {
       const sheet = container.querySelector("#reader-settings-sheet");
       expect(Array.from(sheet!.querySelectorAll("button")).some((b) => b.textContent?.trim() === label)).toBe(true);
@@ -393,7 +393,7 @@ describe("android appearance/fonts (A11)", () => {
     await act(async () => { (container.querySelector(".book-card-open") as HTMLButtonElement).click(); }); await flush();
     expect(adapter.calls.open.length).toBeGreaterThan(0);
     expect(adapter.calls.open[0].appearance.margin).toBe(60);
-    await act(async () => { byText(container, "button", "Reader settings").click(); }); await flush();
+    await act(async () => { (container.querySelector('button[data-testid="reader-settings-trigger"]') as HTMLButtonElement).click(); }); await flush();
     expect(container.textContent).toContain("Saved 120px; narrowed automatically on this screen so text stays comfortable to read.");
 
     Object.defineProperty(window, "innerWidth", { value: 1100, writable: true, configurable: true });
