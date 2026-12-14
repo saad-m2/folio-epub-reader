@@ -892,4 +892,91 @@ describe("ReaderAdapter", () => {
     expect(noToc.overallProgress).toBeCloseTo(0.625, 3);
     await adapter2.close();
   });
+
+  it("supports touchNavigation taps on text, paginated horizontal swipes, selection clearing, and goToProgress", async () => {
+    const mockBook = createMockBook();
+    (mockBook.packaging as any).spine = [{}, {}, {}, {}];
+    const spineSections = [
+      { href: "ch1.xhtml", index: 0 },
+      { href: "ch2.xhtml", index: 1 },
+      { href: "ch3.xhtml", index: 2 },
+      { href: "ch4.xhtml", index: 3 },
+    ];
+    mockBook.spine.get = vi.fn((key: unknown) => {
+      if (typeof key === "number") return spineSections[key];
+      return spineSections.find((s) => s.href === key) ?? spineSections[0];
+    });
+    vi.doMock("epubjs", () => ({ default: vi.fn().mockReturnValue(mockBook) }));
+    const { ReaderAdapter } = await import("../src/renderer/reader-adapter");
+    const adapter = new ReaderAdapter(host, { touchNavigation: true });
+    const appearance = { theme: "light" as const, fontSize: 16, margin: 24, lineHeight: 1.5, paragraphSpacing: 0, fontFamily: "Georgia" };
+    await adapter.open({ archiveBytes: new ArrayBuffer(0), mode: "paginated", appearance });
+
+    const frame = document.createElement("iframe");
+    host.appendChild(frame);
+    const frameDoc = frame.contentDocument!;
+    frameDoc.body.innerHTML = "<p>Readable body text</p>";
+    const textNode = frameDoc.querySelector("p")!.firstChild!;
+    const caret = frameDoc.createRange();
+    caret.setStart(textNode, 0);
+    caret.collapse(true);
+    Object.defineProperty(frameDoc, "caretRangeFromPoint", { value: vi.fn(() => caret) });
+    vi.spyOn(frameDoc, "createRange").mockImplementation(() => ({
+      selectNodeContents: vi.fn(),
+      getClientRects: () => [{ left: 0, right: 400, top: 0, bottom: 100, width: 400, height: 100 } as DOMRect],
+    }) as unknown as Range);
+    vi.spyOn(host, "getBoundingClientRect").mockReturnValue({ left: 0, width: 400 } as DOMRect);
+    vi.spyOn(frame, "getBoundingClientRect").mockReturnValue({ left: 0, width: 400 } as DOMRect);
+    mockBook.renderTo().hooks.content.register.mock.calls[0][0]({ document: frameDoc, window: frame.contentWindow! });
+
+    const interactions = vi.fn();
+    adapter.subscribeInteraction(interactions);
+
+    // Tapping directly on text emits reader-click under touchNavigation (25% / 50% / 25% zones).
+    frameDoc.querySelector("p")!.dispatchEvent(new MouseEvent("click", { bubbles: true, clientX: 200, clientY: 50 }));
+    expect(interactions).toHaveBeenLastCalledWith({ kind: "reader-click", zone: "center" });
+    frameDoc.querySelector("p")!.dispatchEvent(new MouseEvent("click", { bubbles: true, clientX: 60, clientY: 50 }));
+    expect(interactions).toHaveBeenLastCalledWith({ kind: "reader-click", zone: "left" });
+    frameDoc.querySelector("p")!.dispatchEvent(new MouseEvent("click", { bubbles: true, clientX: 340, clientY: 50 }));
+    expect(interactions).toHaveBeenLastCalledWith({ kind: "reader-click", zone: "right" });
+    interactions.mockClear();
+
+    // Active selection: tapping clears selection without firing a page turn or chrome toggle.
+    const selection = frame.contentWindow!.getSelection()!;
+    Object.defineProperty(selection, "isCollapsed", { value: false, configurable: true });
+    const removeAllRanges = vi.spyOn(selection, "removeAllRanges");
+    frameDoc.querySelector("p")!.dispatchEvent(new MouseEvent("click", { bubbles: true, clientX: 200, clientY: 50 }));
+    expect(removeAllRanges).toHaveBeenCalled();
+    expect(interactions).not.toHaveBeenCalled();
+    Object.defineProperty(selection, "isCollapsed", { value: true, configurable: true });
+
+    // Horizontal swipe in paginated mode emits swipe next / previous and suppresses immediate ghost click.
+    const makeTouch = (type: string, x: number, y: number) => {
+      const ev = new Event(type, { bubbles: true }) as unknown as TouchEvent;
+      Object.defineProperty(ev, "touches", { value: type === "touchstart" ? [{ clientX: x, clientY: y }] : [] });
+      Object.defineProperty(ev, "changedTouches", { value: [{ clientX: x, clientY: y }] });
+      return ev;
+    };
+    frameDoc.dispatchEvent(makeTouch("touchstart", 300, 200));
+    frameDoc.dispatchEvent(makeTouch("touchend", 180, 208));
+    expect(interactions).toHaveBeenCalledExactlyOnceWith({ kind: "swipe", direction: "next" });
+    // Ghost click immediately after swipe is ignored.
+    frameDoc.querySelector("p")!.dispatchEvent(new MouseEvent("click", { bubbles: true, clientX: 180, clientY: 208 }));
+    expect(interactions).toHaveBeenCalledTimes(1);
+
+    // Swipe right goes previous.
+    frameDoc.dispatchEvent(makeTouch("touchstart", 100, 200));
+    frameDoc.dispatchEvent(makeTouch("touchend", 220, 195));
+    expect(interactions).toHaveBeenLastCalledWith({ kind: "swipe", direction: "previous" });
+
+    // goToProgress jumps to the corresponding spine section.
+    const displaySpy = mockBook.renderTo().display;
+    displaySpy.mockClear();
+    await adapter.goToProgress(0.75);
+    expect(displaySpy).toHaveBeenCalledWith("ch4.xhtml");
+    await adapter.goToProgress(0.3);
+    expect(displaySpy).toHaveBeenCalledWith("ch2.xhtml");
+
+    await adapter.close();
+  });
 });
