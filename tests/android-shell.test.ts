@@ -219,6 +219,15 @@ function makeBridge(overrides: Partial<LeafAndroidBridge> & {
     async relinkBook() {
       return { ok: true, value: { cancelled: true, item: null } };
     },
+    async getAppUpdateStatus() {
+      return { ok: true, value: { version: "0.1.3-alpha", state: "idle" as const } };
+    },
+    async checkAppUpdates() {
+      return { ok: true, value: { version: "0.1.3-alpha", state: "current" as const } };
+    },
+    async installAppUpdate() {
+      return { ok: true, value: { version: "0.1.3-alpha", state: "installing" as const } };
+    },
   };
 
   return Object.assign(base, overrides);
@@ -1398,5 +1407,45 @@ describe("Android shell (A09)", () => {
     expect(queryButtonByText(container, "Replace")).not.toBeNull();
     expect(queryButtonByText(container, "Cancel")).not.toBeNull();
     expect(queryButtonByText(container, "Add separately")).toBeNull();
+  });
+
+  it("checks for app updates automatically on launch, shows Home install banner when ready, and exposes App updates in Settings", async () => {
+    const installAppUpdate = vi.fn(async () => ({
+      ok: true as const,
+      value: { version: "0.1.3-alpha", state: "installing" as const, latestVersion: "0.1.4-alpha" },
+    }));
+    const checkAppUpdates = vi.fn(async () => ({
+      ok: true as const,
+      value: {
+        version: "0.1.3-alpha",
+        state: "ready" as const,
+        latestVersion: "0.1.4-alpha",
+        releaseNotes: "Faster page turning and cleaner chrome.",
+      },
+    }));
+    const bridge = makeBridge({
+      books: [],
+      checkAppUpdates,
+      installAppUpdate,
+      getAppUpdateStatus: async () => ({
+        ok: true as const,
+        value: { version: "0.1.3-alpha", state: "ready" as const, latestVersion: "0.1.4-alpha" },
+      }),
+    });
+    ({ container, root } = await renderApp(bridge));
+
+    expect(checkAppUpdates).toHaveBeenCalledTimes(1);
+    const banner = container.querySelector('[data-testid="home-update-banner"]');
+    expect(banner).not.toBeNull();
+    expect(text(banner)).toContain("Leaf 0.1.4-alpha is ready");
+
+    // Settings shows App updates panel with version badge, summary, and Install update button.
+    await act(async () => { (container.querySelector('button[data-nav="settings"]') as HTMLButtonElement).click(); });
+    expect(container.textContent).toContain("App updates");
+    expect(container.textContent).toContain("Version 0.1.3-alpha");
+    expect(container.textContent).toContain("Faster page turning and cleaner chrome.");
+
+    await act(async () => { getButtonByText(container, "Install update").click(); });
+    expect(installAppUpdate).toHaveBeenCalledTimes(1);
   });
 });

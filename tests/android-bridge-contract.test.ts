@@ -1409,4 +1409,43 @@ describe("android bridge contract (A10 archive chunks)", () => {
       error: { code: "UNAUTHORIZED", correlationId: "00000000-0000-4000-8000-000000000099" },
     });
   });
+
+  it("validates app update status responses and rejects unexpected leaked fields", async () => {
+    const plugin = makePlugin({
+      getAppUpdateStatus: vi.fn(async () => ({
+        ok: true,
+        value: { version: "0.1.3-alpha", state: "ready", latestVersion: "0.1.4-alpha", releaseNotes: "UI polish" },
+      })),
+      checkAppUpdates: vi.fn(async () => ({
+        ok: true,
+        value: { version: "0.1.3-alpha", state: "downloading", latestVersion: "0.1.4-alpha", downloadedBytes: 1024, totalBytes: 4096 },
+      })),
+      installAppUpdate: vi.fn(async () => ({
+        ok: true,
+        value: { version: "0.1.3-alpha", state: "installing", latestVersion: "0.1.4-alpha" },
+      })),
+    });
+    const bridge = createLeafAndroidBridge(plugin);
+
+    const status = await bridge.getAppUpdateStatus();
+    expect(status).toEqual({
+      ok: true,
+      value: { version: "0.1.3-alpha", state: "ready", latestVersion: "0.1.4-alpha", releaseNotes: "UI polish" },
+    });
+    const checking = await bridge.checkAppUpdates();
+    expect(checking.ok).toBe(true);
+    const installing = await bridge.installAppUpdate();
+    expect(installing.ok).toBe(true);
+
+    // Extra fields (like a raw APK path or URL) must be rejected fail-closed.
+    const leakingBridge = createLeafAndroidBridge(makePlugin({
+      getAppUpdateStatus: vi.fn(async () => ({
+        ok: true,
+        value: { version: "0.1.3-alpha", state: "ready", apkPath: "/data/cache/pending-update.apk" },
+      })),
+    }));
+    const leaked = await leakingBridge.getAppUpdateStatus();
+    expect(leaked.ok).toBe(false);
+    if (!leaked.ok) expect(leaked.error.code).toBe("SERVICE_UNAVAILABLE");
+  });
 });

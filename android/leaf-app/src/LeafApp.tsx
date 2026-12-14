@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type {
+  AndroidAppUpdateStatus,
   AndroidFontRecord,
   AndroidGuardStats,
   AndroidImportBatchResponse,
@@ -379,6 +380,33 @@ function BookCard({
   );
 }
 
+function formatUpdateStatusCopy(status: AndroidAppUpdateStatus | null): string {
+  if (!status) return "Checking update status…";
+  switch (status.state) {
+    case "idle":
+      return "Leaf checks GitHub Releases automatically and lets you install updates directly without losing your books or reading place.";
+    case "checking":
+      return "Checking for updates…";
+    case "downloading": {
+      if (status.totalBytes && status.totalBytes > 0 && typeof status.downloadedBytes === "number") {
+        const pct = Math.min(100, Math.max(0, Math.round((status.downloadedBytes / status.totalBytes) * 100)));
+        return `Downloading Leaf ${status.latestVersion ?? ""} (${pct}%)… You can keep reading.`.replace(/\s+/g, " ");
+      }
+      return `Downloading Leaf ${status.latestVersion ?? ""}… You can keep reading.`.replace(/\s+/g, " ");
+    }
+    case "ready":
+      return `Leaf ${status.latestVersion ?? "update"} is downloaded and verified. Tap Install update to upgrade in place.`;
+    case "permission_required":
+      return status.message ?? "Allow Leaf to install updates in Android settings, then tap Install update again.";
+    case "installing":
+      return status.message ?? "Confirm the Android update prompt to finish installing.";
+    case "current":
+      return "You are up to date.";
+    case "error":
+      return status.message ?? "Could not check for or download the update. Check your connection and try again.";
+  }
+}
+
 export function LeafApp({ bridge, onRegisterBackHandler, readerAdapterFactory }: LeafAppProps): JSX.Element {
   const [translationSnapshot, setTranslationSnapshot] = useState<TranslationProvidersSnapshot | null>(null);
   const [translationSettingsError, setTranslationSettingsError] = useState<string | null>(null);
@@ -422,6 +450,10 @@ export function LeafApp({ bridge, onRegisterBackHandler, readerAdapterFactory }:
   const [verifyResult, setVerifyResult] = useState<VerifyResult>({ message: "Not run.", state: "idle" });
   const [downloadingFontId, setDownloadingFontId] = useState<string | null>(null);
   const [fontError, setFontError] = useState<string | null>(null);
+  const [updateStatus, setUpdateStatus] = useState<AndroidAppUpdateStatus | null>(null);
+  const [updateBannerDismissed, setUpdateBannerDismissed] = useState(false);
+  const [updateBusy, setUpdateBusy] = useState(false);
+  const updatePollTimerRef = useRef<number | null>(null);
 
   const [coverUrls, setCoverUrls] = useState<Record<string, string | null | undefined>>({});
   const [importBanner, setImportBanner] = useState<ImportBanner>(null);
@@ -838,11 +870,84 @@ export function LeafApp({ bridge, onRegisterBackHandler, readerAdapterFactory }:
       await consumePendingImports();
       if (!mounted) return;
       await revalidateLibrary();
+      if (!mounted) return;
+      const updateRes = await bridge.checkAppUpdates();
+      if (mounted && updateRes.ok) {
+        setUpdateStatus(updateRes.value);
+      }
     })();
     return () => {
       mounted = false;
     };
-  }, [consumePendingImports, refreshAll, revalidateLibrary]);
+  }, [bridge, consumePendingImports, refreshAll, revalidateLibrary]);
+
+  useEffect(() => {
+    if (updatePollTimerRef.current !== null) {
+      window.clearTimeout(updatePollTimerRef.current);
+      updatePollTimerRef.current = null;
+    }
+    if (updateStatus?.state !== "checking" && updateStatus?.state !== "downloading") {
+      return;
+    }
+    let cancelled = false;
+    updatePollTimerRef.current = window.setTimeout(() => {
+      updatePollTimerRef.current = null;
+      void (async () => {
+        const res = await bridge.getAppUpdateStatus();
+        if (!cancelled && res.ok) {
+          setUpdateStatus(res.value);
+        }
+      })();
+    }, 1000);
+    return () => {
+      cancelled = true;
+      if (updatePollTimerRef.current !== null) {
+        window.clearTimeout(updatePollTimerRef.current);
+        updatePollTimerRef.current = null;
+      }
+    };
+  }, [bridge, updateStatus]);
+
+  useEffect(() => {
+    const refreshUpdateStatus = () => {
+      void (async () => {
+        const res = await bridge.getAppUpdateStatus();
+        if (res.ok) setUpdateStatus(res.value);
+      })();
+    };
+    const onVisibility = () => {
+      if (document.visibilityState === "visible") refreshUpdateStatus();
+    };
+    window.addEventListener("focus", refreshUpdateStatus);
+    document.addEventListener("visibilitychange", onVisibility);
+    return () => {
+      window.removeEventListener("focus", refreshUpdateStatus);
+      document.removeEventListener("visibilitychange", onVisibility);
+    };
+  }, [bridge]);
+
+  const onCheckUpdates = useCallback(async () => {
+    if (updateBusy) return;
+    setUpdateBusy(true);
+    setUpdateBannerDismissed(false);
+    try {
+      const res = await bridge.checkAppUpdates();
+      if (res.ok) setUpdateStatus(res.value);
+    } finally {
+      setUpdateBusy(false);
+    }
+  }, [bridge, updateBusy]);
+
+  const onInstallUpdate = useCallback(async () => {
+    if (updateBusy) return;
+    setUpdateBusy(true);
+    try {
+      const res = await bridge.installAppUpdate();
+      if (res.ok) setUpdateStatus(res.value);
+    } finally {
+      setUpdateBusy(false);
+    }
+  }, [bridge, updateBusy]);
 
   useEffect(() => {
     const onFocus = () => { void consumePendingImports(); };
@@ -1413,6 +1518,40 @@ export function LeafApp({ bridge, onRegisterBackHandler, readerAdapterFactory }:
             <div className="inline-error" role="status" aria-live="polite">{importNotice}</div>
           ) : null}
 
+          {!isActivelyReading && activeTab === "home" && !updateBannerDismissed
+            && (updateStatus?.state === "ready" || updateStatus?.state === "permission_required") ? (
+            <div className="update-banner" role="status" aria-live="polite" data-testid="home-update-banner">
+              <div className="update-banner-copy">
+                <p className="update-banner-title">
+                  {updateStatus.latestVersion ? `Leaf ${updateStatus.latestVersion} is ready` : "An update is ready"}
+                </p>
+                <p className="update-banner-sub">
+                  {updateStatus.state === "permission_required"
+                    ? "Allow installs from Leaf in Android settings, then tap Install update."
+                    : "Verified and ready to install in place."}
+                </p>
+              </div>
+              <div className="update-banner-actions">
+                <button
+                  type="button"
+                  className="btn-primary"
+                  disabled={updateBusy}
+                  onClick={() => { void onInstallUpdate(); }}
+                >
+                  Install update
+                </button>
+                <button
+                  type="button"
+                  className="btn-ghost"
+                  aria-label="Dismiss update banner"
+                  onClick={() => setUpdateBannerDismissed(true)}
+                >
+                  Later
+                </button>
+              </div>
+            </div>
+          ) : null}
+
           {!isActivelyReading && readerError ? (
             <div className="inline-error" role="status" aria-live="polite">{readerError}</div>
           ) : null}
@@ -1641,6 +1780,48 @@ export function LeafApp({ bridge, onRegisterBackHandler, readerAdapterFactory }:
                   </section>
                 );
               })()}
+              <section className="panel settings-panel" aria-labelledby="app-updates-title">
+                <div className="panel-heading update-panel-head">
+                  <div>
+                    <h2 id="app-updates-title" className="panel-title">App updates</h2>
+                    <p className="panel-note">Verified signed updates from GitHub Releases keep your library, reading positions, and preferences.</p>
+                  </div>
+                  <span className="update-version-badge">
+                    {updateStatus ? `Version ${updateStatus.version}` : "Android"}
+                  </span>
+                </div>
+                <p className="update-status-copy" aria-live="polite">{formatUpdateStatusCopy(updateStatus)}</p>
+                {updateStatus?.releaseNotes && (updateStatus.state === "ready" || updateStatus.state === "downloading" || updateStatus.state === "permission_required") ? (
+                  <p className="panel-note update-release-notes">{updateStatus.releaseNotes}</p>
+                ) : null}
+                <div className="update-panel-actions">
+                  {(!updateStatus || updateStatus.state === "idle" || updateStatus.state === "current" || updateStatus.state === "error") ? (
+                    <button
+                      type="button"
+                      className="btn-primary"
+                      disabled={updateBusy}
+                      onClick={() => { void onCheckUpdates(); }}
+                    >
+                      Check for updates
+                    </button>
+                  ) : null}
+                  {(updateStatus?.state === "checking" || updateStatus?.state === "downloading") ? (
+                    <button type="button" className="btn-primary" disabled aria-busy="true">
+                      {updateStatus.state === "checking" ? "Checking…" : "Downloading…"}
+                    </button>
+                  ) : null}
+                  {(updateStatus?.state === "ready" || updateStatus?.state === "permission_required" || updateStatus?.state === "installing") ? (
+                    <button
+                      type="button"
+                      className="btn-primary"
+                      disabled={updateBusy}
+                      onClick={() => { void onInstallUpdate(); }}
+                    >
+                      Install update
+                    </button>
+                  ) : null}
+                </div>
+              </section>
               <section className="panel settings-panel" aria-labelledby="diagnostics-title">
                 <div className="panel-heading diagnostics-heading">
                   <div>

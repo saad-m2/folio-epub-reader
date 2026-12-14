@@ -66,6 +66,31 @@ type TranslationResponse = z.infer<typeof TranslationResponseSchema>;
 export const MAX_ARCHIVE_CHUNK_BYTES = 512 * 1024;
 export const MAX_ARCHIVE_TOTAL_BYTES = 64 * 1024 * 1024;
 
+export const AndroidAppUpdateStateSchema = z.enum([
+  "idle",
+  "checking",
+  "downloading",
+  "ready",
+  "current",
+  "permission_required",
+  "installing",
+  "error",
+]);
+export type AndroidAppUpdateState = z.infer<typeof AndroidAppUpdateStateSchema>;
+
+export const AndroidAppUpdateStatusSchema = z
+  .object({
+    version: z.string().min(1).max(64),
+    state: AndroidAppUpdateStateSchema,
+    latestVersion: z.string().min(1).max(64).optional(),
+    releaseNotes: z.string().min(1).max(320).optional(),
+    downloadedBytes: z.number().int().nonnegative().optional(),
+    totalBytes: z.number().int().nonnegative().optional(),
+    message: z.string().min(1).max(320).optional(),
+  })
+  .strict();
+export type AndroidAppUpdateStatus = z.infer<typeof AndroidAppUpdateStatusSchema>;
+
 export const AndroidAvailabilitySchema = z.enum([
   "readable",
   "permission_lost",
@@ -381,9 +406,15 @@ export interface LeafBridgePlugin {
   prepareOpenBook(request: unknown): Promise<unknown>;
   relinkBook(request: unknown): Promise<unknown>;
   readSessionArchiveChunk(request: unknown): Promise<unknown>;
+  getAppUpdateStatus(request?: Record<string, never>): Promise<unknown>;
+  checkAppUpdates(request?: Record<string, never>): Promise<unknown>;
+  installAppUpdate(request?: Record<string, never>): Promise<unknown>;
 }
 
 export interface LeafAndroidBridge {
+  getAppUpdateStatus(): Promise<LeafBridgeResult<AndroidAppUpdateStatus>>;
+  checkAppUpdates(): Promise<LeafBridgeResult<AndroidAppUpdateStatus>>;
+  installAppUpdate(): Promise<LeafBridgeResult<AndroidAppUpdateStatus>>;
   listTranslationProviders(): Promise<LeafBridgeResult<TranslationProvidersSnapshot>>;
   saveTranslationAccount(request: TranslationAccountRequest): Promise<LeafBridgeResult<TranslationProvidersSnapshot>>;
   removeTranslationAccount(provider: TranslationProvider): Promise<LeafBridgeResult<TranslationProvidersSnapshot>>;
@@ -566,6 +597,15 @@ export async function loadSessionArchiveBytes(
 
 export function createLeafAndroidBridge(rawPlugin?: unknown): LeafAndroidBridge {
   return {
+    getAppUpdateStatus() {
+      return callPlugin(rawPlugin, "getAppUpdateStatus", EmptyRequestSchema, AndroidAppUpdateStatusSchema, {});
+    },
+    checkAppUpdates() {
+      return callPlugin(rawPlugin, "checkAppUpdates", EmptyRequestSchema, AndroidAppUpdateStatusSchema, {});
+    },
+    installAppUpdate() {
+      return callPlugin(rawPlugin, "installAppUpdate", EmptyRequestSchema, AndroidAppUpdateStatusSchema, {});
+    },
     listTranslationProviders() {
       return callPlugin(rawPlugin, "listTranslationProviders", EmptyRequestSchema, TranslationProvidersSchema, {});
     },
@@ -720,6 +760,8 @@ export function createLeafAndroidBridge(rawPlugin?: unknown): LeafAndroidBridge 
 }
 
 export const AndroidBridgeContract = {
+  AppUpdateStateSchema: AndroidAppUpdateStateSchema,
+  AppUpdateStatusSchema: AndroidAppUpdateStatusSchema,
   AvailabilitySchema: AndroidAvailabilitySchema,
   LibraryBookSchema: AndroidLibraryBookSchema,
   LaunchStateSchema: AndroidLaunchStateSchema,

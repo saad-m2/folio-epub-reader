@@ -1320,6 +1320,86 @@ code {
   padding: 6px 10px;
 }
 
+/* In-app update banner & settings card */
+.update-banner {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px 16px;
+  padding: 12px 14px;
+  margin-bottom: 16px;
+  border-radius: 12px;
+  border: 1px solid #455041;
+  background: var(--sage-soft);
+}
+.update-banner-copy {
+  min-width: 0;
+  flex: 1 1 200px;
+}
+.update-banner-title {
+  margin: 0;
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--sage);
+}
+.update-banner-sub {
+  margin: 2px 0 0;
+  font-size: 12px;
+  color: var(--text);
+  opacity: 0.88;
+}
+.update-banner-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  flex-shrink: 0;
+}
+.update-banner-actions .btn-primary {
+  min-height: 40px;
+  padding: 8px 14px;
+  font-size: 13px;
+}
+.update-banner-actions .btn-ghost {
+  min-height: 40px;
+  padding: 8px 10px;
+}
+.update-panel-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+.update-version-badge {
+  display: inline-flex;
+  align-items: center;
+  min-height: 28px;
+  padding: 4px 10px;
+  border-radius: 999px;
+  background: var(--sage-soft);
+  border: 1px solid #455041;
+  color: var(--sage);
+  font-size: 12px;
+  font-weight: 600;
+  white-space: nowrap;
+}
+.update-status-copy {
+  margin: 0 0 12px;
+  font-size: 14px;
+  line-height: 1.5;
+  color: var(--text);
+}
+.update-release-notes {
+  margin: 0 0 14px;
+}
+.update-panel-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+  align-items: center;
+}
+
 /* Import conflict / recovery */
 .import-conflict-details {
   margin: 0 0 16px;
