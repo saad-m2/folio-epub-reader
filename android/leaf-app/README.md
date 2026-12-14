@@ -5,7 +5,8 @@ The Android app includes the guarded EPUB import pipeline, source revalidation, 
 - `src/` + `web/`: Capacitor React 18 web bundle (typed bridge contract, charcoal-and-sage shell with unified Home/Library screen, Lithium-inspired full-viewport touch `AndroidReaderView` + `reader-layout` helpers, Settings, import/conflict/recovery/relink/cover flows)
 - `core-java/`: domain/storage contracts, guarded streaming EPUB validator, image bounds prober, import/conflict/recovery coordinator, and source revalidation/erasure coordinator
 - `android/`: Android host app (Capacitor WebView + typed bridge including chunked `readSessionArchiveChunk` delivery + dual-DB SQLite store + no-backup cover store + `ACTION_OPEN_DOCUMENT`/`ACTION_VIEW`/`ACTION_SEND` entry points + AndroidX `OnBackPressedCallback`)
-- `scripts/build-apk.ps1`: offline build + manifest verification
+- `scripts/build-apk.ps1`: offline debug build + manifest verification
+- `scripts/build-release-apk.ps1`: signed release APK build + `apksigner` / `aapt2` verification + `SHA256SUMS.txt` generation
 
 ## What this slice includes
 
@@ -16,7 +17,7 @@ The Android app includes the guarded EPUB import pipeline, source revalidation, 
   - app-private library DB: `databases/leaf_library.db` (`journal_mode=DELETE`, foreign keys on)
   - backup-excluded device URI bindings DB: `no_backup/leaf_device_bindings.db` (`journal_mode=DELETE`, foreign keys on), attached via `ATTACH DATABASE ... AS bindings` onto `libraryDb` so a single SQLite transaction atomically commits or rolls back both files via SQLite's master journal
 - Versioned schema migrations (`schema_migrations`, schema version 1)
-- Backup/transfer exclusions and manifest hardening (zero storage, media, or location permissions; `android.permission.INTERNET` declared strictly for native HTTPS pinned-host optional font downloads, while `LeafGuardedWebViewClient` continues to reject external WebView/network requests with HTTP `403`)
+- Backup/transfer exclusions and manifest hardening (zero storage, media, or location permissions; `android.permission.INTERNET` for native pinned-host font downloads, cloud translation, and GitHub Release updates; `android.permission.REQUEST_INSTALL_PACKAGES` + cache-scoped `FileProvider` strictly for verified in-app APK upgrades; `LeafGuardedWebViewClient` continues to reject external WebView/network requests with HTTP `403`)
 - Charcoal-and-sage responsive shell (`A07`): 2-tab navigation (**Home** and **Settings**, with no separate Library or Reader tabs), safe-area-aware topbar with symmetric vertical padding, phone sticky bottom navigation bar + Add book FAB (`<760dp`), tablet sticky `240px` side rail (`>=760dp`), wide 5-column book grid (`>=1120dp`), unified **Home** screen with a compact horizontal Continue reading banner above the persisted Library section (`All`, `Reading`, `To read`, `Finished` filters derived from progress), separate `48px` card action button opening an accessible focus-trapped Book details sheet with two-step confirmed removal, Settings with collapsible Host diagnostics, and Android hardware Back unwinding (`MainActivity` `OnBackPressedCallback` -> `window.__leafHandleBack`).
 - Three source-preserving EPUB entry points & guarded validation (`A08`):
   - **Add books inside Leaf** (`ACTION_OPEN_DOCUMENT`, multi-select), **Open with Leaf** (`ACTION_VIEW`, `content://`), and **Share to Leaf** (`ACTION_SEND`, `content://`, staying in Library with confirmation per owner decision).
@@ -112,8 +113,12 @@ Invalid values fail during Gradle configuration. Non-`none` values are rejected 
 - Gestures, links, and reading conveniences (A12 and A13) are follow-on slices.
 - The plugin returns safe bridge envelopes only; no document URIs or raw filesystem paths are exposed to web content.
 
+## In-app Android updates
+
+Leaf checks GitHub Releases (`android-v*`) automatically in the background on launch and on demand under **Settings → App updates**. When a newer signed release is published, Leaf downloads the APK over pinned HTTPS, verifies its SHA-256 digest and signing certificate against the currently installed app, and surfaces a 1-tap **Install update** action on **Home** and in **Settings**. On first upgrade, Android asks once to allow installs from Leaf; your library, reading positions, preferences, downloaded fonts, and translation credentials are preserved across upgrades.
+
 ## Personal Android prerelease
 
-The signed Android alpha is distributed separately from the Windows updater. Build the web bundle, assemble the Gradle release variant with the default fault mode, and sign the aligned APK with the dedicated Leaf Android release key. Verify the APK with the SDK `apksigner verify --print-certs` before uploading it. Keep the keystore and its password outside Git and back them up securely. Later APKs must use that same signing identity and a higher version code to upgrade in place.
+The signed Android alpha is distributed separately from the Windows updater. Run `powershell -ExecutionPolicy Bypass -File .\scripts\build-release-apk.ps1` from `android/leaf-app` to build the web bundle, assemble the Gradle release variant (`leafFaultInject=none`), align and sign the APK with the dedicated Leaf Android release key, verify with `apksigner verify --print-certs` and `aapt2`, and generate `SHA256SUMS.txt`. Keep the keystore and its password outside Git and back them up securely. Later APKs must use that same signing identity and a higher version code to upgrade in place.
 
 A debug installation uses a different signing key. Android requires removal of that debug installation before installing the signed alpha under the same application ID. Removing the debug app erases its Leaf library references, reading positions, settings, and downloaded fonts. Original EPUB files remain in their own locations.

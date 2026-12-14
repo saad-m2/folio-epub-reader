@@ -23,6 +23,9 @@ function makePlugin(overrides: Partial<LeafBridgePlugin> = {}): LeafBridgePlugin
     error: { code: "SERVICE_UNAVAILABLE", correlationId: SESSION_ID },
   });
   const base: LeafBridgePlugin = {
+    getAppUpdateStatus: vi.fn(async () => ({ ok: true, value: { version: "0.1.3-alpha", state: "idle" } })),
+    checkAppUpdates: vi.fn(async () => ({ ok: true, value: { version: "0.1.3-alpha", state: "current" } })),
+    installAppUpdate: vi.fn(async () => ({ ok: true, value: { version: "0.1.3-alpha", state: "installing" } })),
     listTranslationProviders: vi.fn(unavailable),
     saveTranslationAccount: vi.fn(unavailable),
     removeTranslationAccount: vi.fn(unavailable),
