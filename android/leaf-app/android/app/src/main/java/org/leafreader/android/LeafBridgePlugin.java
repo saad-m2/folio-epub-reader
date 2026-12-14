@@ -74,6 +74,7 @@ import org.leafreader.android.storage.AndroidCoverStore;
 import org.leafreader.android.storage.AndroidFontHttpsDownloader;
 import org.leafreader.android.storage.AndroidFontStore;
 import org.leafreader.android.storage.SqliteLeafStoreBackend;
+import org.leafreader.android.update.AndroidAppUpdater;
 
 @CapacitorPlugin(name = "LeafBridge")
 public class LeafBridgePlugin extends Plugin {
@@ -121,6 +122,7 @@ public class LeafBridgePlugin extends Plugin {
     private FontCatalogManager fontCatalogManager;
     private ExecutorService ioExecutor;
     private AndroidTranslationBridge translation;
+    private AndroidAppUpdater appUpdater;
 
     @Override
     public void load() {
@@ -135,12 +137,16 @@ public class LeafBridgePlugin extends Plugin {
             libraryService.reconcileRestoredRecords(System.currentTimeMillis());
             LeafLibraryService sessionOwner = libraryService;
             translation = new AndroidTranslationBridge(getContext(), id -> sessionOwner.getActiveSession(id).ok());
+            appUpdater = new AndroidAppUpdater(getContext());
         }
     }
 
     @Override
     protected void handleOnResume() {
         translation.resume();
+        if (appUpdater != null) {
+            appUpdater.onResume();
+        }
         super.handleOnResume();
     }
 
@@ -153,6 +159,9 @@ public class LeafBridgePlugin extends Plugin {
     @Override
     protected void handleOnDestroy() {
         translation.destroy();
+        if (appUpdater != null) {
+            appUpdater.destroy();
+        }
         ExecutorService executorToShutdown = null;
         closeAllCachedSessionFiles();
         synchronized (lock) {
@@ -185,6 +194,24 @@ public class LeafBridgePlugin extends Plugin {
             }
         }
         super.handleOnDestroy();
+    }
+
+    @PluginMethod
+    public void getAppUpdateStatus(PluginCall call) {
+        if (!authorize(call) || !requireEmptyRequest(call)) return;
+        resolveOk(call, appUpdater.getStatus());
+    }
+
+    @PluginMethod
+    public void checkAppUpdates(PluginCall call) {
+        if (!authorize(call) || !requireEmptyRequest(call)) return;
+        resolveOk(call, appUpdater.checkAndDownload());
+    }
+
+    @PluginMethod
+    public void installAppUpdate(PluginCall call) {
+        if (!authorize(call) || !requireEmptyRequest(call)) return;
+        resolveOk(call, appUpdater.installUpdate(getActivity()));
     }
 
     @PluginMethod
