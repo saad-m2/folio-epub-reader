@@ -52,3 +52,7 @@ if ($LASTEXITCODE -ne 0) {
 if ($LASTEXITCODE -ne 0) {
     throw "FontCatalogManagerTest failed with exit code $LASTEXITCODE"
 }
+& $java -cp $out org.leafreader.android.core.AndroidUpdatePolicyTest
+if ($LASTEXITCODE -ne 0) {
+    throw "AndroidUpdatePolicyTest failed with exit code $LASTEXITCODE"
+}
