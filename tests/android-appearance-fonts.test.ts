@@ -242,7 +242,7 @@ describe("android appearance/fonts (A11)", () => {
     expect(lastCustom?.appearance?.backgroundColor?.toLowerCase()).toBe('#123456');
 
     // Reader surface
-    await act(async () => { byText(container, "button", "Library").click(); }); await flush();
+    await act(async () => { byText(container, "button", "Home").click(); }); await flush();
     await act(async () => { (container.querySelector(".book-card-open") as HTMLButtonElement).click(); }); await flush();
     await act(async () => { byText(container, "button", "Reader settings").click(); }); await flush();
     for (const label of ["System", "Light", "Sepia", "Dark", "Custom"]) {

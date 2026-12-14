@@ -281,44 +281,31 @@ describe("Android shell (A07)", () => {
     vi.restoreAllMocks();
   });
 
-  it("cold launch opens Library, Reader shows pick-a-book state, and no sample/fixture books appear", async () => {
+  it("cold launch opens unified Home with only Home and Settings navigation and no separate Library or Reader tabs", async () => {
     const bridge = makeBridge({ books: [] });
     ({ container, root } = await renderApp(bridge));
 
-    const libraryNav = container.querySelector('button[data-nav="library"]');
-    expect(libraryNav?.getAttribute("aria-current")).toBe("page");
-    expect(text(container.querySelector(".page-title"))).toBe("Library");
+    const homeNav = container.querySelector('button[data-nav="home"]');
+    expect(homeNav?.getAttribute("aria-current")).toBe("page");
+    expect(text(container.querySelector(".page-title"))).toBe("Home");
+
+    // Only Home and Settings exist in navigation (no separate Library or Reader pages)
+    expect(container.querySelector('button[data-nav="library"]')).toBeNull();
+    expect(container.querySelector('button[data-nav="reader"]')).toBeNull();
+    expect(container.querySelector('button[data-nav="settings"]')).not.toBeNull();
+    expect(container.querySelectorAll('.bottom-nav button[data-nav]').length).toBe(2);
+    expect(container.querySelectorAll('.side-rail button[data-nav]').length).toBe(2);
 
     // No sample/fixture books
     expect(container.querySelectorAll(".book-card").length).toBe(0);
     expect(container.textContent).not.toContain("Dune");
     expect(container.textContent).not.toContain("Sample");
-
-    // Reader pick-a-book state
-    const readerNav = container.querySelector('button[data-nav="reader"]') as HTMLButtonElement;
-    await act(async () => {
-      readerNav.click();
-    });
-    expect(text(container.querySelector(".page-title"))).toBe("Reader");
-    expect(container.textContent).toContain("No book open");
-    expect(container.textContent).toContain("Choose a book from your library to start reading.");
-    expect(queryButtonByText(container, "Back to Library")).not.toBeNull();
   });
 
-  it("empty shelf: Home hides Continue reading and shows empty-shelf guidance + Add book; Library shows empty-shelf state", async () => {
+  it("empty shelf: Home hides Continue reading and Library filters and shows empty-shelf guidance + Add book", async () => {
     const bridge = makeBridge({ books: [] });
     ({ container, root } = await renderApp(bridge));
 
-    // Library empty shelf
-    expect(container.textContent).toContain("No books in Leaf yet");
-    expect(queryButtonByText(container, "Add book")).not.toBeNull();
-    expect(container.querySelector(".continue-card")).toBeNull();
-
-    // Home
-    const homeNav = container.querySelector('button[data-nav="home"]') as HTMLButtonElement;
-    await act(async () => {
-      homeNav.click();
-    });
     expect(text(container.querySelector(".page-title"))).toBe("Home");
     expect(container.querySelector(".continue-card")).toBeNull();
     expect(container.textContent).toContain("A quiet place for your books");
@@ -326,29 +313,22 @@ describe("Android shell (A07)", () => {
     expect(addButtons.length).toBeGreaterThan(0);
   });
 
-  it("1 in-progress book shows Continue reading hero with progress and actions; Library shows correct counts", async () => {
+  it("1 in-progress book shows compact Continue reading banner and Library filters/grid together on Home", async () => {
     const book = makeBook({ id: "11111111-1111-4111-8111-111111111111", title: "Dune", author: "Frank Herbert", progress: 0.42, lastOpenedAt: 2000 });
     const bridge = makeBridge({ books: [book] });
     ({ container, root } = await renderApp(bridge));
 
-    // Home shows Continue reading
-    const homeNav = container.querySelector('button[data-nav="home"]') as HTMLButtonElement;
-    await act(async () => {
-      homeNav.click();
-    });
+    // Unified Home shows both Continue reading and Library section together
+    expect(text(container.querySelector(".page-title"))).toBe("Home");
     const hero = container.querySelector(".continue-card");
     expect(hero).not.toBeNull();
     expect(text(hero)).toContain("Dune");
     expect(text(hero)).toContain("42%");
     expect(queryButtonByText(container, "Continue")).not.toBeNull();
-    expect(queryButtonByText(container, "View in library")).not.toBeNull();
-    expect(container.textContent).toContain("Recent books");
+    expect(queryButtonByText(container, "View in library")).toBeNull();
+    expect(container.textContent).toContain("Library");
 
-    // Library counts
-    const libraryNav = container.querySelector('button[data-nav="library"]') as HTMLButtonElement;
-    await act(async () => {
-      libraryNav.click();
-    });
+    // Library filter chips live on Home right below Continue reading
     const chips = Array.from(container.querySelectorAll(".chip"));
     const chipText = (label: string) => text(chips.find((c) => text(c).startsWith(label)));
     expect(chipText("All")).toMatch(/All\s*1/);
@@ -357,18 +337,13 @@ describe("Android shell (A07)", () => {
     expect(chipText("Finished")).toMatch(/Finished\s*0/);
   });
 
-  it("1 not-in-progress book hides Continue reading hero card completely", async () => {
+  it("1 not-in-progress book hides Continue reading banner and still shows Library section on Home", async () => {
     const book = makeBook({ id: "11111111-1111-4111-8111-111111111111", title: "Dune", progress: 0, lastOpenedAt: 2000 });
     const bridge = makeBridge({ books: [book] });
     ({ container, root } = await renderApp(bridge));
 
-    await act(async () => {
-      (container.querySelector('button[data-nav="home"]') as HTMLButtonElement).click();
-    });
-
     expect(container.querySelector(".continue-card")).toBeNull();
-    // Recent books still shown because book exists
-    expect(container.textContent).toContain("Recent books");
+    expect(container.textContent).toContain("Library");
     expect(container.textContent).toContain("Dune");
 
     // Finished case
@@ -377,11 +352,9 @@ describe("Android shell (A07)", () => {
     const finishedBook = makeBook({ id: "22222222-2222-4222-8222-222222222222", title: "Finished Book", progress: 1, lastOpenedAt: 3000 });
     const bridge2 = makeBridge({ books: [finishedBook] });
     ({ container, root } = await renderApp(bridge2));
-    await act(async () => {
-      (container.querySelector('button[data-nav="home"]') as HTMLButtonElement).click();
-    });
     expect(container.querySelector(".continue-card")).toBeNull();
-    expect(container.textContent).toContain("Recent books");
+    expect(container.textContent).toContain("Library");
+    expect(container.textContent).toContain("Finished Book");
   });
 
   it("multi-book filters, ordering, counts, and empty-filter state work", async () => {
@@ -510,9 +483,9 @@ describe("Android shell (A07)", () => {
     await act(async () => { openLost.click(); });
     await act(async () => { await Promise.resolve(); });
     expect(bridge.openSessionCalls.some((c) => c.bookId === "22222222-2222-4222-8222-222222222222")).toBe(true);
-    // failure shows error + Back to Library
+    // failure stays on Home and surfaces inline error (no dead Reader page)
     expect(container.textContent).toContain("Couldn't open");
-    expect(queryButtonByText(container, "Back to Library")).not.toBeNull();
+    expect(text(container.querySelector(".page-title"))).toBe("Home");
   });
   it("focus management and Android Back: Escape closes details and restores focus; __leafHandleBack unwinds overlays/reader/navigation", async () => {
     const books: AndroidLibraryBook[] = [
@@ -521,8 +494,6 @@ describe("Android shell (A07)", () => {
     const bridge = makeBridge({ books });
     ({ container, root } = await renderApp(bridge));
 
-    // Go to Home so we can test "back from Reader returns to prior browse tab Home"
-    await act(async () => { (container.querySelector('button[data-nav="home"]') as HTMLButtonElement).click(); });
     expect(text(container.querySelector(".page-title"))).toBe("Home");
 
     // Open details from home card
@@ -568,30 +539,24 @@ describe("Android shell (A07)", () => {
     expect(container.querySelector('[data-reader-active="true"]')).not.toBeNull();
     expect(container.querySelector('.side-rail')).toBeNull();
 
-    // Back from Reader returns to prior browse tab (Home)
+    // Back from Reader returns directly to Home
     let handled3 = false;
     await act(async () => { handled3 = (window as unknown as { __leafHandleBack: () => boolean }).__leafHandleBack(); });
     expect(handled3).toBe(true);
     expect(text(container.querySelector(".page-title"))).toBe("Home");
 
-    // Back from Home goes to Library
-    let handled4 = false;
+    // At root Home, returns false
+    let handled4 = true;
     await act(async () => { handled4 = (window as unknown as { __leafHandleBack: () => boolean }).__leafHandleBack(); });
-    expect(handled4).toBe(true);
-    expect(text(container.querySelector(".page-title"))).toBe("Library");
+    expect(handled4).toBe(false);
 
-    // At root Library, returns false
-    let handled5 = true;
-    await act(async () => { handled5 = (window as unknown as { __leafHandleBack: () => boolean }).__leafHandleBack(); });
-    expect(handled5).toBe(false);
-
-    // Settings -> back to Library
+    // Settings -> back to Home
     await act(async () => { (container.querySelector('button[data-nav="settings"]') as HTMLButtonElement).click(); });
     expect(text(container.querySelector(".page-title"))).toBe("Settings");
-    let handled6 = false;
-    await act(async () => { handled6 = (window as unknown as { __leafHandleBack: () => boolean }).__leafHandleBack(); });
-    expect(handled6).toBe(true);
-    expect(text(container.querySelector(".page-title"))).toBe("Library");
+    let handled5 = false;
+    await act(async () => { handled5 = (window as unknown as { __leafHandleBack: () => boolean }).__leafHandleBack(); });
+    expect(handled5).toBe(true);
+    expect(text(container.querySelector(".page-title"))).toBe("Home");
   });
 
   it("ModalShell traps Tab/Shift+Tab focus and Add a book restores focus to its trigger on close", async () => {
@@ -680,8 +645,9 @@ describe("Android shell (A07)", () => {
     expect(css).toMatch(/\.side-rail\s*\{[\s\S]*?width:\s*240px;/);
     expect(css).toMatch(/\.app-shell\s*\{[\s\S]*?grid-template-columns:\s*240px\s+minmax\(0,\s*1fr\);/);
 
-    // >=1120px wide 5-column grid and conditional 2-column home hero layout
-    expect(css).toMatch(/@media\s*\(min-width:\s*1120px\)\s*\{[\s\S]*?\.book-grid\s*\{[\s\S]*?grid-template-columns:\s*repeat\(5,\s*minmax\(0,\s*1fr\)\);[\s\S]*?\}[\s\S]*?\.view-home\.has-hero\s*\{[\s\S]*?grid-template-columns:\s*minmax\(0,\s*1\.6fr\)\s*minmax\(0,\s*1fr\);[\s\S]*?\}/);
+    // >=1120px wide 5-column grid and 2-column phone bottom nav
+    expect(css).toMatch(/@media\s*\(min-width:\s*1120px\)\s*\{[\s\S]*?\.book-grid\s*\{[\s\S]*?grid-template-columns:\s*repeat\(5,\s*minmax\(0,\s*1fr\)\);[\s\S]*?\}/);
+    expect(css).toMatch(/\.bottom-nav\s*\{[\s\S]*?grid-template-columns:\s*repeat\(2,\s*1fr\);[\s\S]*?\}/);
 
     // 15px 2-line title
     expect(css).toMatch(/\.book-title\s*\{[\s\S]*?font-size:\s*15px;[\s\S]*?-webkit-line-clamp:\s*2;[\s\S]*?\}/);
@@ -1060,7 +1026,7 @@ describe("Android shell (A08)", () => {
     });
     ({ container, root } = await renderApp(bridge2));
     await act(async () => { await Promise.resolve(); }); await act(async () => { await Promise.resolve(); }); await act(async () => { await Promise.resolve(); }); await act(async () => { await Promise.resolve(); });
-    expect(text(container.querySelector(".page-title"))).toBe("Library");
+    expect(text(container.querySelector(".page-title"))).toBe("Home");
     expect(container.querySelector(".import-banner")).not.toBeNull();
     expect(container.textContent).toContain("Shared to Leaf");
   });
@@ -1234,13 +1200,6 @@ describe("Android shell (A09)", () => {
     await act(async () => { (container.querySelector('button[data-nav="home"]') as HTMLButtonElement).click(); });
     expect(revalidateLibrary.mock.calls.length).toBe(callsAfterHome);
 
-    // Switching into Library triggers
-    await act(async () => { (container.querySelector('button[data-nav="reader"]') as HTMLButtonElement).click(); });
-    const callsBeforeLibrary = revalidateLibrary.mock.calls.length;
-    await act(async () => { (container.querySelector('button[data-nav="library"]') as HTMLButtonElement).click(); });
-    await act(async () => { await Promise.resolve(); });
-    expect(revalidateLibrary.mock.calls.length).toBeGreaterThan(callsBeforeLibrary);
-
     // No polling timers
     expect(setIntervalSpy).not.toHaveBeenCalled();
   });
@@ -1294,8 +1253,8 @@ describe("Android shell (A09)", () => {
     expect(queryButtonByText(container, "Replace")).not.toBeNull();
     expect(queryButtonByText(container, "Cancel")).not.toBeNull();
     expect(queryButtonByText(container, "Add separately")).toBeNull();
-    // Still on browse screen (library)
-    expect(text(container.querySelector(".page-title"))).toBe("Library");
+    // Still on unified browse screen (Home)
+    expect(text(container.querySelector(".page-title"))).toBe("Home");
   });
 
   it("pre-open unavailable with cloudOfflineHint shows guidance, preserves progress, and opens details with Re-select file", async () => {
@@ -1344,8 +1303,8 @@ describe("Android shell (A09)", () => {
     expect(queryButtonByText(container, "Re-select file")).not.toBeNull();
     expect(container.textContent).toContain("disconnected");
     expect(container.textContent).toContain("cloud-provider");
-    // stays on browse screen behind dialog
-    expect(text(container.querySelector(".page-title"))).toBe("Library");
+    // stays on unified browse screen behind dialog
+    expect(text(container.querySelector(".page-title"))).toBe("Home");
   });
 
   it("Re-select file relinks matching SHA to readable with confirmation banner, and mismatched SHA routes to Replace/Cancel modal", async () => {
@@ -1425,7 +1384,7 @@ describe("Android shell (A09)", () => {
     books[0] = { ...books[0], availability: "temporarily_unavailable", accessGeneration: 3 };
     await act(async () => { (container.querySelector('button[data-nav="settings"]') as HTMLButtonElement).click(); });
     await act(async () => { await Promise.resolve(); });
-    await act(async () => { (container.querySelector('button[data-nav="library"]') as HTMLButtonElement).click(); });
+    await act(async () => { (container.querySelector('button[data-nav="home"]') as HTMLButtonElement).click(); });
     await act(async () => { await Promise.resolve(); }); await act(async () => { await Promise.resolve(); });
 
     const moreBtn2 = container.querySelector(".book-more-btn") as HTMLButtonElement;

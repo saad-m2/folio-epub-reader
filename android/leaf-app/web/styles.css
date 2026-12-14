@@ -445,63 +445,76 @@ code {
   color: var(--muted);
   font-size: 13px;
 }
-/* Continue reading */
+/* Continue reading (compact banner above library) */
 .continue-card {
   display: grid;
-  grid-template-columns: minmax(0, 1fr);
-  gap: 18px;
-  padding: 16px;
+  grid-template-columns: 68px minmax(0, 1fr);
+  gap: 12px 14px;
+  padding: 12px 14px;
   background: linear-gradient(180deg, #232826 0%, #1f2321 100%);
   border: 1px solid var(--line);
-  border-radius: 16px;
+  border-radius: 14px;
   box-shadow: 0 1px 0 rgba(255, 255, 255, 0.02);
   align-items: center;
-  margin-bottom: 28px;
+  margin-bottom: 22px;
 }
 
 .continue-cover-wrap {
-  width: 140px;
+  width: 68px;
   max-width: 100%;
+  grid-row: 1 / span 2;
+  align-self: start;
 }
 
 .continue-cover {
   width: 100%;
   aspect-ratio: 0.68;
-  border-radius: 8px;
+  border-radius: 6px;
   overflow: hidden;
   border: 1px solid rgba(255, 255, 255, 0.08);
-  box-shadow: 0 8px 18px rgba(0, 0, 0, 0.28);
+  box-shadow: 0 6px 14px rgba(0, 0, 0, 0.24);
+}
+
+.continue-body {
+  min-width: 0;
 }
 
 .continue-kicker {
   font-size: 10px;
-  letter-spacing: 1.5px;
+  letter-spacing: 1.4px;
   text-transform: uppercase;
   color: var(--sage);
-  margin: 0 0 8px;
+  margin: 0 0 4px;
 }
 
 .continue-title {
   font-family: var(--font-serif);
-  font-size: 28px;
-  line-height: 1.15;
-  margin: 0 0 6px;
+  font-size: 19px;
+  line-height: 1.2;
+  margin: 0 0 2px;
   font-weight: 400;
-  letter-spacing: -0.3px;
+  letter-spacing: -0.2px;
   color: var(--text);
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
 }
 
 .continue-author {
   color: var(--muted);
-  font-size: 14px;
-  margin: 0 0 14px;
+  font-size: 13px;
+  margin: 0 0 8px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 .progress-row {
   display: flex;
   align-items: center;
-  gap: 12px;
-  margin-bottom: 16px;
+  gap: 10px;
+  margin-bottom: 0;
 }
 
 .progress-track {
@@ -510,8 +523,8 @@ code {
   background: #333a36;
   border-radius: 999px;
   overflow: hidden;
-  min-width: 80px;
-  max-width: 360px;
+  min-width: 60px;
+  max-width: 280px;
 }
 
 .progress-fill {
@@ -524,19 +537,27 @@ code {
   font-size: 12px;
   color: var(--muted);
   white-space: nowrap;
+  font-variant-numeric: tabular-nums;
 }
 
 .availability-note {
-  margin: 0 0 12px;
-  font-size: 13px;
+  margin: 6px 0 0;
+  font-size: 12px;
   color: #e7c9a8;
 }
 
 .continue-actions {
+  grid-column: 2;
   display: flex;
   flex-wrap: wrap;
-  gap: 10px;
+  gap: 8px;
   align-items: center;
+}
+
+.continue-actions .btn-primary {
+  min-height: 40px;
+  padding: 8px 16px;
+  font-size: 13px;
 }
 
 /* Empty states */
@@ -580,16 +601,24 @@ code {
   max-width: 560px;
 }
 
-/* Library */
+/* Library section inside Home */
+.library-section {
+  margin-bottom: 16px;
+}
+
 .library-header-row {
-  margin-bottom: 14px;
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 12px;
+  margin-bottom: 12px;
 }
 
 .library-count {
   margin: 0;
-  font-size: 14px;
-  color: var(--text);
-  font-weight: 600;
+  font-size: 13px;
+  color: var(--muted);
+  font-weight: 500;
 }
 
 .chips {
@@ -1185,7 +1214,7 @@ code {
   bottom: 0;
   z-index: 30;
   display: grid;
-  grid-template-columns: repeat(4, 1fr);
+  grid-template-columns: repeat(2, 1fr);
   gap: 4px;
   padding: 8px 10px calc(8px + var(--safe-bottom));
   background: rgba(20, 23, 22, 0.96);
@@ -1361,12 +1390,20 @@ code {
   }
 
   .continue-card {
-    grid-template-columns: 160px minmax(0, 1fr);
-    padding: 20px;
+    grid-template-columns: 76px minmax(0, 1fr) auto;
+    gap: 18px;
+    padding: 14px 18px;
+    max-width: 780px;
   }
 
   .continue-cover-wrap {
-    width: 160px;
+    width: 76px;
+    grid-row: 1;
+  }
+
+  .continue-actions {
+    grid-column: 3;
+    justify-content: flex-end;
   }
 
   .modal-backdrop {
@@ -1389,25 +1426,6 @@ code {
 @media (min-width: 1120px) {
   .book-grid {
     grid-template-columns: repeat(5, minmax(0, 1fr));
-  }
-
-  .view-home.has-hero {
-    display: grid;
-    grid-template-columns: minmax(0, 1.6fr) minmax(0, 1fr);
-    gap: 24px;
-    align-items: start;
-  }
-
-  .view-home.has-hero > .continue-card {
-    grid-column: 1;
-  }
-
-  .view-home.has-hero > .section {
-    grid-column: 2;
-  }
-
-  .view-home.has-hero > .section .book-grid {
-    grid-template-columns: repeat(2, minmax(0, 1fr));
   }
 }
 

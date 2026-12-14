@@ -29,12 +29,10 @@ import {
   getContinueReadingBook,
   getFallbackCoverPalette,
   readingStateLabel,
-  sortBooksByMostRecentlyOpened,
   type ReadingStateFilter,
 } from "./library-state";
 
-type Tab = "home" | "library" | "reader" | "settings";
-type BrowseTab = "home" | "library";
+type Tab = "home" | "settings";
 type VerifyState = "idle" | "pass" | "error";
 type VerifyResult = { message: string; state: VerifyState };
 
@@ -190,22 +188,6 @@ function NavIcon({ name }: { name: Tab }): JSX.Element {
         <svg {...common}>
           <path d="M4 10.5 12 4l8 6.5" />
           <path d="M6.5 9.8V20h11V9.8" />
-        </svg>
-      );
-    case "library":
-      return (
-        <svg {...common}>
-          <path d="M4.5 6.5h10v13h-10z" />
-          <path d="M8 4.5h10v13" />
-          <path d="M7 9.5h5" />
-        </svg>
-      );
-    case "reader":
-      return (
-        <svg {...common}>
-          <path d="M5 5.5h9.5a2 2 0 0 1 2 2V20" />
-          <path d="M5 5.5v12A2 2 0 0 0 7 19.5h9.5" />
-          <path d="M8 9h5" />
         </svg>
       );
     case "settings":
@@ -415,14 +397,7 @@ export function LeafApp({ bridge, onRegisterBackHandler, readerAdapterFactory }:
     }
     return response.ok;
   }, []);
-  const [activeTab, setActiveTab] = useState<Tab>("library");
-  useEffect(() => {
-    if (activeTab === "settings" || activeTab === "reader") {
-      void updateTranslationSettings(() => bridge.listTranslationProviders());
-    }
-    return () => { translationSettingsVersion.current += 1; };
-  }, [activeTab, bridge, updateTranslationSettings]);
-  const [lastBrowseTab, setLastBrowseTab] = useState<BrowseTab>("library");
+  const [activeTab, setActiveTab] = useState<Tab>("home");
   const [books, setBooks] = useState<AndroidLibraryBook[]>([]);
   const [settings, setSettings] = useState<Settings | null>(null);
   const [fonts, setFonts] = useState<AndroidFontRecord[]>([]);
@@ -434,6 +409,13 @@ export function LeafApp({ bridge, onRegisterBackHandler, readerAdapterFactory }:
   const [activeSession, setActiveSession] = useState<AndroidOpenSessionResponse | null>(null);
   const [activeBook, setActiveBook] = useState<AndroidLibraryBook | null>(null);
   const [readerError, setReaderError] = useState<string | null>(null);
+  const isActivelyReading = Boolean(activeSession && activeBook);
+  useEffect(() => {
+    if (activeTab === "settings" || isActivelyReading) {
+      void updateTranslationSettings(() => bridge.listTranslationProviders());
+    }
+    return () => { translationSettingsVersion.current += 1; };
+  }, [activeTab, bridge, isActivelyReading, updateTranslationSettings]);
   const [isLoading, setIsLoading] = useState(true);
   const [isRemoving, setIsRemoving] = useState(false);
   const [diagnosticsOpen, setDiagnosticsOpen] = useState(false);
@@ -664,11 +646,11 @@ export function LeafApp({ bridge, onRegisterBackHandler, readerAdapterFactory }:
     }
 
     if (!result.ok) {
-      setActiveBook(book);
+      setActiveBook(null);
       activeSessionRef.current = null;
       setActiveSession(null);
       setReaderError(`Couldn't open "${book.title}" (${result.error.code}).`);
-      setActiveTab("reader");
+      setActiveTab("home");
       return;
     }
 
@@ -676,17 +658,17 @@ export function LeafApp({ bridge, onRegisterBackHandler, readerAdapterFactory }:
     switch (prepared.outcome) {
       case "opened": {
         if (!prepared.session || !prepared.book) {
-          setActiveBook(book);
+          setActiveBook(null);
           activeSessionRef.current = null;
           setActiveSession(null);
           setReaderError(`Couldn't open "${book.title}".`);
-          setActiveTab("reader");
+          setActiveTab("home");
           return;
         }
         activeSessionRef.current = prepared.session;
         setActiveSession(prepared.session);
         setActiveBook(prepared.book);
-        setActiveTab("reader");
+        setActiveTab("home");
         void refreshLibrary();
         return;
       }
@@ -736,11 +718,11 @@ export function LeafApp({ bridge, onRegisterBackHandler, readerAdapterFactory }:
       }
       case "error":
       default: {
-        setActiveBook(book);
+        setActiveBook(null);
         activeSessionRef.current = null;
         setActiveSession(null);
         setReaderError(prepared.message || `Couldn't open "${book.title}".`);
-        setActiveTab("reader");
+        setActiveTab("home");
         return;
       }
     }
@@ -778,25 +760,13 @@ export function LeafApp({ bridge, onRegisterBackHandler, readerAdapterFactory }:
         setImportBanner(banner);
       }
       if (entryPoint === "share_to_leaf" && (succeeded || items.some((i) => i.outcome !== "cancelled"))) {
-        setActiveTab((prev) => {
-          if (prev === "home" || prev === "library") {
-            setLastBrowseTab(prev);
-            return prev;
-          }
-          setLastBrowseTab("library");
-          return "library";
-        });
+        activeSessionRef.current = null;
+        setActiveSession(null);
+        setActiveBook(null);
+        setActiveTab("home");
       }
-      // Picker mixed batches: stay in Library (or current browse screen -> Library on import)
       if (entryPoint === "picker" && (succeeded || items.some((i) => i.outcome === "error"))) {
-        setActiveTab((prev) => {
-          if (prev === "home" || prev === "library") {
-            setLastBrowseTab(prev);
-            return prev;
-          }
-          setLastBrowseTab("library");
-          return "library";
-        });
+        setActiveTab("home");
       }
     }
 
@@ -863,8 +833,7 @@ export function LeafApp({ bridge, onRegisterBackHandler, readerAdapterFactory }:
       setIsLoading(true);
       await refreshAll();
       if (!mounted) return;
-      setActiveTab("library");
-      setLastBrowseTab("library");
+      setActiveTab("home");
       setIsLoading(false);
       await consumePendingImports();
       if (!mounted) return;
@@ -928,22 +897,19 @@ export function LeafApp({ bridge, onRegisterBackHandler, readerAdapterFactory }:
     }
   }, [books, bridge, coverUrls]);
 
-  const sortedBooks = useMemo(() => sortBooksByMostRecentlyOpened(books), [books]);
   const counts = useMemo(() => countBooksByFilter(books), [books]);
   const visibleBooks = useMemo(() => filterBooks(books, filter), [books, filter]);
   const continueBook = useMemo(() => getContinueReadingBook(books), [books]);
-  const recentBooks = useMemo(() => sortedBooks.slice(0, 6), [sortedBooks]);
   const detailsBook = useMemo(() => (detailsBookId ? books.find((book) => book.id === detailsBookId) ?? null : null), [books, detailsBookId]);
   const confirmBook = useMemo(() => (confirmRemoveBookId ? books.find((book) => book.id === confirmRemoveBookId) ?? null : null), [books, confirmRemoveBookId]);
 
   const goToTab = useCallback((tab: Tab) => {
     setActiveTab((prev) => {
-      if ((tab === "home" || tab === "library") && prev !== tab) {
+      if (tab === "home" && prev !== "home") {
         void revalidateLibrary();
       }
       return tab;
     });
-    if (tab === "home" || tab === "library") setLastBrowseTab(tab);
   }, [revalidateLibrary]);
 
   const closeDetails = useCallback(() => {
@@ -1024,10 +990,10 @@ export function LeafApp({ bridge, onRegisterBackHandler, readerAdapterFactory }:
           await openBook(resolved.book);
           return;
         }
-        // Share-to-leaf / picker success: stay on library.
+        // Share-to-leaf / picker success: stay on Home.
         if (resolved.book && !resolved.shouldOpenReader) {
           setImportBanner({ tone: "info", lines: [`"${resolved.book.title}" is ready in your library.`] });
-          setActiveTab((prev) => (prev === "reader" ? "library" : prev));
+          setActiveTab("home");
         }
       } else if (resolved.outcome === "error") {
         setImportBanner({ tone: "error", lines: [friendlyImportError(resolved)] });
@@ -1114,7 +1080,7 @@ export function LeafApp({ bridge, onRegisterBackHandler, readerAdapterFactory }:
         if (item.book) {
           setImportBanner({ tone: "info", lines: [`"${item.book.title}" is ready in your library. The original file stays where it is.`] });
         }
-        setActiveTab((prev) => (prev === "reader" ? "library" : prev));
+        setActiveTab("home");
         if (rest.length === 0 && pendingOpenAfterPromptsRef.current) {
           const book = pendingOpenAfterPromptsRef.current;
           pendingOpenAfterPromptsRef.current = null;
@@ -1153,20 +1119,23 @@ export function LeafApp({ bridge, onRegisterBackHandler, readerAdapterFactory }:
       closeDetails();
       return true;
     }
-    if (activeTab === "reader" && readerBackHandlerRef.current) {
+    if (isActivelyReading && readerBackHandlerRef.current) {
       return readerBackHandlerRef.current();
     }
-    if (activeTab === "reader") {
-      setActiveTab(lastBrowseTab);
+    if (isActivelyReading) {
+      activeSessionRef.current = null;
+      setActiveSession(null);
+      setActiveBook(null);
+      setActiveTab("home");
       return true;
     }
-    if (activeTab === "home" || activeTab === "settings") {
-      setActiveTab("library");
-      setLastBrowseTab("library");
+    if (activeTab === "settings") {
+      setActiveTab("home");
+      void revalidateLibrary();
       return true;
     }
     return false;
-  }, [activeImportPrompt, activeTab, closeConfirmRemove, closeDetails, confirmRemoveBookId, detailsBookId, lastBrowseTab, onCancelImportPrompt]);
+  }, [activeImportPrompt, activeTab, closeConfirmRemove, closeDetails, confirmRemoveBookId, detailsBookId, isActivelyReading, onCancelImportPrompt, revalidateLibrary]);
 
   useEffect(() => {
     if (!onRegisterBackHandler) return;
@@ -1371,10 +1340,9 @@ export function LeafApp({ bridge, onRegisterBackHandler, readerAdapterFactory }:
     await refreshAll();
   }, [bridge, refreshAll]);
 
-  const showFab = activeTab === "home" || activeTab === "library";
-  const browseLabel = lastBrowseTab === "home" ? "Home" : "Library";
+  const showFab = activeTab === "home";
+  const browseLabel = "Home";
   const currentBookForReader = activeBook;
-  const isActivelyReading = activeTab === "reader" && Boolean(activeSession && currentBookForReader);
 
   const onCoverResolved = useCallback((key: string, url: string | null) => {
     setCoverUrls((prev) => ({ ...prev, [key]: url }));
@@ -1390,7 +1358,7 @@ export function LeafApp({ bridge, onRegisterBackHandler, readerAdapterFactory }:
         </div>
         <div className="rail-label">Library</div>
         <nav className="rail-nav" aria-label="Main navigation">
-          {(["home", "library", "reader", "settings"] as Tab[]).map((tab) => (
+          {(["home", "settings"] as Tab[]).map((tab) => (
             <button
               key={tab}
               type="button"
@@ -1400,8 +1368,8 @@ export function LeafApp({ bridge, onRegisterBackHandler, readerAdapterFactory }:
               data-nav={tab}
             >
               <NavIcon name={tab} />
-              <span className="nav-label">{tab === "home" ? "Home" : tab === "library" ? "Library" : tab === "reader" ? "Reader" : "Settings"}</span>
-              {tab === "library" ? <span className="nav-badge">{counts.all}</span> : null}
+              <span className="nav-label">{tab === "home" ? "Home" : "Settings"}</span>
+              {tab === "home" ? <span className="nav-badge">{counts.all}</span> : null}
             </button>
           ))}
         </nav>
@@ -1415,11 +1383,11 @@ export function LeafApp({ bridge, onRegisterBackHandler, readerAdapterFactory }:
           <div className="topbar-left">
             <div className="page-title-wrap">
               <p className="eyebrow">Leaf</p>
-              <h1 className="page-title">{activeTab === "home" ? "Home" : activeTab === "library" ? "Library" : activeTab === "reader" ? "Reader" : "Settings"}</h1>
+              <h1 className="page-title">{activeTab === "home" ? "Home" : "Settings"}</h1>
             </div>
           </div>
           <div className="topbar-actions">
-            {(activeTab === "home" || activeTab === "library") ? (
+            {activeTab === "home" ? (
               <button type="button" className="btn-primary header-add-btn" onClick={(event) => { void onAddBook(event.currentTarget); }} disabled={isImporting} aria-busy={isImporting}>
                 <svg className="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14" /></svg>
                 <span>{isImporting ? "Adding…" : "Add book"}</span>
@@ -1445,11 +1413,54 @@ export function LeafApp({ bridge, onRegisterBackHandler, readerAdapterFactory }:
             <div className="inline-error" role="status" aria-live="polite">{importNotice}</div>
           ) : null}
 
-          {readerError && activeTab !== "reader" ? (
+          {!isActivelyReading && readerError ? (
             <div className="inline-error" role="status" aria-live="polite">{readerError}</div>
           ) : null}
 
-          {activeTab === "home" ? (
+          {isActivelyReading && activeSession && currentBookForReader ? (
+            <div className="view-reader">
+              <AndroidReaderView
+                key={activeSession.sessionId}
+                bridge={bridge}
+                book={currentBookForReader}
+                session={activeSession}
+                settings={settings}
+                browseLabel={browseLabel}
+                adapterFactory={readerAdapterFactory}
+                fonts={fonts}
+                downloadingFontId={downloadingFontId}
+                fontError={fontError}
+                onDownloadFont={onDownloadFont}
+                fontProvider={fontProvider}
+                translationSnapshot={translationSnapshot}
+                onTranslationSnapshot={setTranslationSnapshot}
+                onChooseTranslationProvider={(provider) => updateTranslationSettings(() => bridge.chooseTranslationProvider(provider))}
+                onRegisterReaderBackHandler={(handler) => { readerBackHandlerRef.current = handler; }}
+                onBack={() => {
+                  activeSessionRef.current = null;
+                  setActiveSession(null);
+                  setActiveBook(null);
+                  setActiveTab("home");
+                  void refreshLibrary();
+                }}
+                onSettingsChange={(next) => { setSettings(next); }}
+                onProgressSaved={(bookId, overallProgress) => {
+                  setBooks((prev) => prev.map((b) => (b.id === bookId ? { ...b, progress: Math.max(0, Math.min(1, overallProgress)) } : b)));
+                  setActiveBook((prev) => (prev && prev.id === bookId ? { ...prev, progress: Math.max(0, Math.min(1, overallProgress)) } : prev));
+                }}
+                onSessionInvalidated={(_bookId, message) => {
+                  setActiveSession(null);
+                  activeSessionRef.current = null;
+                  setActiveBook(null);
+                  setImportNotice(message);
+                  setActiveTab("home");
+                  void refreshLibrary();
+                }}
+              />
+            </div>
+          ) : null}
+
+          {!isActivelyReading && activeTab === "home" ? (
             <div className={["view-home", !isLoading && continueBook ? "has-hero" : ""].filter(Boolean).join(" ")}>
               {isLoading ? <p className="muted">Loading your library…</p> : null}
 
@@ -1483,160 +1494,65 @@ export function LeafApp({ bridge, onRegisterBackHandler, readerAdapterFactory }:
                     {availabilityLabel(continueBook.availability) ? (
                       <p className="availability-note">{availabilityLabel(continueBook.availability)}</p>
                     ) : null}
-                    <div className="continue-actions">
-                      <button type="button" className="btn-primary" onClick={() => { void openBook(continueBook); }}>Continue</button>
-                      <button type="button" className="btn-secondary" onClick={() => goToTab("library")}>View in library</button>
-                    </div>
+                  </div>
+                  <div className="continue-actions">
+                    <button type="button" className="btn-primary" onClick={() => { void openBook(continueBook); }}>Continue</button>
                   </div>
                 </section>
               ) : null}
 
               {!isLoading && books.length > 0 ? (
-                <section className="section" aria-labelledby="recent-books-title">
-                  <div className="section-head">
-                    <div>
-                      <h2 id="recent-books-title" className="section-title">Recent books</h2>
-                      <p className="section-sub">Picked up where you left them.</p>
+                <section className="section library-section" aria-labelledby="library-section-title">
+                  <div className="library-header-row">
+                    <h2 id="library-section-title" className="section-title">Library</h2>
+                    <p className="library-count" aria-live="polite">{counts.all} {counts.all === 1 ? "book" : "books"}</p>
+                  </div>
+
+                  <div className="chips" role="toolbar" aria-label="Library filters">
+                    {FILTERS.map((item) => {
+                      const count = item.id === "all" ? counts.all : item.id === "reading" ? counts.reading : item.id === "to_read" ? counts.to_read : counts.finished;
+                      return (
+                        <button
+                          key={item.id}
+                          type="button"
+                          className={["chip", filter === item.id ? "active" : ""].filter(Boolean).join(" ")}
+                          aria-pressed={filter === item.id}
+                          onClick={() => setFilter(item.id)}
+                        >
+                          <span>{item.label}</span>
+                          <span className="chip-count">{count}</span>
+                        </button>
+                      );
+                    })}
+                  </div>
+
+                  {visibleBooks.length === 0 ? (
+                    <section className="empty-filter-card" aria-labelledby="empty-filter-title">
+                      <p className="empty-kicker">Filter</p>
+                      <h3 id="empty-filter-title" className="empty-title">No books in {byFilterLabel(filter)}</h3>
+                      <p className="empty-copy">Nothing matches this view right now. Your other books are still on the shelf.</p>
+                      <button type="button" className="btn-secondary" onClick={() => setFilter("all")}>Show all books</button>
+                    </section>
+                  ) : (
+                    <div className="book-grid library-grid">
+                      {visibleBooks.map((book) => (
+                        <BookCard
+                          key={book.id}
+                          book={book}
+                          coverUrls={coverUrls}
+                          onCoverResolved={onCoverResolved}
+                          onOpen={(item) => { void openBook(item); }}
+                          onMore={(item, trigger) => { detailsTriggerRef.current = trigger; setDetailsBookId(item.id); }}
+                        />
+                      ))}
                     </div>
-                    <button type="button" className="link-btn" onClick={() => goToTab("library")}>View all in library</button>
-                  </div>
-                  <div className="book-grid home-grid">
-                    {recentBooks.map((book) => (
-                      <BookCard
-                        key={book.id}
-                        book={book}
-                        coverUrls={coverUrls}
-                        onCoverResolved={onCoverResolved}
-                        onOpen={(item) => { void openBook(item); }}
-                        onMore={(item, trigger) => { detailsTriggerRef.current = trigger; setDetailsBookId(item.id); }}
-                      />
-                    ))}
-                  </div>
+                  )}
                 </section>
               ) : null}
             </div>
           ) : null}
 
-          {activeTab === "library" ? (
-            <div className="view-library">
-              <div className="library-header-row">
-                <div>
-                  <p className="library-count" aria-live="polite">{counts.all} {counts.all === 1 ? "book" : "books"}</p>
-                  <p className="section-sub">Books you keep on this device. Originals stay where you chose them.</p>
-                </div>
-              </div>
-
-              <div className="chips" role="toolbar" aria-label="Library filters">
-                {FILTERS.map((item) => {
-                  const count = item.id === "all" ? counts.all : item.id === "reading" ? counts.reading : item.id === "to_read" ? counts.to_read : counts.finished;
-                  return (
-                    <button
-                      key={item.id}
-                      type="button"
-                      className={["chip", filter === item.id ? "active" : ""].filter(Boolean).join(" ")}
-                      aria-pressed={filter === item.id}
-                      onClick={() => setFilter(item.id)}
-                    >
-                      <span>{item.label}</span>
-                      <span className="chip-count">{count}</span>
-                    </button>
-                  );
-                })}
-              </div>
-
-              {isLoading ? <p className="muted">Loading your library…</p> : null}
-
-              {!isLoading && books.length === 0 ? (
-                <section className="empty-shelf-card" aria-labelledby="library-empty-title">
-                  <p className="empty-kicker">Empty shelf</p>
-                  <h2 id="library-empty-title" className="empty-title">No books in Leaf yet</h2>
-                  <p className="empty-copy">Add an EPUB from your device. Leaf will keep a local reading entry and leave the original file untouched in its folder.</p>
-                  <button type="button" className="btn-primary" onClick={(event) => { void onAddBook(event.currentTarget); }} disabled={isImporting}>
-                    <svg className="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14" /></svg>
-                    <span>{isImporting ? "Adding…" : "Add book"}</span>
-                  </button>
-                </section>
-              ) : null}
-
-              {!isLoading && books.length > 0 && visibleBooks.length === 0 ? (
-                <section className="empty-filter-card" aria-labelledby="empty-filter-title">
-                  <p className="empty-kicker">Filter</p>
-                  <h2 id="empty-filter-title" className="empty-title">No books in {byFilterLabel(filter)}</h2>
-                  <p className="empty-copy">Nothing matches this view right now. Your other books are still on the shelf.</p>
-                  <button type="button" className="btn-secondary" onClick={() => setFilter("all")}>Show all books</button>
-                </section>
-              ) : null}
-
-              {!isLoading && visibleBooks.length > 0 ? (
-                <div className="book-grid library-grid">
-                  {visibleBooks.map((book) => (
-                    <BookCard
-                      key={book.id}
-                      book={book}
-                      coverUrls={coverUrls}
-                      onCoverResolved={onCoverResolved}
-                      onOpen={(item) => { void openBook(item); }}
-                      onMore={(item, trigger) => { detailsTriggerRef.current = trigger; setDetailsBookId(item.id); }}
-                    />
-                  ))}
-                </div>
-              ) : null}
-            </div>
-          ) : null}
-
-          {activeTab === "reader" ? (
-            <div className="view-reader">
-              {activeSession && currentBookForReader ? (
-                <AndroidReaderView
-                  key={activeSession.sessionId}
-                  bridge={bridge}
-                  book={currentBookForReader}
-                  session={activeSession}
-                  settings={settings}
-                  browseLabel={browseLabel}
-                  adapterFactory={readerAdapterFactory}
-                  fonts={fonts}
-                  downloadingFontId={downloadingFontId}
-                  fontError={fontError}
-                  onDownloadFont={onDownloadFont}
-                  fontProvider={fontProvider}
-                  translationSnapshot={translationSnapshot}
-                  onTranslationSnapshot={setTranslationSnapshot}
-                  onChooseTranslationProvider={(provider) => updateTranslationSettings(() => bridge.chooseTranslationProvider(provider))}
-                  onRegisterReaderBackHandler={(handler) => { readerBackHandlerRef.current = handler; }}
-                  onBack={() => {
-                    setActiveTab(lastBrowseTab);
-                    void refreshLibrary();
-                  }}
-                  onSettingsChange={(next) => { setSettings(next); }}
-                  onProgressSaved={(bookId, overallProgress) => {
-                    setBooks((prev) => prev.map((b) => (b.id === bookId ? { ...b, progress: Math.max(0, Math.min(1, overallProgress)) } : b)));
-                    setActiveBook((prev) => (prev && prev.id === bookId ? { ...prev, progress: Math.max(0, Math.min(1, overallProgress)) } : prev));
-                  }}
-                  onSessionInvalidated={(_bookId, message) => {
-                    setActiveSession(null);
-                    activeSessionRef.current = null;
-                    setActiveBook(null);
-                    setImportNotice(message);
-                    setActiveTab(lastBrowseTab);
-                    void refreshLibrary();
-                  }}
-                />
-              ) : (
-                <section className="reader-empty" aria-labelledby="reader-empty-title">
-                  <p className="empty-kicker">Reader</p>
-                  <h2 id="reader-empty-title" className="empty-title">No book open</h2>
-                  <p className="empty-copy">Choose a book from your library to start reading. Leaf will open it here and keep your place on this device.</p>
-                  {readerError ? <div className="inline-error" role="status" aria-live="polite">{readerError}</div> : null}
-                  <div className="continue-actions">
-                    <button type="button" className="btn-primary" onClick={() => goToTab("library")}>Back to Library</button>
-                  </div>
-                </section>
-              )}
-            </div>
-          ) : null}
-
-          {activeTab === "settings" ? (
+          {!isActivelyReading && activeTab === "settings" ? (
             <div className="view-settings">
               <AndroidTranslationPanel
                 snapshot={translationSnapshot}
@@ -1777,7 +1693,7 @@ export function LeafApp({ bridge, onRegisterBackHandler, readerAdapterFactory }:
 
       {!isActivelyReading ? (
       <nav className="bottom-nav" aria-label="Main navigation">
-        {(["home", "library", "reader", "settings"] as Tab[]).map((tab) => (
+        {(["home", "settings"] as Tab[]).map((tab) => (
           <button
             key={tab}
             type="button"
@@ -1787,7 +1703,7 @@ export function LeafApp({ bridge, onRegisterBackHandler, readerAdapterFactory }:
             data-nav={tab}
           >
             <NavIcon name={tab} />
-            <span className="nav-label">{tab === "home" ? "Home" : tab === "library" ? "Library" : tab === "reader" ? "Reader" : "Settings"}</span>
+            <span className="nav-label">{tab === "home" ? "Home" : "Settings"}</span>
           </button>
         ))}
       </nav>
