@@ -686,7 +686,7 @@ describe("android reader (A10)", () => {
     // Global nav chrome is hidden while actively reading, and quiet chrome starts collapsed.
     expect(container.querySelector('[data-reader-active="true"]')).not.toBeNull();
     expect(container.querySelector(".bottom-nav")).toBeNull();
-    expect(container.querySelector(".side-rail")).toBeNull();
+    expect(container.querySelector(".topbar-nav")).toBeNull();
     expect(container.querySelector(".fab-add")).toBeNull();
     expect(container.querySelector(".reader-floating-topbar")?.getAttribute("data-chrome-visible")).toBe("false");
     expect(text(container.querySelector('[data-testid="reader-status-label"]'))).toBe("Chapter 1");
@@ -924,6 +924,6 @@ describe("android reader (A10)", () => {
     expect(bridge.saveLocatorCalls.length).toBe(savesBeforeExit + 1);
     expect(container.querySelector('[data-reader-active="true"]')).toBeNull();
     expect(text(container.querySelector(".page-title"))).toBe("Home");
-    expect(container.querySelector(".side-rail")).not.toBeNull();
+    expect(container.querySelector(".topbar-nav")).not.toBeNull();
   });
 });

@@ -1455,42 +1455,34 @@ export function LeafApp({ bridge, onRegisterBackHandler, readerAdapterFactory }:
 
   return (
     <div className={["app-shell", isActivelyReading ? "is-reading" : ""].filter(Boolean).join(" ")}>
-      {!isActivelyReading ? (
-      <aside className="side-rail" aria-label="Primary">
-        <div className="brand" aria-label="Leaf">
-          <LeafMark />
-          <span className="brand-name">Leaf</span>
-        </div>
-        <div className="rail-label">Library</div>
-        <nav className="rail-nav" aria-label="Main navigation">
-          {(["home", "settings"] as Tab[]).map((tab) => (
-            <button
-              key={tab}
-              type="button"
-              className={["nav-item", activeTab === tab ? "active" : ""].filter(Boolean).join(" ")}
-              aria-current={activeTab === tab ? "page" : undefined}
-              onClick={() => goToTab(tab)}
-              data-nav={tab}
-            >
-              <NavIcon name={tab} />
-              <span className="nav-label">{tab === "home" ? "Home" : "Settings"}</span>
-              {tab === "home" ? <span className="nav-badge">{counts.all}</span> : null}
-            </button>
-          ))}
-        </nav>
-        <div className="rail-spacer" />
-      </aside>
-      ) : null}
-
       <div className="main-pane">
         {!isActivelyReading ? (
         <header className="topbar">
           <div className="topbar-left">
+            <span className="topbar-brand-mark" aria-hidden="true">
+              <LeafMark />
+            </span>
             <div className="page-title-wrap">
               <p className="eyebrow">Leaf</p>
               <h1 className="page-title">{activeTab === "home" ? "Home" : "Settings"}</h1>
             </div>
           </div>
+          <nav className="topbar-nav" aria-label="Main navigation">
+            {(["home", "settings"] as Tab[]).map((tab) => (
+              <button
+                key={tab}
+                type="button"
+                className={["nav-item", activeTab === tab ? "active" : ""].filter(Boolean).join(" ")}
+                aria-current={activeTab === tab ? "page" : undefined}
+                onClick={() => goToTab(tab)}
+                data-nav={tab}
+              >
+                <NavIcon name={tab} />
+                <span className="nav-label">{tab === "home" ? "Home" : "Settings"}</span>
+                {tab === "home" ? <span className="nav-badge">{counts.all}</span> : null}
+              </button>
+            ))}
+          </nav>
           <div className="topbar-actions">
             {activeTab === "home" ? (
               <button type="button" className="btn-primary header-add-btn" onClick={(event) => { void onAddBook(event.currentTarget); }} disabled={isImporting} aria-busy={isImporting}>

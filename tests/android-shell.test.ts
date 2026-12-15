@@ -303,7 +303,8 @@ describe("Android shell (A07)", () => {
     expect(container.querySelector('button[data-nav="reader"]')).toBeNull();
     expect(container.querySelector('button[data-nav="settings"]')).not.toBeNull();
     expect(container.querySelectorAll('.bottom-nav button[data-nav]').length).toBe(2);
-    expect(container.querySelectorAll('.side-rail button[data-nav]').length).toBe(2);
+    expect(container.querySelectorAll('.topbar-nav button[data-nav]').length).toBe(2);
+    expect(container.querySelector('.side-rail')).toBeNull();
 
     // No sample/fixture books
     expect(container.querySelectorAll(".book-card").length).toBe(0);
@@ -546,7 +547,7 @@ describe("Android shell (A07)", () => {
     await act(async () => { openBtn.click(); });
     await act(async () => { await Promise.resolve(); });
     expect(container.querySelector('[data-reader-active="true"]')).not.toBeNull();
-    expect(container.querySelector('.side-rail')).toBeNull();
+    expect(container.querySelector('.topbar-nav')).toBeNull();
 
     // Back from Reader returns directly to Home
     let handled3 = false;
@@ -649,10 +650,10 @@ describe("Android shell (A07)", () => {
       expect(css).toContain(token);
     }
 
-    // >=760px tablet rules
-    expect(css).toMatch(/@media\s*\(min-width:\s*760px\)\s*\{[\s\S]*?\.side-rail\s*\{[\s\S]*?display:\s*flex;[\s\S]*?\}[\s\S]*?\.bottom-nav\s*\{[\s\S]*?display:\s*none;[\s\S]*?\}[\s\S]*?\.fab-add\s*\{[\s\S]*?display:\s*none;[\s\S]*?\}/);
-    expect(css).toMatch(/\.side-rail\s*\{[\s\S]*?width:\s*240px;/);
-    expect(css).toMatch(/\.app-shell\s*\{[\s\S]*?grid-template-columns:\s*240px\s+minmax\(0,\s*1fr\);/);
+    // >=760px tablet rules: full-width single column with topbar segmented nav (no wasted left sidebar)
+    expect(css).toMatch(/@media\s*\(min-width:\s*760px\)\s*\{[\s\S]*?\.topbar-nav\s*\{[\s\S]*?display:\s*inline-flex;[\s\S]*?\}[\s\S]*?\.bottom-nav\s*\{[\s\S]*?display:\s*none;[\s\S]*?\}[\s\S]*?\.fab-add\s*\{[\s\S]*?display:\s*none;[\s\S]*?\}/);
+    expect(css).not.toContain(".side-rail");
+    expect(css).toMatch(/@media\s*\(min-width:\s*760px\)\s*\{[\s\S]*?\.app-shell\s*\{[\s\S]*?grid-template-columns:\s*1fr;/);
 
     // >=1120px wide 5-column grid and 2-column phone bottom nav
     expect(css).toMatch(/@media\s*\(min-width:\s*1120px\)\s*\{[\s\S]*?\.book-grid\s*\{[\s\S]*?grid-template-columns:\s*repeat\(5,\s*minmax\(0,\s*1fr\)\);[\s\S]*?\}/);
@@ -1003,7 +1004,7 @@ describe("Android shell (A08)", () => {
     await act(async () => { await Promise.resolve(); }); await act(async () => { await Promise.resolve(); }); await act(async () => { await Promise.resolve(); }); await act(async () => { await Promise.resolve(); });
     expect(container.querySelector('[data-reader-active="true"]')).not.toBeNull();
     expect(container.textContent).toContain("Opened Book");
-    expect(container.querySelector('.side-rail')).toBeNull();
+    expect(container.querySelector('.topbar-nav')).toBeNull();
     expect(container.querySelector('.bottom-nav')).toBeNull();
 
     // SHARE_TO_LEAF case

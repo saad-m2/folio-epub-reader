@@ -116,51 +116,20 @@ code {
   background: var(--bg);
 }
 
-.side-rail {
-  display: none;
-  background: var(--side);
-  border-right: 1px solid var(--line);
-  padding: calc(24px + var(--safe-top)) 16px 20px;
-  flex-direction: column;
-  gap: 10px;
-  min-width: 240px;
-  width: 240px;
-}
-
-.brand {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  padding: 6px 10px 22px;
-  color: var(--text);
-}
-
 .brand-mark {
-  width: 30px;
-  height: 30px;
+  width: 28px;
+  height: 28px;
   color: var(--sage);
   flex-shrink: 0;
 }
 
-.brand-name {
-  font-family: var(--font-serif);
-  font-size: 30px;
-  line-height: 1;
-  letter-spacing: -1px;
+.topbar-brand-mark {
+  display: none;
+  flex-shrink: 0;
 }
 
-.rail-label {
-  font-size: 10px;
-  letter-spacing: 1.7px;
-  color: var(--muted-2);
-  padding: 0 12px;
-  margin: 10px 0 4px;
-  text-transform: uppercase;
-}
-
-.rail-nav {
-  display: grid;
-  gap: 6px;
+.topbar-nav {
+  display: none;
 }
 
 .nav-item {
@@ -195,10 +164,6 @@ code {
 
 .nav-item.active .nav-badge {
   color: #a9bc98;
-}
-
-.rail-spacer {
-  flex: 1;
 }
 
 .main-pane {
@@ -1436,17 +1401,43 @@ code {
 /* Responsive */
 @media (min-width: 760px) {
   .app-shell {
-    grid-template-columns: 240px minmax(0, 1fr);
+    grid-template-columns: 1fr;
     grid-template-rows: 1fr;
   }
 
-  .side-rail {
-    display: flex;
-    position: sticky;
-    top: 0;
-    align-self: start;
-    height: 100vh;
-    overflow-y: auto;
+  .topbar-brand-mark {
+    display: inline-flex;
+    align-items: center;
+  }
+
+  .topbar-nav {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    padding: 4px;
+    background: var(--panel);
+    border: 1px solid var(--line);
+    border-radius: 999px;
+  }
+
+  .topbar-nav .nav-item {
+    width: auto;
+    min-height: 40px;
+    padding: 8px 16px;
+    border-radius: 999px;
+    gap: 8px;
+    font-size: 14px;
+    font-weight: 500;
+  }
+
+  .topbar-nav .nav-item .ico {
+    width: 18px;
+    height: 18px;
+  }
+
+  .topbar-nav .nav-badge {
+    margin-left: 2px;
+    font-size: 12px;
   }
 
   .bottom-nav {
