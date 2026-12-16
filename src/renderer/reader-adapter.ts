@@ -147,23 +147,30 @@ export class ReaderAdapter {
   private readonly touchNavigation: boolean;
   private readonly fontProvider?: ReaderFontProvider;
   private recentSwipeUntil = 0;
+  private selectionAtPressUntil = 0;
+  private lastBrowserSelectionClearAt = 0;
+  private clearingSelectionProgrammatically = false;
   private hostTouchStart: { x: number; y: number; time: number } | undefined;
+  private readonly onHostMouseDown = (event: MouseEvent): void => {
+    if (!this.book || !this.touchNavigation || event.button !== 0) return;
+    if (this.hasActiveSelection()) {
+      this.selectionAtPressUntil = Date.now() + 750;
+    }
+  };
   private readonly onHostClick = (event: MouseEvent): void => {
     if (!this.book || event.button !== 0 || Date.now() < this.recentSwipeUntil) return;
-    if (this.touchNavigation) {
-      const sel = this.selectionDocument?.getSelection();
-      if (sel && !sel.isCollapsed) {
-        sel.removeAllRanges();
-        this.clearSelection();
-        return;
-      }
-    }
-    this.selectionDocument?.getSelection()?.removeAllRanges();
+    if (this.consumeSelectionDismissClick()) return;
     this.clearSelection();
     this.emitReaderClick(event.clientX);
   };
   private readonly onHostTouchStart = (event: TouchEvent): void => {
-    if (!this.touchNavigation || this.mode !== "paginated" || event.touches.length !== 1) {
+    if (!this.touchNavigation) {
+      this.hostTouchStart = undefined;
+      return;
+    }
+    const activeSelection = this.hasActiveSelection();
+    this.selectionAtPressUntil = activeSelection ? Date.now() + 750 : 0;
+    if (activeSelection || this.mode !== "paginated" || event.touches.length !== 1) {
       this.hostTouchStart = undefined;
       return;
     }
@@ -174,8 +181,7 @@ export class ReaderAdapter {
     const start = this.hostTouchStart;
     this.hostTouchStart = undefined;
     if (!start || !this.touchNavigation || this.mode !== "paginated" || event.changedTouches.length !== 1) return;
-    const sel = this.selectionDocument?.getSelection();
-    if (sel && !sel.isCollapsed) return;
+    if (this.hasActiveSelection() || Date.now() < this.selectionAtPressUntil) return;
     const touch = event.changedTouches[0]!;
     const dx = touch.clientX - start.x;
     const dy = touch.clientY - start.y;
@@ -223,16 +229,78 @@ export class ReaderAdapter {
   subscribeExternalLink(listener: (url: string) => void): () => void { this.externalLinkListeners.add(listener); return () => this.externalLinkListeners.delete(listener); }
   getSelection(): ReaderSelection | undefined { return this.selection; }
   clearSelection(): void {
-    if (!this.selection) return;
+    this.clearSelectionState(true, true);
+  }
+
+  private clearSelectionState(removeDomRanges: boolean, resetPressGuard: boolean): void {
+    const hadSelection = Boolean(this.selection);
+    const doc = this.selectionDocument;
     this.selection = undefined;
     this.selectionDocument = undefined;
-    for (const listener of this.selectionListeners) listener(undefined);
+    if (resetPressGuard) {
+      this.selectionAtPressUntil = 0;
+      this.lastBrowserSelectionClearAt = 0;
+    }
+    if (removeDomRanges) {
+      const prevClearing = this.clearingSelectionProgrammatically;
+      this.clearingSelectionProgrammatically = true;
+      try {
+        const docs = new Set<Document>();
+        if (doc) docs.add(doc);
+        if (this.touchNavigation) {
+          for (const frameDoc of this.frameCleanups.keys()) docs.add(frameDoc);
+        }
+        for (const targetDoc of docs) {
+          try {
+            const sel = targetDoc.defaultView?.getSelection?.() ?? targetDoc.getSelection?.();
+            if (sel && !sel.isCollapsed) sel.removeAllRanges();
+          } catch {
+            // Detached frame; ignore.
+          }
+        }
+      } finally {
+        this.clearingSelectionProgrammatically = prevClearing;
+      }
+    }
+    if (hadSelection) {
+      for (const listener of this.selectionListeners) listener(undefined);
+    }
+  }
+
+  private hasActiveSelection(document?: Document): boolean {
+    if (this.selection) return true;
+    const hasLive = (targetDoc: Document | undefined): boolean => {
+      if (!targetDoc) return false;
+      try {
+        const sel = targetDoc.defaultView?.getSelection?.() ?? targetDoc.getSelection?.();
+        return Boolean(sel && !sel.isCollapsed);
+      } catch {
+        return false;
+      }
+    };
+    if (hasLive(document) || hasLive(this.selectionDocument)) return true;
+    for (const frameDoc of this.frameCleanups.keys()) {
+      if (hasLive(frameDoc)) return true;
+    }
+    return false;
+  }
+
+  private consumeSelectionDismissClick(document?: Document): boolean {
+    if (!this.touchNavigation) return false;
+    const now = Date.now();
+    const shouldSuppress = this.hasActiveSelection(document)
+      || now < this.selectionAtPressUntil
+      || (this.lastBrowserSelectionClearAt > 0 && now - this.lastBrowserSelectionClearAt < 450);
+    if (!shouldSuppress) return false;
+    this.clearSelectionState(true, true);
+    return true;
   }
 
   async open(input: { archiveBytes: ArrayBuffer; mode: ReaderMode; pageLayout?: PageLayout; appearance: Appearance; initialLocation?: ReaderLocation }): Promise<ReaderSnapshot> {
     await this.close();
     this.host.addEventListener("click", this.onHostClick);
     if (this.touchNavigation) {
+      this.host.addEventListener("mousedown", this.onHostMouseDown, true);
       this.host.addEventListener("touchstart", this.onHostTouchStart, { passive: true });
       this.host.addEventListener("touchend", this.onHostTouchEnd, { passive: true });
       this.host.addEventListener("touchcancel", this.onHostTouchCancel, { passive: true });
@@ -368,11 +436,15 @@ export class ReaderAdapter {
 
   async close(): Promise<void> {
     this.host.removeEventListener("click", this.onHostClick);
+    this.host.removeEventListener("mousedown", this.onHostMouseDown, true);
     this.host.removeEventListener("touchstart", this.onHostTouchStart);
     this.host.removeEventListener("touchend", this.onHostTouchEnd);
     this.host.removeEventListener("touchcancel", this.onHostTouchCancel);
     this.hostTouchStart = undefined;
     this.recentSwipeUntil = 0;
+    this.selectionAtPressUntil = 0;
+    this.lastBrowserSelectionClearAt = 0;
+    this.clearingSelectionProgrammatically = false;
     ++this.operation;
     ++this.requestedLayout;
     this.clearSelection();
@@ -409,7 +481,12 @@ export class ReaderAdapter {
     const document = contents.document;
     const selection = contents.window?.getSelection() ?? document.getSelection();
     if (!selection || selection.isCollapsed || selection.rangeCount === 0) {
-      if (this.selectionDocument === document) this.clearSelection();
+      if (this.selectionDocument === document || this.selection) {
+        if (this.touchNavigation && !this.clearingSelectionProgrammatically) {
+          this.lastBrowserSelectionClearAt = Date.now();
+        }
+        this.clearSelectionState(false, false);
+      }
       return;
     }
     const text = selection.toString().replace(/\r\n?/g, "\n").split("\n").map(line => line.replace(/[\t\f\v ]+/g, " ").trim()).join("\n").replace(/\n{3,}/g, "\n\n").trim();
@@ -455,6 +532,9 @@ export class ReaderAdapter {
     const onMouseDown = (event: MouseEvent): void => {
       if (operation !== this.operation) return;
       press = event.button === 0 ? { x: event.clientX, y: event.clientY } : undefined;
+      if (this.touchNavigation && event.button === 0 && this.hasActiveSelection(document)) {
+        this.selectionAtPressUntil = Date.now() + 750;
+      }
       const target = event.target as Element | null;
       if (!this.touchNavigation && event.button === 0 && !target?.closest?.("a[href]") &&
           !isTextAtPoint(document, event.clientX, event.clientY)) {
@@ -464,7 +544,13 @@ export class ReaderAdapter {
       }
     };
     const onTouchStart = (event: TouchEvent): void => {
-      if (operation !== this.operation || !this.touchNavigation || this.mode !== "paginated" || event.touches.length !== 1) {
+      if (operation !== this.operation || !this.touchNavigation) {
+        touchStart = undefined;
+        return;
+      }
+      const activeSelection = this.hasActiveSelection(document);
+      this.selectionAtPressUntil = activeSelection ? Date.now() + 750 : 0;
+      if (activeSelection || this.mode !== "paginated" || event.touches.length !== 1) {
         touchStart = undefined;
         return;
       }
@@ -480,8 +566,7 @@ export class ReaderAdapter {
       const start = touchStart;
       touchStart = undefined;
       if (operation !== this.operation || !start || !this.touchNavigation || this.mode !== "paginated" || event.changedTouches.length !== 1) return;
-      const selection = contents.window?.getSelection() ?? document.getSelection();
-      if (selection && !selection.isCollapsed) return;
+      if (this.hasActiveSelection(document) || Date.now() < this.selectionAtPressUntil) return;
       const touch = event.changedTouches[0]!;
       const dx = touch.clientX - start.x;
       const dy = touch.clientY - start.y;
@@ -523,14 +608,8 @@ export class ReaderAdapter {
       const dragThreshold = this.touchNavigation ? 10 : 4;
       const dragged = press && Math.hypot(event.clientX - press.x, event.clientY - press.y) > dragThreshold;
       press = undefined;
-      if (selection && !selection.isCollapsed) {
-        if (dragged) return;
-        if (this.touchNavigation) {
-          selection.removeAllRanges();
-          this.clearSelection();
-          return;
-        }
-      }
+      if (selection && !selection.isCollapsed && dragged) return;
+      if (this.consumeSelectionDismissClick(document)) return;
       if (!this.touchNavigation && isTextAtPoint(document, event.clientX, event.clientY)) return;
       selection?.removeAllRanges();
       this.clearSelection();

@@ -979,4 +979,83 @@ describe("ReaderAdapter", () => {
 
     await adapter.close();
   });
+
+  it("suppresses page turns when Android collapses selection before click, and removes DOM ranges on programmatic clearSelection", async () => {
+    const mockBook = createMockBook();
+    vi.doMock("epubjs", () => ({ default: vi.fn().mockReturnValue(mockBook) }));
+    const { ReaderAdapter } = await import("../src/renderer/reader-adapter");
+    const adapter = new ReaderAdapter(host, { touchNavigation: true });
+    const appearance = { theme: "light" as const, fontSize: 16, margin: 24, lineHeight: 1.5, paragraphSpacing: 0, fontFamily: "Georgia" };
+    await adapter.open({ archiveBytes: new ArrayBuffer(0), mode: "paginated", appearance });
+
+    const frame = document.createElement("iframe");
+    host.appendChild(frame);
+    const frameDoc = frame.contentDocument!;
+    frameDoc.body.innerHTML = "<p>Guten Morgen Welt</p>";
+    const textNode = frameDoc.querySelector("p")!.firstChild!;
+    const selectionRange = frameDoc.createRange();
+    selectionRange.setStart(textNode, 0);
+    selectionRange.setEnd(textNode, 12);
+    Object.defineProperty(selectionRange, "getClientRects", {
+      value: () => [{ left: 10, right: 120, top: 10, bottom: 30, width: 110, height: 20 } as DOMRect],
+      configurable: true,
+    });
+    vi.spyOn(host, "getBoundingClientRect").mockReturnValue({ left: 0, top: 0, width: 400, height: 700 } as DOMRect);
+    vi.spyOn(frame, "getBoundingClientRect").mockReturnValue({ left: 0, top: 0, width: 400, height: 700 } as DOMRect);
+    mockBook.renderTo().hooks.content.register.mock.calls[0][0]({ document: frameDoc, window: frame.contentWindow! });
+
+    const interactions = vi.fn();
+    const selections = vi.fn();
+    adapter.subscribeInteraction(interactions);
+    adapter.subscribeSelection(selections);
+
+    const selection = frame.contentWindow!.getSelection()!;
+    let collapsed = false;
+    Object.defineProperty(selection, "isCollapsed", { get: () => collapsed, configurable: true });
+    Object.defineProperty(selection, "rangeCount", { get: () => (collapsed ? 0 : 1), configurable: true });
+    vi.spyOn(selection, "getRangeAt").mockReturnValue(selectionRange);
+    vi.spyOn(selection, "toString").mockImplementation(() => (collapsed ? "" : "Guten Morgen"));
+    const removeAllRanges = vi.spyOn(selection, "removeAllRanges").mockImplementation(() => { collapsed = true; });
+
+    const makeTouch = (type: string, x: number, y: number) => {
+      const ev = new Event(type, { bubbles: true }) as unknown as TouchEvent;
+      Object.defineProperty(ev, "touches", { value: type === "touchstart" ? [{ clientX: x, clientY: y }] : [] });
+      Object.defineProperty(ev, "changedTouches", { value: [{ clientX: x, clientY: y }] });
+      return ev;
+    };
+
+    // 1. Capture an active selection.
+    frameDoc.dispatchEvent(new Event("selectionchange"));
+    expect(selections).toHaveBeenLastCalledWith(expect.objectContaining({ text: "Guten Morgen" }));
+
+    // 2. Simulate Android WebView tap-to-unselect: touchstart -> Chromium collapses selection (selectionchange) -> click.
+    frameDoc.dispatchEvent(makeTouch("touchstart", 360, 200));
+    collapsed = true;
+    frameDoc.dispatchEvent(new Event("selectionchange"));
+    frameDoc.dispatchEvent(makeTouch("touchend", 360, 200));
+    frameDoc.querySelector("p")!.dispatchEvent(new MouseEvent("click", { bubbles: true, clientX: 360, clientY: 200 }));
+    expect(interactions).not.toHaveBeenCalled();
+
+    // 3. The very next tap (with no active selection) turns the page immediately.
+    frameDoc.dispatchEvent(makeTouch("touchstart", 360, 200));
+    frameDoc.dispatchEvent(makeTouch("touchend", 360, 200));
+    frameDoc.querySelector("p")!.dispatchEvent(new MouseEvent("click", { bubbles: true, clientX: 360, clientY: 200 }));
+    expect(interactions).toHaveBeenCalledExactlyOnceWith({ kind: "reader-click", zone: "right" });
+    interactions.mockClear();
+
+    // 4. Programmatic clearSelection() removes DOM ranges and lets the immediate next tap navigate.
+    collapsed = false;
+    removeAllRanges.mockClear();
+    frameDoc.dispatchEvent(new Event("selectionchange"));
+    expect(adapter.getSelection()?.text).toBe("Guten Morgen");
+    adapter.clearSelection();
+    expect(removeAllRanges).toHaveBeenCalledTimes(1);
+    expect(collapsed).toBe(true);
+    expect(adapter.getSelection()).toBeUndefined();
+    expect(selections).toHaveBeenLastCalledWith(undefined);
+    frameDoc.querySelector("p")!.dispatchEvent(new MouseEvent("click", { bubbles: true, clientX: 360, clientY: 200 }));
+    expect(interactions).toHaveBeenCalledExactlyOnceWith({ kind: "reader-click", zone: "right" });
+
+    await adapter.close();
+  });
 });
