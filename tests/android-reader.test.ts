@@ -331,6 +331,7 @@ function makeFakeAdapter(initial: ReaderSnapshotLike = makeSnapshot()): {
     reflow: [],
     next: [],
     previous: [],
+    clearSelection: [],
   };
   const adapter: FakeAdapter = {
     calls,
@@ -396,6 +397,10 @@ function makeFakeAdapter(initial: ReaderSnapshotLike = makeSnapshot()): {
     },
     captureLocation() {
       return snapshot.location;
+    },
+    clearSelection() {
+      calls.clearSelection.push([]);
+      selectionListener?.(undefined);
     },
     subscribe(fn) {
       listener = fn;
@@ -654,6 +659,75 @@ describe("android reader (A10)", () => {
     expect(container.querySelector(".android-translation-result")?.getAttribute("data-expanded")).toBe("true");
     await act(async () => { byText(container, "button", "Copy").click(); });
     expect(copy).toHaveBeenCalledWith({ sessionId: SESSION_ID, requestId: retry.requestId });
+  });
+
+  it("offers Copy beside Translate, dismisses translation on outside tap without turning pages, and clears selection on dismiss", async () => {
+    const { factory, adapter } = makeFakeAdapter();
+    const providers: TranslationProvidersSnapshot = {
+      current: "microsoft",
+      providers: (["microsoft", "zpk", "lara", "traduck", "deepl"] as const).map((provider) => ({
+        provider,
+        configured: provider === "microsoft",
+        availability: "available",
+        credentialError: false,
+      })),
+    };
+    const translate = vi.fn<LeafAndroidBridge["translateSelection"]>().mockImplementation(async (req) =>
+      ok({ requestId: req.requestId, provider: "microsoft", text: "Good morning.", fallback: false, snapshot: providers }),
+    );
+    const copySelection = vi.fn<LeafAndroidBridge["copySelection"]>().mockResolvedValue(ok({}));
+    const bridge = makeBridge({
+      initialSettings: { mode: "paginated", pageLayout: "single", appearance: DEFAULT_ANDROID_APPEARANCE },
+      listTranslationProviders: async () => ok(providers),
+      translateSelection: translate,
+      copySelection,
+    });
+    ({ container, root } = await render(React.createElement(LeafApp, { bridge, readerAdapterFactory: factory })));
+    await act(async () => { container.querySelector<HTMLButtonElement>(".book-card-open")!.click(); });
+
+    // Selecting text offers both Translate and Copy; tapping Copy copies text and clears selection.
+    await act(async () => { adapter.emitSelection({ text: "Guten Morgen.", cfi: "p-1", rects: [] }); });
+    const bar = container.querySelector(".reader-selection-bar");
+    expect(bar).not.toBeNull();
+    expect(byText(container, "button", "Translate")).toBeTruthy();
+    await act(async () => { byText(container, "button", "Copy").click(); });
+    expect(copySelection).toHaveBeenCalledWith({ sessionId: SESSION_ID, text: "Guten Morgen." });
+    expect(adapter.calls.clearSelection.length).toBe(1);
+    expect(container.querySelector(".reader-selection-bar")).toBeNull();
+    expect(container.querySelector(".reader-selection-toast")?.textContent).toContain("Copied to clipboard.");
+
+    // Tapping outside the open translation sheet dismisses it and clears selection without turning pages.
+    await act(async () => { adapter.emitSelection({ text: "Guten Morgen.", cfi: "p-1", rects: [] }); });
+    await act(async () => { byText(container, "button", "Translate").click(); });
+    expect(container.querySelector(".android-translation-result")).not.toBeNull();
+    const backdrop = container.querySelector<HTMLElement>('[data-testid="reader-translation-backdrop"]')!;
+    expect(backdrop).not.toBeNull();
+    await act(async () => { backdrop.click(); });
+    expect(container.querySelector(".android-translation-result")).toBeNull();
+    expect(container.querySelector(".reader-selection-bar")).toBeNull();
+    expect(adapter.calls.clearSelection.length).toBe(2);
+    expect(adapter.calls.next.length).toBe(0);
+    expect(adapter.calls.previous.length).toBe(0);
+
+    // Clicking Dismiss also clears selection; reader interactions while translation is open never turn pages.
+    await act(async () => { adapter.emitSelection({ text: "Guten Morgen.", cfi: "p-1", rects: [] }); });
+    await act(async () => { byText(container, "button", "Translate").click(); });
+    await act(async () => { adapter.emitInteraction({ kind: "swipe", direction: "next" }); });
+    expect(adapter.calls.next.length).toBe(0);
+    expect(container.querySelector(".android-translation-result")).not.toBeNull();
+    await act(async () => { adapter.emitInteraction({ kind: "reader-click", zone: "right" }); });
+    expect(adapter.calls.next.length).toBe(0);
+    expect(container.querySelector(".android-translation-result")).toBeNull();
+    expect(container.querySelector(".reader-selection-bar")).toBeNull();
+    expect(adapter.calls.clearSelection.length).toBe(3);
+
+    // Explicit Dismiss button also clears selection cleanly.
+    await act(async () => { adapter.emitSelection({ text: "Guten Morgen.", cfi: "p-1", rects: [] }); });
+    await act(async () => { byText(container, "button", "Translate").click(); });
+    await act(async () => { byText(container, "button", "Dismiss").click(); });
+    expect(container.querySelector(".android-translation-result")).toBeNull();
+    expect(container.querySelector(".reader-selection-bar")).toBeNull();
+    expect(adapter.calls.clearSelection.length).toBe(4);
   });
 
   it("hides global chrome, toggles quiet controls, navigates nested TOC with focus restore, and persists mode/spread/theme", async () => {
