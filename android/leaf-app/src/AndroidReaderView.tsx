@@ -40,6 +40,7 @@ export interface ReaderAdapterLike {
   next(): Promise<void>;
   previous(): Promise<void>;
   captureLocation(): ReaderLocation;
+  clearSelection?(): void;
   subscribe(listener: (snapshot: ReaderSnapshot) => void): () => void;
   subscribeInteraction(listener: (interaction: ReaderInteraction) => void): () => void;
   subscribeSelection?(listener: (selection: ReaderSelection | undefined) => void): () => void;
@@ -165,7 +166,7 @@ export function AndroidReaderView(props: AndroidReaderViewProps): JSX.Element {
     onChooseTranslationProvider,
   } = props;
   const translation = useReaderTranslation(bridge, session.sessionId, translationSnapshot, onTranslationSnapshot);
-  const { resultRef: translationResultRef, close: closeTranslation } = translation;
+  const { resultRef: translationResultRef, close: closeTranslation, clearSelection: clearTranslationSelection } = translation;
   const normalized = useMemo(() => normalizeReaderSettings(settings), [settings]);
   const [snapshot, setSnapshot] = useState<ReaderSnapshot | null>(null);
   const [isLoading, setIsLoading] = useState(true);
@@ -176,6 +177,7 @@ export function AndroidReaderView(props: AndroidReaderViewProps): JSX.Element {
   const [localSettings, setLocalSettings] = useState<NormalizedReaderSettings>(() => normalizeReaderSettings(settings));
   const [marginClamped, setMarginClamped] = useState(false);
   const [scrubDraft, setScrubDraft] = useState<number | null>(null);
+  const [selectionCopyNotice, setSelectionCopyNotice] = useState<string | null>(null);
   const [systemDark, setSystemDark] = useState<boolean>(
     typeof window !== "undefined" && typeof window.matchMedia === "function"
       ? window.matchMedia("(prefers-color-scheme: dark)").matches
@@ -185,6 +187,7 @@ export function AndroidReaderView(props: AndroidReaderViewProps): JSX.Element {
   const stageRef = useRef<HTMLDivElement | null>(null);
   const translateButtonRef = useRef<HTMLButtonElement | null>(null);
   const translationSheetRef = useRef<HTMLDivElement | null>(null);
+  const selectionCopyTimerRef = useRef<number | null>(null);
   const topbarRef = useRef<HTMLElement | null>(null);
   const bottombarRef = useRef<HTMLElement | null>(null);
   const adapterRef = useRef<ReaderAdapterLike | null>(null);
@@ -208,11 +211,51 @@ export function AndroidReaderView(props: AndroidReaderViewProps): JSX.Element {
 
   const dismissTranslation = useCallback(() => {
     const restoreFocus = translationSheetRef.current?.contains(document.activeElement);
-    closeTranslation();
+    clearTranslationSelection();
+    adapterRef.current?.clearSelection?.();
     if (restoreFocus) {
-      window.setTimeout(() => (translateButtonRef.current ?? stageRef.current)?.focus({ preventScroll: true }), 0);
+      window.setTimeout(() => stageRef.current?.focus({ preventScroll: true }), 0);
     }
-  }, [closeTranslation]);
+  }, [clearTranslationSelection]);
+
+  const showSelectionCopyNotice = useCallback((message: string) => {
+    if (selectionCopyTimerRef.current !== null) {
+      window.clearTimeout(selectionCopyTimerRef.current);
+    }
+    setSelectionCopyNotice(message);
+    selectionCopyTimerRef.current = window.setTimeout(() => {
+      selectionCopyTimerRef.current = null;
+      setSelectionCopyNotice(null);
+    }, 2000);
+  }, []);
+
+  const handleCopySelection = useCallback(async () => {
+    const ok = await translation.copySelection();
+    if (ok) {
+      clearTranslationSelection();
+      adapterRef.current?.clearSelection?.();
+      showSelectionCopyNotice("Copied to clipboard.");
+    } else {
+      showSelectionCopyNotice("Couldn't copy selection.");
+    }
+  }, [clearTranslationSelection, showSelectionCopyNotice, translation]);
+
+  useEffect(() => () => {
+    if (selectionCopyTimerRef.current !== null) {
+      window.clearTimeout(selectionCopyTimerRef.current);
+      selectionCopyTimerRef.current = null;
+    }
+  }, []);
+
+  useEffect(() => {
+    if (translation.hasSelection || translation.result) {
+      if (selectionCopyTimerRef.current !== null) {
+        window.clearTimeout(selectionCopyTimerRef.current);
+        selectionCopyTimerRef.current = null;
+      }
+      setSelectionCopyNotice(null);
+    }
+  }, [translation.hasSelection, translation.result]);
 
   useEffect(() => { sessionRef.current = session; }, [session]);
   useEffect(() => { settingsRef.current = localSettings; }, [localSettings]);
@@ -366,8 +409,10 @@ export function AndroidReaderView(props: AndroidReaderViewProps): JSX.Element {
 
     const unsubscribeInteraction = adapter.subscribeInteraction((interaction: ReaderInteraction) => {
       if (cancelled || activeSheetRef.current !== null) return;
-      if (interaction.kind === "key" && interaction.key === "Escape" && translationResultRef.current) {
-        dismissTranslation();
+      if (translationResultRef.current) {
+        if (interaction.kind === "reader-click" || (interaction.kind === "key" && interaction.key === "Escape")) {
+          dismissTranslation();
+        }
         return;
       }
       if (interaction.kind === "swipe") {
@@ -755,31 +800,64 @@ export function AndroidReaderView(props: AndroidReaderViewProps): JSX.Element {
 
       {activeSheet === null && !isLoading && !error ? (
         translation.result ? (
-          <div ref={translationSheetRef} onMouseDown={(event) => {
-            if ((event.target as HTMLElement).closest("button")) event.preventDefault();
-          }}>
-            <AndroidTranslationResult
-              state={translation.result}
-              onClose={dismissTranslation}
-              onRetry={() => { void translation.translate(); }}
-              onCopy={translation.copy}
-            />
+          <div
+            className="reader-translation-backdrop"
+            data-testid="reader-translation-backdrop"
+            onMouseDown={(event) => {
+              if (event.target === event.currentTarget || (event.target as HTMLElement).closest("button")) {
+                event.preventDefault();
+              }
+            }}
+            onClick={(event) => {
+              if (event.target === event.currentTarget) {
+                event.preventDefault();
+                event.stopPropagation();
+                dismissTranslation();
+              }
+            }}
+          >
+            <div ref={translationSheetRef} className="reader-translation-sheet-wrap">
+              <AndroidTranslationResult
+                state={translation.result}
+                onClose={dismissTranslation}
+                onRetry={() => { void translation.translate(); }}
+                onCopy={translation.copy}
+              />
+            </div>
           </div>
         ) : translation.hasSelection || translation.selectionTooLong ? (
           <div className="reader-translation-action">
             {translation.hasSelection ? (
-              <button ref={translateButtonRef} type="button" className="btn-primary"
-                onMouseDown={(event) => event.preventDefault()}
-                onClick={(event) => {
-                  const focusSheet = event.detail === 0 && document.activeElement === event.currentTarget;
-                  void translation.translate();
-                  if (focusSheet) {
-                    window.setTimeout(() => translationSheetRef.current?.querySelector("button")?.focus(), 0);
-                  }
-                }}>
-                Translate
-              </button>
+              <div className="reader-selection-bar" role="group" aria-label="Selection actions">
+                <button
+                  ref={translateButtonRef}
+                  type="button"
+                  className="btn-primary"
+                  onMouseDown={(event) => event.preventDefault()}
+                  onClick={(event) => {
+                    const focusSheet = event.detail === 0 && document.activeElement === event.currentTarget;
+                    void translation.translate();
+                    if (focusSheet) {
+                      window.setTimeout(() => translationSheetRef.current?.querySelector("button")?.focus(), 0);
+                    }
+                  }}
+                >
+                  Translate
+                </button>
+                <button
+                  type="button"
+                  className="btn-secondary"
+                  onMouseDown={(event) => event.preventDefault()}
+                  onClick={() => { void handleCopySelection(); }}
+                >
+                  Copy
+                </button>
+              </div>
             ) : <p role="status">Select up to 5,000 characters to translate.</p>}
+          </div>
+        ) : selectionCopyNotice ? (
+          <div className="reader-selection-toast" role="status" aria-live="polite">
+            <p>{selectionCopyNotice}</p>
           </div>
         ) : null
       ) : null}

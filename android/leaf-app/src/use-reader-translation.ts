@@ -32,6 +32,13 @@ export function useReaderTranslation(
     show(null);
   }, [cancel, show]);
 
+  const clearSelection = useCallback(() => {
+    selectionRef.current = undefined;
+    setHasSelection(false);
+    setSelectionTooLong(false);
+    close();
+  }, [close]);
+
   const onSelection = useCallback((selection: ReaderSelection | undefined) => {
     const previous = selectionRef.current;
     if (previous?.text === selection?.text && previous?.cfi === selection?.cfi) return;
@@ -98,5 +105,12 @@ export function useReaderTranslation(
     return requestRef.current === requestId && response.ok;
   }
 
-  return { hasSelection, selectionTooLong, result, resultRef, onSelection, onSelectionTooLong, translate, close, copy };
+  async function copySelection(): Promise<boolean> {
+    const text = selectionRef.current?.text;
+    if (!text) return false;
+    const response = await bridge.copySelection({ sessionId, text });
+    return response.ok;
+  }
+
+  return { hasSelection, selectionTooLong, result, resultRef, onSelection, onSelectionTooLong, translate, close, clearSelection, copy, copySelection };
 }
