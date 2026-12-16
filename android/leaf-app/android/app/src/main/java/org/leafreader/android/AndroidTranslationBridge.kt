@@ -159,6 +159,25 @@ class AndroidTranslationBridge(context: Context, private val isActiveSession: (S
         }
     }
 
+    fun copySelection(call: PluginCall, sessionId: String, text: String) {
+        main.post {
+            if (!resumed || destroyed || !sessionIsActive(sessionId)) {
+                cloudError(call, CloudFailureCode.CANCELLED)
+                return@post
+            }
+            try {
+                val clip = ClipData.newPlainText("Leaf selection", text)
+                clip.description.extras = PersistableBundle().apply {
+                    putBoolean(ClipDescription.EXTRA_IS_SENSITIVE, true)
+                }
+                appContext.getSystemService(ClipboardManager::class.java).setPrimaryClip(clip)
+                LeafBridgePlugin.resolveOk(call, JSObject())
+            } catch (_: RuntimeException) {
+                cloudError(call, CloudFailureCode.SERVICE_ERROR)
+            }
+        }
+    }
+
     private fun manage(
         call: PluginCall,
         invalidate: Boolean = true,

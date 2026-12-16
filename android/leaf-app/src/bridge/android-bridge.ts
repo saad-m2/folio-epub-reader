@@ -54,6 +54,10 @@ type TranslationRequestKey = z.infer<typeof TranslationRequestKeySchema>;
 const TranslationRequestSchema = TranslationRequestKeySchema.extend({
   text: z.string().trim().min(1).max(5000),
 });
+const CopySelectionRequestSchema = z.object({
+  sessionId: UuidSchema,
+  text: z.string().trim().min(1).max(5000),
+}).strict();
 const TranslationResponseSchema = z.object({
   requestId: UuidSchema,
   provider: TranslationProviderSchema,
@@ -384,6 +388,7 @@ export interface LeafBridgePlugin {
   translateSelection(request: unknown): Promise<unknown>;
   cancelTranslation(request: unknown): Promise<unknown>;
   copyTranslation(request: unknown): Promise<unknown>;
+  copySelection(request: unknown): Promise<unknown>;
   getLaunchState(request?: Record<string, never>): Promise<unknown>;
   listLibrary(request?: Record<string, never>): Promise<unknown>;
   getBookDetails(request: unknown): Promise<unknown>;
@@ -423,6 +428,7 @@ export interface LeafAndroidBridge {
   translateSelection(request: TranslationRequestKey & { text: string }): Promise<LeafBridgeResult<TranslationResponse>>;
   cancelTranslation(request: TranslationRequestKey): Promise<LeafBridgeResult<Record<string, never>>>;
   copyTranslation(request: TranslationRequestKey): Promise<LeafBridgeResult<Record<string, never>>>;
+  copySelection(request: { sessionId: string; text: string }): Promise<LeafBridgeResult<Record<string, never>>>;
   getLaunchState(): Promise<LeafBridgeResult<AndroidLaunchState>>;
   listLibrary(): Promise<LeafBridgeResult<AndroidLibraryBook[]>>;
   getBookDetails(request: { bookId: string }): Promise<LeafBridgeResult<AndroidLibraryBook>>;
@@ -629,6 +635,9 @@ export function createLeafAndroidBridge(rawPlugin?: unknown): LeafAndroidBridge 
     },
     copyTranslation(request) {
       return callPlugin(rawPlugin, "copyTranslation", TranslationRequestKeySchema, EmptyRequestSchema, request);
+    },
+    copySelection(request) {
+      return callPlugin(rawPlugin, "copySelection", CopySelectionRequestSchema, EmptyRequestSchema, request);
     },
     getLaunchState() {
       return callPlugin(rawPlugin, "getLaunchState", EmptyRequestSchema, AndroidLaunchStateSchema, {});

@@ -292,6 +292,19 @@ public class LeafBridgePlugin extends Plugin {
         if (requestId != null) translation.copy(call, sessionId, requestId);
     }
 
+    @PluginMethod
+    public void copySelection(PluginCall call) {
+        if (!authorize(call) || !rejectUnknownKeys(call, new String[] { "sessionId", "text" })) return;
+        String sessionId = requireUuidField(call, "sessionId");
+        if (sessionId == null) return;
+        Object text = call.getData().remove("text");
+        if (!(text instanceof String) || ((String) text).length() > 5000 || ((String) text).isBlank()) {
+            resolveInvalidRequest(call);
+            return;
+        }
+        translation.copySelection(call, sessionId, (String) text);
+    }
+
     private String translationProviderRequest(PluginCall call) {
         if (!authorize(call) || !rejectUnknownKeys(call, new String[] { "provider" })) return null;
         return translationProvider(call);

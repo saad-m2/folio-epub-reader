@@ -34,6 +34,7 @@ function makePlugin(overrides: Partial<LeafBridgePlugin> = {}): LeafBridgePlugin
     translateSelection: vi.fn(unavailable),
     cancelTranslation: vi.fn(unavailable),
     copyTranslation: vi.fn(unavailable),
+    copySelection: vi.fn(unavailable),
     getLaunchState: vi.fn(async () => ({
       ok: true,
       value: { hasSavedInstanceState: false, coldLaunchOpensLibrary: true, bookCount: 2 },
@@ -248,6 +249,25 @@ describe("Android cloud translation bridge", () => {
     expect(plugin.translateSelection).not.toHaveBeenCalled();
     await bridge.translateSelection(request);
     expect(plugin.translateSelection).toHaveBeenCalledWith(request);
+  });
+
+  it("validates copySelection payload before calling native code", async () => {
+    const plugin = makePlugin({ copySelection: vi.fn(async () => ({ ok: true, value: {} })) });
+    const bridge = createLeafAndroidBridge(plugin);
+    await expect(bridge.copySelection({ sessionId: SESSION_ID, text: "   " })).resolves.toMatchObject({
+      ok: false, error: { code: "INVALID_REQUEST" },
+    });
+    await expect(bridge.copySelection({ sessionId: SESSION_ID, text: "x".repeat(5001) })).resolves.toMatchObject({
+      ok: false, error: { code: "INVALID_REQUEST" },
+    });
+    await expect(bridge.copySelection({ sessionId: "bad", text: "Hallo" })).resolves.toMatchObject({
+      ok: false, error: { code: "INVALID_REQUEST" },
+    });
+    expect(plugin.copySelection).not.toHaveBeenCalled();
+    await expect(bridge.copySelection({ sessionId: SESSION_ID, text: "  Guten Tag.  " })).resolves.toEqual({
+      ok: true, value: {},
+    });
+    expect(plugin.copySelection).toHaveBeenCalledWith({ sessionId: SESSION_ID, text: "Guten Tag." });
   });
 });
 
