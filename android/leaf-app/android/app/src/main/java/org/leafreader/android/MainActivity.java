@@ -3,6 +3,7 @@ package org.leafreader.android;
 import android.content.Intent;
 import android.net.Uri;
 import android.os.Bundle;
+import android.view.ActionMode;
 import android.webkit.DownloadListener;
 import android.widget.TextView;
 import androidx.activity.OnBackPressedCallback;
@@ -108,6 +109,20 @@ public class MainActivity extends BridgeActivity {
                         null);
             }
         });
+    }
+
+    @Override
+    public void onActionModeStarted(ActionMode mode) {
+        super.onActionModeStarted(mode);
+        if (mode == null || getBridge() == null) {
+            return;
+        }
+        if (getBridge().getWebView() instanceof LeafBridgeWebView) {
+            LeafBridgeWebView webView = (LeafBridgeWebView) getBridge().getWebView();
+            if (webView.shouldSuppressSelectionMenu(mode.getMenu())) {
+                mode.getMenu().clear();
+            }
+        }
     }
 
     @Override

@@ -158,6 +158,7 @@ public class LeafBridgePlugin extends Plugin {
 
     @Override
     protected void handleOnDestroy() {
+        setReaderSelectionMenuSuppressed(false);
         translation.destroy();
         if (appUpdater != null) {
             appUpdater.destroy();
@@ -194,6 +195,12 @@ public class LeafBridgePlugin extends Plugin {
             }
         }
         super.handleOnDestroy();
+    }
+
+    private void setReaderSelectionMenuSuppressed(boolean suppressed) {
+        if (getBridge() != null && getBridge().getWebView() instanceof LeafBridgeWebView) {
+            ((LeafBridgeWebView) getBridge().getWebView()).setReaderSelectionMenuSuppressed(suppressed);
+        }
     }
 
     @PluginMethod
@@ -428,6 +435,7 @@ public class LeafBridgePlugin extends Plugin {
             value.put("accessGeneration", session.accessGeneration());
             value.put("progress", book.progress());
             value.put("locator", locatorValue);
+            setReaderSelectionMenuSuppressed(true);
             resolveOk(call, value);
         } catch (RuntimeException e) {
             resolveServiceUnavailable(call);
@@ -458,6 +466,7 @@ public class LeafBridgePlugin extends Plugin {
             }
             closeCachedSessionFile(sessionId);
             translation.closeSession(sessionId);
+            setReaderSelectionMenuSuppressed(false);
             JSObject value = new JSObject();
             value.put("sessionId", sessionId);
             value.put("closed", true);
@@ -2252,6 +2261,8 @@ public class LeafBridgePlugin extends Plugin {
                     System.currentTimeMillis());
             if (outcome == null || outcome.status() != PreOpenOutcome.Status.OPENED) {
                 closeCachedSessionFilesForBook(bookId);
+            } else {
+                setReaderSelectionMenuSuppressed(true);
             }
             resolveOk(call, preOpenOutcomeToJson(outcome));
         });
