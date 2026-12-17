@@ -2,13 +2,13 @@
 
 Use this procedure to integrate an approved feature and publish its update. General working and verification rules are in the [agent guidelines](AGENT-GUIDELINES.md); update affected documentation under the [documentation policy](DOCUMENTATION-POLICY.md). User installation/update instructions and dated release history remain in [Windows releases and updates](../release/UPDATES.md).
 
-For small features, first finish the [small-feature workflow](SMALL-FEATURE-WORKFLOW.md), including owner testing. Approval of that preview authorizes merge, push, and publication; do not repeat the permission request unless scope or behavior materially changes. Documentation-only maintenance does not itself require an application release.
+For small features, first finish the [small-feature workflow](SMALL-FEATURE-WORKFLOW.md). No separate preview or approval gate is required before releasing; proceed directly to publication once implementation and verification are complete. Documentation-only maintenance does not itself require an application release.
 
 ## Integrate and publish
 
-1. Fetch again and incorporate any newer `main` changes into the feature branch. Resolve conflicts, inspect the combined diff, and rerun verification on the integrated result. If integration materially changes the approved behavior, provide a fresh preview and obtain approval of that result.
+1. Ensure `main` is up to date with `origin/main`. If the work was done on a separate branch, integrate latest `main`, resolve any conflicts, rerun verification on the combined diff, and fast-forward or merge into `main` without squashing.
 2. Prepare the next unused version under [version and packaging rules](#version-and-packaging-rules), normally a patch increment for a small compatible improvement. Update `package.json` and any lockfile metadata affected by the version change, plus relevant release notes/docs. Preserve installer/update identity. Run `pnpm check`, `pnpm test`, and `pnpm package:release` on the final candidate and record the actual qualification scope. Do not bypass a failing release check.
-3. Commit the final result and fast-forward `main` to the tested feature commit where possible, using a clean checkout without disturbing unrelated work. If `main` advances again, integrate and verify again. Push `main` normally; do not force-push. Tag the tested release commit with its matching `vVERSION` and push that tag.
+3. Commit the final release preparation on `main` and push `main` normally; do not force-push. Tag the tested release commit with its matching `vVERSION` and push that tag.
 4. Monitor CI through completion. The current [release workflow](../../.github/workflows/ci-release.yml) creates a draft. Review its version, commit, checks, notes, and required installer/Squirrel/evidence files, then publish it as a normal, non-prerelease release so the updater can discover it. Creating or pushing a tag alone does not complete the release.
 5. Report the released version, commit, release link, checks, and any unrun qualification. Where feasible, verify the real installed older-version update flow; distinguish publication from a verified download/restart. Keep the existing [qualification scope](../release/QUALIFICATION.md) explicit.
 
