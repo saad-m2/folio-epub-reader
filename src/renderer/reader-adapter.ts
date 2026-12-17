@@ -22,10 +22,21 @@ export type ReaderFontProvider = { getFontData(family: string): Promise<{ family
 export type ReaderAdapterOptions = { reflowPolicy?: ReflowPolicy; hideScrollbars?: boolean; paginatedPageMargins?: boolean; touchNavigation?: boolean; fontProvider?: ReaderFontProvider };
 type Listener = (snapshot: ReaderSnapshot) => void;
 type FrameContents = { document: Document; window?: Window; cfiFromRange?: (range: Range) => string };
+type RenditionManager = {
+  container?: HTMLElement;
+  stage?: { orientationChangeFunc?: EventListener };
+  settings?: { axis?: string; direction?: string; fullsize?: boolean };
+  scrollTo?: (x: number, y: number, silent?: boolean) => void;
+  scrollBy?: (x: number, y: number, silent?: boolean) => void;
+};
+type ViewportAxisBounds = { start: number; end: number; vertical: boolean };
+type TextSlice = { node: Text; start: number; end: number };
+type TextPosition = { node: Text; offset: number };
 
 const MAX_SELECTION_LENGTH = 5000;
 const MAX_SELECTION_RECTS = 40;
 const MAX_SELECTION_CFI_LENGTH = 4000;
+const VIEWPORT_CLAMP_EPSILON = 2;
 
 const timeout = <T>(promise: Promise<T>, stage = "readiness"): Promise<T> => withTimeout(promise, `Reader ${stage} timed out`);
 const withoutFragment = (href: string): string => href.split("#")[0] ?? href;
@@ -73,7 +84,137 @@ const PAGINATED_CHAPTER_BREAK = `
     .epubjs-chapter { break-before: page; }
   }
   .epubjs-chapter { page-break-before: always; }
+  html, body { overflow-anchor: none; }
 `;
+
+function nonEmptyRects(rects: ArrayLike<DOMRect>): DOMRect[] {
+  const result: DOMRect[] = [];
+  for (let i = 0; i < rects.length; i++) {
+    const rect = rects[i];
+    if (rect && Number.isFinite(rect.left) && Number.isFinite(rect.top) && rect.width > 0 && rect.height > 0) {
+      result.push(rect);
+    }
+  }
+  return result;
+}
+
+function rectInsideAxis(rect: DOMRect, bounds: ViewportAxisBounds): boolean {
+  if (bounds.vertical) {
+    return rect.bottom > bounds.start + VIEWPORT_CLAMP_EPSILON && rect.top < bounds.end - VIEWPORT_CLAMP_EPSILON;
+  }
+  return rect.right > bounds.start + VIEWPORT_CLAMP_EPSILON && rect.left < bounds.end - VIEWPORT_CLAMP_EPSILON;
+}
+
+function rectOutsideAxis(rect: DOMRect, bounds: ViewportAxisBounds): boolean {
+  if (bounds.vertical) {
+    return rect.bottom <= bounds.start + VIEWPORT_CLAMP_EPSILON || rect.top >= bounds.end - VIEWPORT_CLAMP_EPSILON;
+  }
+  return rect.right <= bounds.start + VIEWPORT_CLAMP_EPSILON || rect.left >= bounds.end - VIEWPORT_CLAMP_EPSILON;
+}
+
+function collectRangeTextSlices(document: Document, range: Range): TextSlice[] {
+  if (range.startContainer.nodeType === 3 && range.startContainer === range.endContainer) {
+    if (range.startOffset < range.endOffset) {
+      return [{ node: range.startContainer as Text, start: range.startOffset, end: range.endOffset }];
+    }
+    return [];
+  }
+  const root = range.commonAncestorContainer;
+  if (!root) return [];
+  const walker = document.createTreeWalker(root, 4);
+  const slices: TextSlice[] = [];
+  let node: Node | null;
+  while ((node = walker.nextNode())) {
+    const text = node as Text;
+    if (typeof range.intersectsNode === "function" && !range.intersectsNode(text)) continue;
+    const start = text === range.startContainer ? range.startOffset : 0;
+    const end = text === range.endContainer ? range.endOffset : text.length;
+    if (start < end) slices.push({ node: text, start, end });
+  }
+  return slices;
+}
+
+function clampRangeToViewportAxis(
+  document: Document,
+  range: Range,
+  bounds: ViewportAxisBounds,
+): { status: "unchanged" } | { status: "none-visible" } | { status: "clamped"; start: TextPosition; end: TextPosition } {
+  const initialRects = nonEmptyRects(range.getClientRects());
+  if (!initialRects.length) return { status: "unchanged" };
+  const hasOutside = initialRects.some(rect => rectOutsideAxis(rect, bounds));
+  if (!hasOutside) return { status: "unchanged" };
+  const hasInside = initialRects.some(rect => rectInsideAxis(rect, bounds));
+  if (!hasInside) return { status: "none-visible" };
+
+  const slices = collectRangeTextSlices(document, range);
+  if (!slices.length) return { status: "unchanged" };
+
+  const probe = document.createRange();
+  const sliceRects = (node: Text, start: number, end: number): DOMRect[] => {
+    if (start >= end) return [];
+    probe.setStart(node, start);
+    probe.setEnd(node, end);
+    return nonEmptyRects(probe.getClientRects());
+  };
+  const hasVisibleRect = (node: Text, start: number, end: number): boolean =>
+    sliceRects(node, start, end).some(rect => rectInsideAxis(rect, bounds));
+
+  let startPos: TextPosition | undefined;
+  let startSliceIndex = -1;
+  for (let i = 0; i < slices.length; i++) {
+    const slice = slices[i]!;
+    const rects = sliceRects(slice.node, slice.start, slice.end);
+    if (!rects.some(rect => rectInsideAxis(rect, bounds))) continue;
+    startSliceIndex = i;
+    if (!rects.some(rect => rectOutsideAxis(rect, bounds))) {
+      startPos = { node: slice.node, offset: slice.start };
+    } else {
+      let lo = slice.start;
+      let hi = slice.end;
+      while (lo < hi) {
+        const mid = Math.floor((lo + hi + 1) / 2);
+        if (hasVisibleRect(slice.node, slice.start, mid)) hi = mid - 1;
+        else lo = mid;
+      }
+      startPos = { node: slice.node, offset: lo };
+    }
+    break;
+  }
+  if (!startPos || startSliceIndex < 0) return { status: "none-visible" };
+
+  let endPos: TextPosition | undefined;
+  for (let i = slices.length - 1; i >= startSliceIndex; i--) {
+    const slice = slices[i]!;
+    const effectiveStart = i === startSliceIndex ? startPos.offset : slice.start;
+    if (effectiveStart >= slice.end) continue;
+    const rects = sliceRects(slice.node, effectiveStart, slice.end);
+    if (!rects.some(rect => rectInsideAxis(rect, bounds))) continue;
+    if (!rects.some(rect => rectOutsideAxis(rect, bounds))) {
+      endPos = { node: slice.node, offset: slice.end };
+    } else {
+      let lo = effectiveStart;
+      let hi = slice.end - 1;
+      while (lo < hi) {
+        const mid = Math.floor((lo + hi + 1) / 2);
+        if (hasVisibleRect(slice.node, mid, slice.end)) lo = mid;
+        else hi = mid - 1;
+      }
+      endPos = { node: slice.node, offset: lo + 1 };
+    }
+    break;
+  }
+  if (!endPos) return { status: "none-visible" };
+  if (startPos.node === endPos.node && startPos.offset >= endPos.offset) return { status: "none-visible" };
+  if (
+    startPos.node === range.startContainer &&
+    startPos.offset === range.startOffset &&
+    endPos.node === range.endContainer &&
+    endPos.offset === range.endOffset
+  ) {
+    return { status: "unchanged" };
+  }
+  return { status: "clamped", start: startPos, end: endPos };
+}
 
 function replacementBook(book: Book): ReplacementBook {
   return {
@@ -150,6 +291,9 @@ export class ReaderAdapter {
   private selectionAtPressUntil = 0;
   private lastBrowserSelectionClearAt = 0;
   private clearingSelectionProgrammatically = false;
+  private clampingSelection = false;
+  private viewportGuardCleanup: (() => void) | undefined;
+  private restorePaginatedScroll: (() => void) | undefined;
   private hostTouchStart: { x: number; y: number; time: number } | undefined;
   private readonly onHostMouseDown = (event: MouseEvent): void => {
     if (!this.book || !this.touchNavigation || event.button !== 0) return;
@@ -401,8 +545,8 @@ export class ReaderAdapter {
   async reflow(appearance: Appearance): Promise<ReaderSnapshot> { return this.applyAppearance(appearance); }
   // epub.js reports the new location through relocated after navigation. Reading
   // currentLocation here would duplicate its DOM mapping before that event.
-  async next(): Promise<void> { this.clearSelection(); await this.queueLayout(async () => { await this.rendition?.next(); return this.snapshot!; }); }
-  async previous(): Promise<void> { this.clearSelection(); await this.queueLayout(async () => { await this.rendition?.prev(); return this.snapshot!; }); }
+  async next(): Promise<void> { this.clearSelection(); await this.queueLayout(async () => { this.restorePaginatedScroll?.(); await this.rendition?.next(); return this.snapshot!; }); }
+  async previous(): Promise<void> { this.clearSelection(); await this.queueLayout(async () => { this.restorePaginatedScroll?.(); await this.rendition?.prev(); return this.snapshot!; }); }
 
   private queueLayout(task: () => Promise<ReaderSnapshot>): Promise<ReaderSnapshot> {
     const requested = ++this.requestedLayout;
@@ -445,6 +589,7 @@ export class ReaderAdapter {
     this.selectionAtPressUntil = 0;
     this.lastBrowserSelectionClearAt = 0;
     this.clearingSelectionProgrammatically = false;
+    this.clampingSelection = false;
     ++this.operation;
     ++this.requestedLayout;
     this.clearSelection();
@@ -477,11 +622,192 @@ export class ReaderAdapter {
     for (const listener of this.selectionListeners) listener(selection);
   }
 
+  private renditionManager(): RenditionManager | undefined {
+    return (this.rendition as unknown as { manager?: RenditionManager } | undefined)?.manager;
+  }
+
+  private cleanupViewportScrollGuard(): void {
+    this.viewportGuardCleanup?.();
+    this.viewportGuardCleanup = undefined;
+    this.restorePaginatedScroll = undefined;
+  }
+
+  private installViewportScrollGuard(operation: number): void {
+    if (operation !== this.operation || this.viewportGuardCleanup) return;
+    const manager = this.renditionManager();
+    const container = manager?.container;
+    if (!container) return;
+
+    if (this.mode === "paginated") {
+      container.style.overflowAnchor = "none";
+      let expectedLeft = container.scrollLeft;
+      let expectedTop = container.scrollTop;
+      let snapPending = false;
+      const origScrollTo = typeof manager.scrollTo === "function" ? manager.scrollTo : undefined;
+      const origScrollBy = typeof manager.scrollBy === "function" ? manager.scrollBy : undefined;
+
+      const syncExpected = (): void => {
+        expectedLeft = container.scrollLeft;
+        expectedTop = container.scrollTop;
+        snapPending = false;
+      };
+
+      const restoreFramesScroll = (): void => {
+        for (const frameDoc of this.frameCleanups.keys()) {
+          const win = frameDoc.defaultView;
+          if (win && (win.scrollX !== 0 || win.scrollY !== 0)) {
+            try { win.scrollTo(0, 0); } catch { /* Detached frame; ignore. */ }
+          }
+        }
+      };
+
+      const restoreIfDrifted = (): void => {
+        if (operation !== this.operation) return;
+        restoreFramesScroll();
+        if (Math.abs(container.scrollLeft - expectedLeft) <= 0.5 && Math.abs(container.scrollTop - expectedTop) <= 0.5) {
+          return;
+        }
+        const beforeLeft = container.scrollLeft;
+        const beforeTop = container.scrollTop;
+        container.scrollLeft = expectedLeft;
+        container.scrollTop = expectedTop;
+        if (container.scrollLeft !== beforeLeft || container.scrollTop !== beforeTop) {
+          snapPending = true;
+        }
+        // If layout shrunk and the browser clamped the target, adopt the clamped bound.
+        if (Math.abs(container.scrollLeft - expectedLeft) > 0.5) expectedLeft = container.scrollLeft;
+        if (Math.abs(container.scrollTop - expectedTop) > 0.5) expectedTop = container.scrollTop;
+      };
+
+      if (origScrollTo) {
+        manager.scrollTo = (x: number, y: number, silent?: boolean) => {
+          origScrollTo.call(manager, x, y, silent);
+          syncExpected();
+        };
+      }
+      if (origScrollBy) {
+        manager.scrollBy = (x: number, y: number, silent?: boolean) => {
+          restoreIfDrifted();
+          origScrollBy.call(manager, x, y, silent);
+          syncExpected();
+        };
+      }
+
+      const onGuardScroll = (event: Event): void => {
+        if (operation !== this.operation || event.target !== container) return;
+        const drifted = Math.abs(container.scrollLeft - expectedLeft) > 0.5 || Math.abs(container.scrollTop - expectedTop) > 0.5;
+        if (drifted) {
+          event.stopImmediatePropagation();
+          restoreIfDrifted();
+          return;
+        }
+        if (snapPending) {
+          snapPending = false;
+          event.stopImmediatePropagation();
+        }
+      };
+
+      this.host.addEventListener("scroll", onGuardScroll, true);
+      this.restorePaginatedScroll = restoreIfDrifted;
+      this.viewportGuardCleanup = () => {
+        this.host.removeEventListener("scroll", onGuardScroll, true);
+        if (origScrollTo) manager.scrollTo = origScrollTo;
+        if (origScrollBy) manager.scrollBy = origScrollBy;
+      };
+      return;
+    }
+
+    const onContinuousGuardScroll = (event: Event): void => {
+      if (operation !== this.operation || event.target !== container) return;
+      if (manager?.settings?.axis === "vertical" && Math.abs(container.scrollLeft) > 0.5) {
+        container.scrollLeft = 0;
+      }
+    };
+    this.host.addEventListener("scroll", onContinuousGuardScroll, true);
+    this.viewportGuardCleanup = () => {
+      this.host.removeEventListener("scroll", onContinuousGuardScroll, true);
+    };
+  }
+
+  private paginatedViewportAxisBounds(frame: HTMLElement): ViewportAxisBounds | undefined {
+    const manager = this.renditionManager();
+    const viewportEl = manager?.container ?? this.host;
+    const viewportRect = viewportEl.getBoundingClientRect();
+    if (!Number.isFinite(viewportRect.width) || viewportRect.width <= 0 || !Number.isFinite(viewportRect.height) || viewportRect.height <= 0) {
+      return undefined;
+    }
+    const frameRect = frame.getBoundingClientRect();
+    const vertical = manager?.settings?.axis === "vertical";
+    if (vertical) {
+      const scaleY = frame.clientHeight ? frameRect.height / frame.clientHeight : 1;
+      if (!Number.isFinite(scaleY) || scaleY <= 0) return undefined;
+      const top = Number.isFinite(viewportRect.top) ? viewportRect.top : 0;
+      const bottom = Number.isFinite(viewportRect.bottom) ? viewportRect.bottom : top + viewportRect.height;
+      return { start: (top - frameRect.top) / scaleY, end: (bottom - frameRect.top) / scaleY, vertical: true };
+    }
+    const scaleX = frame.clientWidth ? frameRect.width / frame.clientWidth : 1;
+    if (!Number.isFinite(scaleX) || scaleX <= 0) return undefined;
+    const left = Number.isFinite(viewportRect.left) ? viewportRect.left : 0;
+    const right = Number.isFinite(viewportRect.right) ? viewportRect.right : left + viewportRect.width;
+    return { start: (left - frameRect.left) / scaleX, end: (right - frameRect.left) / scaleX, vertical: false };
+  }
+
+  private clampPaginatedSelection(document: Document, frame: HTMLElement, selection: Selection): boolean {
+    if (this.mode !== "paginated" || this.clampingSelection || selection.isCollapsed || selection.rangeCount === 0) {
+      return true;
+    }
+    const bounds = this.paginatedViewportAxisBounds(frame);
+    if (!bounds) return true;
+    const range = selection.getRangeAt(0);
+    const result = clampRangeToViewportAxis(document, range, bounds);
+    if (result.status === "unchanged") return true;
+    if (result.status === "none-visible") {
+      this.clearSelectionState(true, false);
+      return false;
+    }
+
+    let isBackward = false;
+    if (selection.anchorNode && selection.focusNode) {
+      if (selection.anchorNode === selection.focusNode) {
+        isBackward = selection.anchorOffset > selection.focusOffset;
+      } else {
+        try {
+          isBackward = Boolean(selection.anchorNode.compareDocumentPosition(selection.focusNode) & 2);
+        } catch {
+          isBackward = false;
+        }
+      }
+    }
+
+    this.clampingSelection = true;
+    try {
+      if (typeof selection.setBaseAndExtent === "function") {
+        if (isBackward) {
+          selection.setBaseAndExtent(result.end.node, result.end.offset, result.start.node, result.start.offset);
+        } else {
+          selection.setBaseAndExtent(result.start.node, result.start.offset, result.end.node, result.end.offset);
+        }
+      } else {
+        const clamped = document.createRange();
+        clamped.setStart(result.start.node, result.start.offset);
+        clamped.setEnd(result.end.node, result.end.offset);
+        selection.removeAllRanges();
+        selection.addRange(clamped);
+      }
+    } finally {
+      this.clampingSelection = false;
+      this.restorePaginatedScroll?.();
+    }
+    return true;
+  }
+
   private captureSelection(contents: FrameContents): void {
+    if (this.clampingSelection) return;
+    if (this.mode === "paginated") this.restorePaginatedScroll?.();
     const document = contents.document;
     const selection = contents.window?.getSelection() ?? document.getSelection();
     if (!selection || selection.isCollapsed || selection.rangeCount === 0) {
-      if (this.selectionDocument === document || this.selection) {
+      if (this.selectionDocument === document) {
         if (this.touchNavigation && !this.clearingSelectionProgrammatically) {
           this.lastBrowserSelectionClearAt = Date.now();
         }
@@ -489,14 +815,21 @@ export class ReaderAdapter {
       }
       return;
     }
+    const frame = document.defaultView?.frameElement as HTMLElement | null;
+    if (!frame || !this.host.contains(frame)) { this.clearSelection(); return; }
+    if (this.mode === "paginated") {
+      if (!this.clampPaginatedSelection(document, frame, selection)) return;
+      if (selection.isCollapsed || selection.rangeCount === 0) {
+        if (this.selectionDocument === document) this.clearSelectionState(false, false);
+        return;
+      }
+    }
     const text = selection.toString().replace(/\r\n?/g, "\n").split("\n").map(line => line.replace(/[\t\f\v ]+/g, " ").trim()).join("\n").replace(/\n{3,}/g, "\n\n").trim();
     if (!text || text.length > MAX_SELECTION_LENGTH) {
       this.clearSelection();
       if (text.length > MAX_SELECTION_LENGTH) for (const listener of this.selectionIssueListeners) listener();
       return;
     }
-    const frame = document.defaultView?.frameElement as HTMLElement | null;
-    if (!frame || !this.host.contains(frame)) { this.clearSelection(); return; }
     const hostRect = this.host.getBoundingClientRect();
     const frameRect = frame.getBoundingClientRect();
     const scaleX = frame.clientWidth ? frameRect.width / frame.clientWidth : 1;
@@ -600,6 +933,7 @@ export class ReaderAdapter {
           }
           return;
         }
+        if (event.button === 0) this.clearSelection();
         return;
       }
       const frame = document.defaultView?.frameElement as HTMLElement | null;
@@ -647,7 +981,14 @@ export class ReaderAdapter {
       document.addEventListener("touchcancel", onTouchCancel, { passive: true });
     }
     const refreshSelection = (): void => {
-      if (operation === this.operation && this.selection) this.captureSelection(contents);
+      if (operation !== this.operation) return;
+      if (this.mode === "paginated") {
+        const win = contents.window;
+        if (win && (win.scrollX !== 0 || win.scrollY !== 0)) {
+          try { win.scrollTo(0, 0); } catch { /* Detached frame; ignore. */ }
+        }
+      }
+      if (this.selection && this.selectionDocument === document) this.captureSelection(contents);
     };
     this.host.addEventListener("scroll", refreshSelection, true);
     contents.window?.addEventListener("scroll", refreshSelection);
@@ -700,13 +1041,14 @@ export class ReaderAdapter {
     // Apply both appearance and chapter breaks to every frame before layout.
     this.currentStylesheet = themeStylesheet;
     this.rendition.hooks?.content?.register((contents: FrameContents) => {
+      this.installViewportScrollGuard(operation);
       this.styleFrame(contents.document);
       this.attachFrame(contents, operation);
     });
 
     this.rendition.on("relocated", (location: unknown) => {
       if (operation !== this.operation) return;
-      this.clearSelection();
+      if (this.mode === "paginated") this.clearSelection();
       // The event already contains the measured location. Recomputing it walks
       // the publication DOM again and delays navigation in long chapters.
       this.updateSnapshot(location);
@@ -720,10 +1062,12 @@ export class ReaderAdapter {
     });
     await timeout(this.rendition.display(), "initial display");
     if (operation !== this.operation) throw new Error("Reader operation superseded");
+    this.installViewportScrollGuard(operation);
     return operation;
   }
 
   private destroyRendition(): void {
+    this.cleanupViewportScrollGuard();
     // epub.js binds metadata hooks to each rendition but leaves them on the
     // book's spine after destroy, where they retain and call obsolete renderers.
     for (const hook of this.renditionSpineHooks) this.book?.spine.hooks?.content.deregister(hook);

@@ -1058,4 +1058,295 @@ describe("ReaderAdapter", () => {
 
     await adapter.close();
   });
+
+  it("locks paginated scrollLeft against browser selection drift and keeps page turns aligned", async () => {
+    const mockBook = createMockBook();
+    const container = document.createElement("div");
+    host.appendChild(container);
+    let scrollLeft = 0;
+    let scrollTop = 0;
+    Object.defineProperty(container, "scrollLeft", {
+      get: () => scrollLeft,
+      set: (value: number) => { scrollLeft = value; },
+      configurable: true,
+    });
+    Object.defineProperty(container, "scrollTop", {
+      get: () => scrollTop,
+      set: (value: number) => { scrollTop = value; },
+      configurable: true,
+    });
+
+    const manager = {
+      container,
+      settings: { axis: "horizontal", direction: "ltr" },
+      scrollTo(x: number, y: number) {
+        scrollLeft = x;
+        scrollTop = y;
+      },
+      scrollBy(x: number, y: number) {
+        scrollLeft += x;
+        scrollTop += y;
+      },
+    };
+    const rendition = mockBook.renderTo();
+    Object.assign(rendition, { manager });
+    mockBook.renderTo.mockImplementation((targetHost: HTMLElement) => {
+      targetHost.appendChild(container);
+      return rendition;
+    });
+    rendition.next.mockImplementation(async () => { manager.scrollBy(400, 0); });
+    vi.doMock("epubjs", () => ({ default: vi.fn().mockReturnValue(mockBook) }));
+    const { ReaderAdapter } = await import("../src/renderer/reader-adapter");
+    const adapter = new ReaderAdapter(host, { touchNavigation: true });
+    const appearance = { theme: "light" as const, fontSize: 16, margin: 24, lineHeight: 1.5, paragraphSpacing: 0, fontFamily: "Georgia" };
+    await adapter.open({ archiveBytes: new ArrayBuffer(0), mode: "paginated", appearance });
+
+    const engineScrollListener = vi.fn();
+    container.addEventListener("scroll", engineScrollListener);
+
+    // Move intentionally to page 2 (scrollLeft = 400).
+    manager.scrollTo(400, 0);
+    expect(container.scrollLeft).toBe(400);
+
+    // Simulate Chromium RevealSelection drifting container.scrollLeft to half-page (195).
+    scrollLeft = 195;
+    container.dispatchEvent(new Event("scroll", { bubbles: false }));
+    expect(container.scrollLeft).toBe(400);
+    expect(engineScrollListener).not.toHaveBeenCalled();
+
+    // The follow-up scroll event emitted by snapping back to 400 is also suppressed.
+    container.dispatchEvent(new Event("scroll", { bubbles: false }));
+    expect(engineScrollListener).not.toHaveBeenCalled();
+
+    // Next page advances cleanly from 400 to 800, not 195 + 400 = 595.
+    await adapter.next();
+    expect(container.scrollLeft).toBe(800);
+
+    await adapter.close();
+  });
+
+  it("clamps paginated selections to the visible page when a split paragraph spills onto adjacent pages", async () => {
+    const mockBook = createMockBook();
+    const container = document.createElement("div");
+    host.appendChild(container);
+    let scrollLeft = 400;
+    Object.defineProperty(container, "scrollLeft", {
+      get: () => scrollLeft,
+      set: (value: number) => { scrollLeft = value; },
+      configurable: true,
+    });
+    const manager = {
+      container,
+      settings: { axis: "horizontal", direction: "ltr" },
+      scrollTo(x: number) { scrollLeft = x; },
+      scrollBy(x: number) { scrollLeft += x; },
+    };
+    const rendition = mockBook.renderTo();
+    Object.assign(rendition, { manager });
+    mockBook.renderTo.mockImplementation((targetHost: HTMLElement) => {
+      targetHost.appendChild(container);
+      return rendition;
+    });
+    vi.doMock("epubjs", () => ({ default: vi.fn().mockReturnValue(mockBook) }));
+    const { ReaderAdapter } = await import("../src/renderer/reader-adapter");
+    const adapter = new ReaderAdapter(host, { touchNavigation: true });
+    const appearance = { theme: "light" as const, fontSize: 16, margin: 24, lineHeight: 1.5, paragraphSpacing: 0, fontFamily: "Georgia" };
+    await adapter.open({ archiveBytes: new ArrayBuffer(0), mode: "paginated", appearance });
+
+    const frame = document.createElement("iframe");
+    container.appendChild(frame);
+    const frameDoc = frame.contentDocument!;
+    // Page 1: [0..20) ("Ending on page one. "), Page 2: [20..44) ("Continuing on page two. "), Page 3: [44..66) ("Flowing to page three.")
+    const fullText = "Ending on page one. Continuing on page two. Flowing to page three.";
+    frameDoc.body.innerHTML = `<p>${fullText}</p>`;
+    const textNode = frameDoc.querySelector("p")!.firstChild as Text;
+
+    vi.spyOn(host, "getBoundingClientRect").mockReturnValue({ left: 0, right: 400, top: 0, bottom: 700, width: 400, height: 700 } as DOMRect);
+    vi.spyOn(container, "getBoundingClientRect").mockReturnValue({ left: 0, right: 400, top: 0, bottom: 700, width: 400, height: 700 } as DOMRect);
+    vi.spyOn(frame, "getBoundingClientRect").mockImplementation(() => ({
+      left: -scrollLeft,
+      right: 1200 - scrollLeft,
+      top: 0,
+      bottom: 700,
+      width: 1200,
+      height: 700,
+    } as DOMRect));
+    Object.defineProperty(frame, "clientWidth", { value: 1200, configurable: true });
+    Object.defineProperty(frame, "clientHeight", { value: 700, configurable: true });
+
+    const rectsForSlice = (start: number, end: number): DOMRect[] => {
+      const rects: DOMRect[] = [];
+      if (start < Math.min(end, 20)) {
+        rects.push({ left: 20, right: 380, top: 640, bottom: 660, width: 360, height: 20 } as DOMRect);
+      }
+      if (Math.max(start, 20) < Math.min(end, 44)) {
+        rects.push({ left: 420, right: 780, top: 20, bottom: 40, width: 360, height: 20 } as DOMRect);
+      }
+      if (Math.max(start, 44) < end) {
+        rects.push({ left: 820, right: 1180, top: 20, bottom: 40, width: 360, height: 20 } as DOMRect);
+      }
+      return rects;
+    };
+
+    const origCreateRange = frameDoc.createRange.bind(frameDoc);
+    vi.spyOn(frameDoc, "createRange").mockImplementation(() => {
+      const r = origCreateRange();
+      Object.defineProperty(r, "getClientRects", {
+        value: () => rectsForSlice(r.startOffset, r.endOffset),
+        configurable: true,
+      });
+      return r;
+    });
+
+    rendition.hooks.content.register.mock.calls[0][0]({ document: frameDoc, window: frame.contentWindow! });
+
+    const selection = frame.contentWindow!.getSelection()!;
+    let selAnchor = 43;
+    let selFocus = 5;
+    let collapsed = false;
+    const currentRange = frameDoc.createRange();
+    const syncRange = () => {
+      const s = Math.min(selAnchor, selFocus);
+      const e = Math.max(selAnchor, selFocus);
+      currentRange.setStart(textNode, s);
+      currentRange.setEnd(textNode, e);
+    };
+    syncRange();
+    Object.defineProperty(selection, "isCollapsed", { get: () => collapsed, configurable: true });
+    Object.defineProperty(selection, "rangeCount", { get: () => (collapsed ? 0 : 1), configurable: true });
+    Object.defineProperty(selection, "anchorNode", { get: () => (collapsed ? null : textNode), configurable: true });
+    Object.defineProperty(selection, "focusNode", { get: () => (collapsed ? null : textNode), configurable: true });
+    Object.defineProperty(selection, "anchorOffset", { get: () => selAnchor, configurable: true });
+    Object.defineProperty(selection, "focusOffset", { get: () => selFocus, configurable: true });
+    vi.spyOn(selection, "getRangeAt").mockImplementation(() => currentRange);
+    vi.spyOn(selection, "toString").mockImplementation(() => (collapsed ? "" : fullText.slice(currentRange.startOffset, currentRange.endOffset)));
+    const setBaseAndExtent = vi.fn((_an: Node, ao: number, _fn: Node, fo: number) => {
+      selAnchor = ao;
+      selFocus = fo;
+      collapsed = ao === fo;
+      syncRange();
+    });
+    Object.defineProperty(selection, "setBaseAndExtent", { value: setBaseAndExtent, configurable: true });
+    const removeAllRanges = vi.spyOn(selection, "removeAllRanges").mockImplementation(() => { collapsed = true; });
+
+    // Case A: Backward drag on Page 2 spills onto Page 1 AND drifts scrollLeft half-screen.
+    scrollLeft = 210;
+    frameDoc.dispatchEvent(new Event("selectionchange"));
+    expect(container.scrollLeft).toBe(400);
+    expect(setBaseAndExtent).toHaveBeenLastCalledWith(textNode, 43, textNode, 20);
+    expect(adapter.getSelection()?.text).toBe("Continuing on page two.");
+
+    // Case B: Forward drag on Page 2 spills onto Page 3.
+    selAnchor = 20;
+    selFocus = 58;
+    collapsed = false;
+    syncRange();
+    frameDoc.dispatchEvent(new Event("selectionchange"));
+    expect(setBaseAndExtent).toHaveBeenLastCalledWith(textNode, 20, textNode, 44);
+    expect(adapter.getSelection()?.text).toBe("Continuing on page two.");
+
+    // Case C: Selection completely off-page (wholly on Page 1) is cleared.
+    selAnchor = 0;
+    selFocus = 18;
+    collapsed = false;
+    syncRange();
+    removeAllRanges.mockClear();
+    frameDoc.dispatchEvent(new Event("selectionchange"));
+    expect(removeAllRanges).toHaveBeenCalled();
+    expect(adapter.getSelection()).toBeUndefined();
+
+    await adapter.close();
+  });
+
+  it("preserves active selection during continuous scrolling across multi-frame chapters and off-screen paragraph edges", async () => {
+    const mockBook = createMockBook();
+    const container = document.createElement("div");
+    host.appendChild(container);
+    let scrollLeft = 0;
+    Object.defineProperty(container, "scrollLeft", {
+      get: () => scrollLeft,
+      set: (value: number) => { scrollLeft = value; },
+      configurable: true,
+    });
+    const rendition = mockBook.renderTo();
+    Object.assign(rendition, {
+      manager: {
+        container,
+        settings: { axis: "vertical", direction: "ltr" },
+      },
+    });
+    mockBook.renderTo.mockImplementation((targetHost: HTMLElement) => {
+      targetHost.appendChild(container);
+      return rendition;
+    });
+    vi.doMock("epubjs", () => ({ default: vi.fn().mockReturnValue(mockBook) }));
+    const { ReaderAdapter } = await import("../src/renderer/reader-adapter");
+    const adapter = new ReaderAdapter(host, { touchNavigation: true });
+    const appearance = { theme: "light" as const, fontSize: 16, margin: 24, lineHeight: 1.5, paragraphSpacing: 0, fontFamily: "Georgia" };
+    await adapter.open({ archiveBytes: new ArrayBuffer(0), mode: "continuous", appearance });
+
+    const frame1 = document.createElement("iframe");
+    const frame2 = document.createElement("iframe");
+    container.appendChild(frame1);
+    container.appendChild(frame2);
+    const doc1 = frame1.contentDocument!;
+    const doc2 = frame2.contentDocument!;
+    doc1.body.innerHTML = '<p>Absatz im Scrollmodus</p><a href="#chapter-2">Jump</a>';
+    doc2.body.innerHTML = "<p>Next chapter content</p>";
+
+    vi.spyOn(host, "getBoundingClientRect").mockReturnValue({ left: 0, right: 400, top: 0, bottom: 700, width: 400, height: 700 } as DOMRect);
+    vi.spyOn(frame1, "getBoundingClientRect").mockReturnValue({ left: 0, right: 400, top: -120, bottom: 580, width: 400, height: 700 } as DOMRect);
+    vi.spyOn(frame2, "getBoundingClientRect").mockReturnValue({ left: 0, right: 400, top: 580, bottom: 1280, width: 400, height: 700 } as DOMRect);
+
+    const contentHook = rendition.hooks.content.register.mock.calls[0][0];
+    contentHook({ document: doc1, window: frame1.contentWindow! });
+    contentHook({ document: doc2, window: frame2.contentWindow! });
+
+    const textNode = doc1.querySelector("p")!.firstChild!;
+    const range = doc1.createRange();
+    range.setStart(textNode, 0);
+    range.setEnd(textNode, 21);
+    // Paragraph starts partially scrolled above the top edge (rect.top = 90 with frame.top = -120 -> y = -30)
+    // and continues into the visible viewport (y = 10).
+    Object.defineProperty(range, "getClientRects", {
+      value: () => [
+        { left: 20, right: 380, top: 90, bottom: 110, width: 360, height: 20 } as DOMRect,
+        { left: 20, right: 240, top: 130, bottom: 150, width: 220, height: 20 } as DOMRect,
+      ],
+      configurable: true,
+    });
+    const sel1 = frame1.contentWindow!.getSelection()!;
+    let collapsed = false;
+    Object.defineProperty(sel1, "isCollapsed", { get: () => collapsed, configurable: true });
+    Object.defineProperty(sel1, "rangeCount", { get: () => (collapsed ? 0 : 1), configurable: true });
+    vi.spyOn(sel1, "getRangeAt").mockReturnValue(range);
+    vi.spyOn(sel1, "toString").mockImplementation(() => (collapsed ? "" : "Absatz im Scrollmodus"));
+    const removeAllRanges = vi.spyOn(sel1, "removeAllRanges").mockImplementation(() => { collapsed = true; });
+
+    doc1.dispatchEvent(new Event("selectionchange"));
+    expect(adapter.getSelection()?.text).toBe("Absatz im Scrollmodus");
+
+    // Scroll container vertically (sibling frame2 also receives host scroll; horizontal drift resets to 0).
+    scrollLeft = 24;
+    container.dispatchEvent(new Event("scroll", { bubbles: false }));
+    expect(container.scrollLeft).toBe(0);
+    expect(adapter.getSelection()?.text).toBe("Absatz im Scrollmodus");
+    expect(removeAllRanges).not.toHaveBeenCalled();
+
+    // Continuous scroll triggers relocated; selection must stay active while snapshot updates.
+    const relocated = rendition.on.mock.calls.find(([event]: [string]) => event === "relocated")![1];
+    const snapshots = vi.fn();
+    adapter.subscribe(snapshots);
+    relocated({ start: { href: "ch1.xhtml", cfi: "epubcfi(/6/4!/4/2:10)", percentage: 0.35 } });
+    expect(snapshots).toHaveBeenCalledOnce();
+    expect(adapter.getSelection()?.text).toBe("Absatz im Scrollmodus");
+    expect(removeAllRanges).not.toHaveBeenCalled();
+
+    // Explicit internal anchor navigation still clears selection.
+    doc1.querySelector("a")!.dispatchEvent(new MouseEvent("click", { bubbles: true, button: 0 }));
+    expect(adapter.getSelection()).toBeUndefined();
+    expect(removeAllRanges).toHaveBeenCalledOnce();
+
+    await adapter.close();
+  });
 });
