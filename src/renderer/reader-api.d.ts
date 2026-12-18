@@ -18,6 +18,7 @@ interface Window {
     translateSelection(selection: unknown): Promise<unknown>;
     copyTranslation(sessionId: string, selectionId: string): Promise<unknown>;
     getTranslationModelStatus(): Promise<unknown>;
+    getDetailedTranslationModelStatus(): Promise<unknown>;
     loadTranslationModel(): Promise<unknown>;
     unloadTranslationModel(): Promise<unknown>;
     getTranslationProviders(): Promise<unknown>;
@@ -26,6 +27,18 @@ interface Window {
     setTranslationProvider(provider: string): Promise<unknown>;
     checkTranslationProviderAvailability(provider: string): Promise<unknown>;
     getTranslationRequestStatus(selection: unknown): Promise<unknown>;
+    getPeerStatus(): Promise<unknown>;
+    updatePeerSettings(settings: unknown): Promise<unknown>;
+    startPeerPairing(): Promise<unknown>;
+    confirmPeerPairing(accepted: boolean): Promise<unknown>;
+    cancelPeerPairing(): Promise<unknown>;
+    copyPairingTicket(): Promise<unknown>;
+    unpairPeer(endpointId: string): Promise<unknown>;
+    resetPeerIdentity(): Promise<unknown>;
+    resolvePeerFreshImport(bookId: string, applyRemote: boolean): Promise<unknown>;
+    resolvePeerLegacyConflict(bookId: string, choice: "local" | "remote"): Promise<unknown>;
+    resolvePeerEditionCandidate(bookId: string, apply: boolean): Promise<unknown>;
+    resolvePeerActiveSessionUpdate(bookId: string, jumpToRemote: boolean): Promise<unknown>;
     downloadFont(fontId: string): Promise<unknown>;
     listFonts(): Promise<unknown>;
     getFontData(fontId: string): Promise<unknown>;

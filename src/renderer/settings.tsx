@@ -3,6 +3,7 @@ import type { Appearance, PageLayout, ReaderMode } from "../shared/contracts";
 import { AppearanceControls, Icon, ModeSwitch, PageLayoutSwitch } from "./ui";
 import { SettingsUpdates } from "./settings-updates";
 import { TranslationSettings } from "./translation-settings";
+import { ConnectedDevicesSettings } from "./connected-devices-settings";
 import type { TranslationProvider } from "../shared/translation";
 import { appearanceColors } from "./appearance";
 
@@ -23,7 +24,7 @@ type ModelState =
   | "loaded"
   | "unloading"
   | "error";
-type ModelStatus = { state: ModelState; reason?: string };
+type ModelStatus = { state: ModelState; reason?: string; pinOwner?: "none" | "local" | "remote" | "external"; expiresAt?: number };
 type Result<T> =
   { ok: true; value: T } | { ok: false; error: { code: string } };
 type Props = {
@@ -38,6 +39,7 @@ const tabs = [
   ["reading", "Reading appearance"],
   ["fonts", "Font library"],
   ["translation", "Translation"],
+  ["devices", "Connected Devices"],
   ["updates", "App updates"],
   ["about", "About"],
 ] as const;
@@ -130,8 +132,10 @@ export function SettingsView({
     checkLock.current = true;
     setChecking(true);
     try {
-      const result =
-        (await window.readerApi.getTranslationModelStatus()) as Result<ModelStatus>;
+      const api = window.readerApi;
+      const result = (await (typeof api.getDetailedTranslationModelStatus === "function"
+        ? api.getDetailedTranslationModelStatus()
+        : api.getTranslationModelStatus())) as Result<ModelStatus>;
       if (result.ok) setModel(result.value);
       else {
         setModel({ state: "error", reason: result.error.code });
@@ -482,7 +486,9 @@ export function SettingsView({
                       }}
                     />
                     {model
-                      ? modelLabels[model.state]
+                      ? model.state === "loaded" && model.pinOwner === "remote"
+                        ? `Loaded by paired phone${model.expiresAt ? ` · auto-unloads in ${Math.max(1, Math.ceil((model.expiresAt - Date.now()) / 60_000))}m` : ""}`
+                        : modelLabels[model.state]
                       : "Checking local translation…"}
                   </h3>
                   <p>
@@ -643,6 +649,14 @@ export function SettingsView({
               temporary and are not saved to your book.
             </p>
           </div>
+        </section>
+        <section
+          role="tabpanel"
+          id="settings-panel-devices"
+          aria-labelledby="settings-tab-devices"
+          hidden={tab !== "devices"}
+        >
+          {tab === "devices" && <ConnectedDevicesSettings />}
         </section>
         <section
           role="tabpanel"
