@@ -95,6 +95,7 @@ class AndroidPeerBridgeFacade(private val client: AndroidPeerClient) {
                 put("librarySyncCapable", snap.librarySyncCapable)
                 put("credentialSyncCapable", snap.credentialSyncCapable)
                 put("remoteOllamaCapable", snap.remoteOllamaCapable)
+                put("remoteAnkiCapable", snap.remoteAnkiCapable)
                 snap.ollamaState?.let { put("ollamaState", it) }
                 snap.ollamaReason?.let { put("ollamaReason", it) }
                 snap.ollamaPinOwner?.let { put("ollamaPinOwner", it) }
@@ -145,6 +146,66 @@ class AndroidPeerBridgeFacade(private val client: AndroidPeerClient) {
         scope.launch {
             val result = client.resolveActiveSessionUpdate(bookId, jumpToRemote)
             resolveOnMain(call, if (result != null) JSObject.fromJSONObject(result) else JSObject())
+        }
+    }
+
+    fun getAnkiStatus(call: PluginCall, endpointId: String?) {
+        scope.launch {
+            try {
+                val json = client.getAnkiStatus(endpointId)
+                resolveOnMain(call, JSObject.fromJSONObject(json))
+            } catch (_: Throwable) {
+                errorOnMain(call, SafeErrorCode.SERVICE_UNAVAILABLE)
+            }
+        }
+    }
+
+    fun submitAnkiWord(
+        call: PluginCall,
+        word: String,
+        context: String?,
+        notes: String?,
+        deckId: String?,
+        requestId: String?,
+    ) {
+        scope.launch {
+            try {
+                val json = client.submitAnkiWord(word, context, notes, deckId, requestId)
+                resolveOnMain(call, JSObject.fromJSONObject(json))
+            } catch (_: IllegalArgumentException) {
+                errorOnMain(call, SafeErrorCode.INVALID_REQUEST)
+            } catch (_: Throwable) {
+                errorOnMain(call, SafeErrorCode.SERVICE_UNAVAILABLE)
+            }
+        }
+    }
+
+    fun retryAnkiJob(call: PluginCall, jobId: String) {
+        scope.launch {
+            try {
+                val json = client.retryAnkiJob(jobId)
+                resolveOnMain(call, JSObject.fromJSONObject(json))
+            } catch (ex: RemoteOllamaFailure) {
+                val code = when (ex.code) {
+                    "PEER_OFFLINE" -> SafeErrorCode.PEER_OFFLINE
+                    "PEER_TIMEOUT" -> SafeErrorCode.PEER_TIMEOUT
+                    else -> SafeErrorCode.SERVICE_UNAVAILABLE
+                }
+                errorOnMain(call, code)
+            } catch (_: Throwable) {
+                errorOnMain(call, SafeErrorCode.PEER_OFFLINE)
+            }
+        }
+    }
+
+    fun deletePendingAnkiWord(call: PluginCall, id: String) {
+        scope.launch {
+            try {
+                val json = client.deletePendingAnkiWord(id)
+                resolveOnMain(call, JSObject.fromJSONObject(json))
+            } catch (_: Throwable) {
+                errorOnMain(call, SafeErrorCode.SERVICE_UNAVAILABLE)
+            }
         }
     }
 

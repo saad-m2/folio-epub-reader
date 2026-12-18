@@ -114,6 +114,7 @@ internal data class AndroidPeerStatusSnapshot(
     val librarySyncCapable: Boolean = false,
     val credentialSyncCapable: Boolean = false,
     val remoteOllamaCapable: Boolean = false,
+    val remoteAnkiCapable: Boolean = false,
     val ollamaState: String? = null,
     val ollamaReason: String? = null,
     val ollamaPinOwner: String? = null,
@@ -271,6 +272,7 @@ class AndroidPeerClient(
                     put("librarySyncCapable", live.librarySyncCapable)
                     put("credentialSyncCapable", live.credentialSyncCapable)
                     put("remoteOllamaCapable", live.remoteOllamaCapable)
+                    put("remoteAnkiCapable", live.remoteAnkiCapable)
                     live.ollamaState?.let { put("ollamaState", it) }
                     live.ollamaReason?.let { put("ollamaReason", it) }
                     live.ollamaPinOwner?.let { put("ollamaPinOwner", it) }
@@ -591,6 +593,7 @@ class AndroidPeerClient(
                 librarySyncCapable = caps?.optBoolean("librarySync", false) ?: false,
                 credentialSyncCapable = caps?.optBoolean("credentialSync", false) ?: false,
                 remoteOllamaCapable = caps?.optBoolean("remoteOllama", false) ?: false,
+                remoteAnkiCapable = caps?.optBoolean("remoteAnki", false) ?: false,
                 ollamaState = ollama?.optString("state")?.ifEmpty { null },
                 ollamaReason = ollama?.optString("reason")?.ifEmpty { null },
                 ollamaPinOwner = ollama?.optString("pinOwner")?.ifEmpty { null },
@@ -701,6 +704,12 @@ class AndroidPeerClient(
                 serverNowMs = serverNowMs,
                 allowClockSkewOverride = allowClockSkewOverride,
             )
+            // Opportunistically flush any locally queued Anki words over the same open connection.
+            try {
+                flushPendingAnkiOnConnection(openedConn)
+            } catch (_: Throwable) {
+                // Keep sync result successful even if remote Anki is disabled or unavailable.
+            }
             return buildStatusJson()
         } finally {
             try { conn?.close(0L, "sync_done".toByteArray(Charsets.UTF_8)) } catch (_: Throwable) {}
@@ -961,6 +970,280 @@ class AndroidPeerClient(
         } finally {
             try { conn?.close(0L, "done".toByteArray(Charsets.UTF_8)) } catch (_: Throwable) {}
         }
+    }
+
+    // --- Remote Anki RPCs (with offline local queue fallback) ---
+
+    private fun pendingAnkiArrayJson(): JSONArray = JSONArray().apply {
+        store.listPendingAnkiWords().forEach { item ->
+            put(JSONObject().apply {
+                put("id", item.id)
+                put("word", item.word)
+                if (item.context != null) put("context", item.context) else put("context", JSONObject.NULL)
+                if (item.notes != null) put("notes", item.notes) else put("notes", JSONObject.NULL)
+                if (item.deckId != null) put("deckId", item.deckId) else put("deckId", JSONObject.NULL)
+                put("createdAtMs", item.createdAtMs)
+                if (item.lastError != null) put("lastError", item.lastError) else put("lastError", JSONObject.NULL)
+            })
+        }
+    }
+
+    private fun loadCachedAnkiProfiles(): Pair<String?, JSONArray> {
+        val raw = store.readCachedAnkiProfilesJson() ?: return Pair(null, JSONArray())
+        return try {
+            val obj = JSONObject(raw)
+            val active = if (obj.isNull("activeDeckId")) null else obj.optString("activeDeckId").ifEmpty { null }
+            val profiles = obj.optJSONArray("profiles") ?: JSONArray()
+            Pair(active, profiles)
+        } catch (_: Throwable) {
+            Pair(null, JSONArray())
+        }
+    }
+
+    private fun buildOfflineAnkiStatusJson(hostDisabled: Boolean = false): JSONObject {
+        val (activeDeckId, cachedProfiles) = loadCachedAnkiProfiles()
+        return JSONObject().apply {
+            put("paired", hasPairedPeers())
+            put("online", false)
+            put("remoteAnkiCapable", false)
+            put("hostDisabled", hostDisabled)
+            if (activeDeckId != null) put("activeDeckId", activeDeckId) else put("activeDeckId", JSONObject.NULL)
+            put("profiles", cachedProfiles)
+            put("jobs", JSONArray())
+            put("pending", pendingAnkiArrayJson())
+        }
+    }
+
+    private suspend fun sendAnkiSubmitOnConnection(
+        conn: Connection,
+        idempotencyKey: String,
+        word: String,
+        context: String?,
+        notes: String?,
+        deckId: String?,
+    ): JSONObject {
+        val bi = conn.openBi()
+        writeFrame(
+            bi,
+            JSONObject().apply {
+                put("type", "anki_submit_request")
+                put("protocolVersion", PeerProtocolLimits.PROTOCOL_VERSION)
+                put("requestId", UUID.randomUUID().toString())
+                put("idempotencyKey", idempotencyKey)
+                put("word", word)
+                if (!context.isNullOrBlank()) put("context", context.trim().take(6000))
+                if (!notes.isNullOrBlank()) put("notes", notes.trim().take(2000))
+                if (!deckId.isNullOrBlank()) put("deckId", deckId.trim().take(100))
+                put("source", "Leaf Android")
+            },
+            PeerProtocolLimits.MAX_CONTROL_FRAME_BYTES,
+        )
+        bi.send().finish()
+        val resp = withTimeout(PeerProtocolLimits.STATUS_TIMEOUT_MS * 2) {
+            readFrameJson(bi, PeerProtocolLimits.MAX_CONTROL_FRAME_BYTES)
+        }
+        if (resp.optString("type") != "anki_submit_response") {
+            throw RemoteOllamaFailure("INVALID_RESPONSE")
+        }
+        return resp
+    }
+
+    private suspend fun flushPendingAnkiOnConnection(conn: Connection) {
+        val items = store.listPendingAnkiWords()
+        for (item in items) {
+            val resp = sendAnkiSubmitOnConnection(conn, item.id, item.word, item.context, item.notes, item.deckId)
+            if (resp.optBoolean("ok", false)) {
+                store.removePendingAnkiWord(item.id)
+            } else {
+                val errCode = resp.optString("errorCode", "SERVICE_ERROR")
+                val errMsg = resp.optString("errorMessage").ifEmpty { errCode }
+                store.updatePendingAnkiWordError(item.id, errMsg)
+                if (errCode == "HOST_DISABLED" || errCode == "NO_ACTIVE_DECK") break
+            }
+        }
+    }
+
+    suspend fun getAnkiStatus(endpointId: String? = null): JSONObject {
+        val peer = if (endpointId != null) store.getPairedPeer(endpointId) else primaryDesktopPeer()
+        if (peer == null) return buildOfflineAnkiStatusJson(false)
+
+        var conn: Connection? = null
+        try {
+            val (openedConn, _) = connectPeerRpc(peer)
+            conn = openedConn
+            try {
+                flushPendingAnkiOnConnection(openedConn)
+            } catch (_: Throwable) {
+                // Continue fetching status even if a pending word failed.
+            }
+            val bi = openedConn.openBi()
+            writeFrame(
+                bi,
+                JSONObject().apply {
+                    put("type", "anki_status_request")
+                    put("protocolVersion", PeerProtocolLimits.PROTOCOL_VERSION)
+                    put("requestId", UUID.randomUUID().toString())
+                },
+                PeerProtocolLimits.MAX_CONTROL_FRAME_BYTES,
+            )
+            bi.send().finish()
+            val resp = withTimeout(PeerProtocolLimits.STATUS_TIMEOUT_MS * 2) {
+                readFrameJson(bi, PeerProtocolLimits.MAX_SYNC_FRAME_BYTES)
+            }
+            if (resp.optString("type") != "anki_status_response") {
+                return buildOfflineAnkiStatusJson(false)
+            }
+            if (!resp.optBoolean("ok", false)) {
+                val disabled = resp.optString("errorCode") == "HOST_DISABLED"
+                val (cachedActive, cachedProfiles) = loadCachedAnkiProfiles()
+                return JSONObject().apply {
+                    put("paired", true)
+                    put("online", true)
+                    put("remoteAnkiCapable", false)
+                    put("hostDisabled", disabled)
+                    if (cachedActive != null) put("activeDeckId", cachedActive) else put("activeDeckId", JSONObject.NULL)
+                    put("profiles", cachedProfiles)
+                    put("jobs", JSONArray())
+                    put("pending", pendingAnkiArrayJson())
+                }
+            }
+            val activeDeckId = if (resp.isNull("activeDeckId")) null else resp.optString("activeDeckId").ifEmpty { null }
+            val profiles = resp.optJSONArray("profiles") ?: JSONArray()
+            val jobs = resp.optJSONArray("jobs") ?: JSONArray()
+            store.saveCachedAnkiProfilesJson(
+                JSONObject().apply {
+                    if (activeDeckId != null) put("activeDeckId", activeDeckId) else put("activeDeckId", JSONObject.NULL)
+                    put("profiles", profiles)
+                }.toString(),
+            )
+            return JSONObject().apply {
+                put("paired", true)
+                put("online", true)
+                put("remoteAnkiCapable", true)
+                put("hostDisabled", false)
+                if (activeDeckId != null) put("activeDeckId", activeDeckId) else put("activeDeckId", JSONObject.NULL)
+                put("profiles", profiles)
+                put("jobs", jobs)
+                put("pending", pendingAnkiArrayJson())
+            }
+        } catch (_: Throwable) {
+            return buildOfflineAnkiStatusJson(false)
+        } finally {
+            try { conn?.close(0L, "done".toByteArray(Charsets.UTF_8)) } catch (_: Throwable) {}
+        }
+    }
+
+    suspend fun submitAnkiWord(
+        word: String,
+        context: String?,
+        notes: String?,
+        deckId: String?,
+        requestId: String?,
+    ): JSONObject {
+        val cleanWord = word.trim()
+        if (cleanWord.isEmpty() || cleanWord.length > 300) {
+            throw IllegalArgumentException("Invalid word")
+        }
+        val cleanContext = context?.trim()?.take(6000)?.ifEmpty { null }
+        val cleanNotes = notes?.trim()?.take(2000)?.ifEmpty { null }
+        val cleanDeckId = deckId?.trim()?.take(100)?.ifEmpty { null }
+        val idempotencyKey = (requestId?.trim()?.lowercase()?.takeIf { it.isNotEmpty() }) ?: UUID.randomUUID().toString()
+
+        val peer = primaryDesktopPeer()
+        if (peer != null) {
+            var conn: Connection? = null
+            try {
+                val (openedConn, _) = connectPeerRpc(peer)
+                conn = openedConn
+                val resp = sendAnkiSubmitOnConnection(openedConn, idempotencyKey, cleanWord, cleanContext, cleanNotes, cleanDeckId)
+                if (resp.optBoolean("ok", false)) {
+                    store.removePendingAnkiWord(idempotencyKey)
+                    return JSONObject().apply {
+                        put("ok", true)
+                        put("queuedLocally", false)
+                        resp.optJSONObject("job")?.let { put("job", it) }
+                    }
+                }
+                return JSONObject().apply {
+                    put("ok", false)
+                    put("queuedLocally", false)
+                    put("errorCode", resp.optString("errorCode", "SERVICE_ERROR"))
+                    resp.optString("errorMessage").takeIf { it.isNotEmpty() }?.let { put("errorMessage", it) }
+                }
+            } catch (_: Throwable) {
+                // Peer is offline or unreachable; fall through to durable local offline queue.
+            } finally {
+                try { conn?.close(0L, "done".toByteArray(Charsets.UTF_8)) } catch (_: Throwable) {}
+            }
+        }
+
+        val pending = AndroidPendingAnkiWord(
+            id = idempotencyKey,
+            word = cleanWord,
+            context = cleanContext,
+            notes = cleanNotes,
+            deckId = cleanDeckId,
+            createdAtMs = System.currentTimeMillis(),
+            lastError = null,
+        )
+        store.enqueuePendingAnkiWord(pending)
+        return JSONObject().apply {
+            put("ok", true)
+            put("queuedLocally", true)
+            put("pendingItem", JSONObject().apply {
+                put("id", pending.id)
+                put("word", pending.word)
+                if (pending.context != null) put("context", pending.context) else put("context", JSONObject.NULL)
+                if (pending.notes != null) put("notes", pending.notes) else put("notes", JSONObject.NULL)
+                if (pending.deckId != null) put("deckId", pending.deckId) else put("deckId", JSONObject.NULL)
+                put("createdAtMs", pending.createdAtMs)
+                put("lastError", JSONObject.NULL)
+            })
+        }
+    }
+
+    suspend fun retryAnkiJob(jobId: String): JSONObject {
+        val peer = primaryDesktopPeer() ?: throw RemoteOllamaFailure("PEER_OFFLINE")
+        var conn: Connection? = null
+        try {
+            val (openedConn, _) = connectPeerRpc(peer)
+            conn = openedConn
+            val bi = openedConn.openBi()
+            writeFrame(
+                bi,
+                JSONObject().apply {
+                    put("type", "anki_retry_request")
+                    put("protocolVersion", PeerProtocolLimits.PROTOCOL_VERSION)
+                    put("requestId", UUID.randomUUID().toString())
+                    put("jobId", jobId)
+                },
+                PeerProtocolLimits.MAX_CONTROL_FRAME_BYTES,
+            )
+            bi.send().finish()
+            val resp = withTimeout(PeerProtocolLimits.STATUS_TIMEOUT_MS * 2) {
+                readFrameJson(bi, PeerProtocolLimits.MAX_CONTROL_FRAME_BYTES)
+            }
+            if (resp.optString("type") != "anki_retry_response") {
+                throw RemoteOllamaFailure("INVALID_RESPONSE")
+            }
+            return JSONObject().apply {
+                put("ok", resp.optBoolean("ok", false))
+                resp.optJSONObject("job")?.let { put("job", it) }
+                resp.optString("errorCode").takeIf { it.isNotEmpty() }?.let { put("errorCode", it) }
+                resp.optString("errorMessage").takeIf { it.isNotEmpty() }?.let { put("errorMessage", it) }
+            }
+        } catch (ex: RemoteOllamaFailure) {
+            throw ex
+        } catch (_: Throwable) {
+            throw RemoteOllamaFailure("PEER_OFFLINE")
+        } finally {
+            try { conn?.close(0L, "done".toByteArray(Charsets.UTF_8)) } catch (_: Throwable) {}
+        }
+    }
+
+    fun deletePendingAnkiWord(id: String): JSONObject {
+        store.removePendingAnkiWord(id)
+        return buildOfflineAnkiStatusJson(false)
     }
 
     // --- Sync reconciliation (mirrors src/shared/peer-sync.ts) ---

@@ -41,6 +41,16 @@ internal data class AndroidCredentialSyncMeta(
     val tombstone: Boolean,
 )
 
+internal data class AndroidPendingAnkiWord(
+    val id: String,
+    val word: String,
+    val context: String?,
+    val notes: String?,
+    val deckId: String?,
+    val createdAtMs: Long,
+    val lastError: String?,
+)
+
 internal fun defaultAndroidDeviceName(): String {
     val model = Build.MODEL?.trim().orEmpty()
     return if (model.isNotEmpty()) model.take(80) else "Android Phone"
@@ -107,6 +117,19 @@ internal class AndroidPeerStore(context: Context) : AutoCloseable {
                 CREATE TABLE IF NOT EXISTS peer_preferences (
                     key TEXT PRIMARY KEY,
                     value TEXT NOT NULL
+                )
+                """.trimIndent(),
+            )
+            execSQL(
+                """
+                CREATE TABLE IF NOT EXISTS pending_anki_words (
+                    id TEXT PRIMARY KEY,
+                    word TEXT NOT NULL,
+                    context TEXT NULL,
+                    notes TEXT NULL,
+                    deck_id TEXT NULL,
+                    created_at_ms INTEGER NOT NULL,
+                    last_error TEXT NULL
                 )
                 """.trimIndent(),
             )
@@ -321,6 +344,63 @@ internal class AndroidPeerStore(context: Context) : AutoCloseable {
             writePref("custom_relay_url", prefs.customRelayUrl.trim())
         }
         writePref("device_name", prefs.deviceName.trim().ifEmpty { defaultAndroidDeviceName() }.take(80))
+    }
+
+    @Synchronized
+    fun enqueuePendingAnkiWord(item: AndroidPendingAnkiWord) {
+        val v = ContentValues().apply {
+            put("id", item.id)
+            put("word", item.word)
+            if (item.context != null) put("context", item.context) else putNull("context")
+            if (item.notes != null) put("notes", item.notes) else putNull("notes")
+            if (item.deckId != null) put("deck_id", item.deckId) else putNull("deck_id")
+            put("created_at_ms", item.createdAtMs)
+            if (item.lastError != null) put("last_error", item.lastError) else putNull("last_error")
+        }
+        db.insertWithOnConflict("pending_anki_words", null, v, SQLiteDatabase.CONFLICT_REPLACE)
+    }
+
+    @Synchronized
+    fun listPendingAnkiWords(): List<AndroidPendingAnkiWord> =
+        db.rawQuery(
+            "SELECT id, word, context, notes, deck_id, created_at_ms, last_error FROM pending_anki_words ORDER BY created_at_ms ASC",
+            null,
+        ).use { c ->
+            val out = mutableListOf<AndroidPendingAnkiWord>()
+            while (c.moveToNext()) {
+                out.add(
+                    AndroidPendingAnkiWord(
+                        id = c.getString(0),
+                        word = c.getString(1),
+                        context = if (c.isNull(2)) null else c.getString(2),
+                        notes = if (c.isNull(3)) null else c.getString(3),
+                        deckId = if (c.isNull(4)) null else c.getString(4),
+                        createdAtMs = c.getLong(5),
+                        lastError = if (c.isNull(6)) null else c.getString(6),
+                    ),
+                )
+            }
+            out
+        }
+
+    @Synchronized
+    fun removePendingAnkiWord(id: String): Boolean =
+        db.delete("pending_anki_words", "id = ?", arrayOf(id)) > 0
+
+    @Synchronized
+    fun updatePendingAnkiWordError(id: String, error: String?) {
+        val v = ContentValues().apply {
+            if (error != null) put("last_error", error.take(400)) else putNull("last_error")
+        }
+        db.update("pending_anki_words", v, "id = ?", arrayOf(id))
+    }
+
+    @Synchronized
+    fun readCachedAnkiProfilesJson(): String? = readPref("cached_anki_profiles_json")
+
+    @Synchronized
+    fun saveCachedAnkiProfilesJson(json: String) {
+        writePref("cached_anki_profiles_json", json)
     }
 
     private fun readPref(key: String): String? =

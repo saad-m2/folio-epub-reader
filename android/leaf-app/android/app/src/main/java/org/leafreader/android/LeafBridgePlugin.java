@@ -492,6 +492,84 @@ public class LeafBridgePlugin extends Plugin {
     }
 
     @PluginMethod
+    public void getAnkiStatus(PluginCall call) {
+        if (!authorize(call) || !rejectUnknownKeys(call, new String[] { "endpointId" })) return;
+        if (peerFacade == null) {
+            resolveServiceUnavailable(call);
+            return;
+        }
+        String endpointId = call.getString("endpointId");
+        if (endpointId != null && !endpointId.matches("^[0-9a-f]{64}$")) {
+            resolveInvalidRequest(call);
+            return;
+        }
+        peerFacade.getAnkiStatus(call, endpointId);
+    }
+
+    @PluginMethod
+    public void submitAnkiWord(PluginCall call) {
+        if (!authorize(call) || !rejectUnknownKeys(call, new String[] { "word", "context", "notes", "deckId", "requestId" })) return;
+        if (peerFacade == null) {
+            resolveServiceUnavailable(call);
+            return;
+        }
+        String word = call.getString("word");
+        if (word == null || word.trim().isEmpty() || word.length() > 300) {
+            resolveInvalidRequest(call);
+            return;
+        }
+        String context = call.getString("context");
+        if (context != null && context.length() > 6000) {
+            resolveInvalidRequest(call);
+            return;
+        }
+        String notes = call.getString("notes");
+        if (notes != null && notes.length() > 2000) {
+            resolveInvalidRequest(call);
+            return;
+        }
+        String deckId = call.getString("deckId");
+        if (deckId != null && !deckId.isEmpty() && (deckId.length() > 100 || !deckId.matches("^[a-z0-9][a-z0-9_-]*$"))) {
+            resolveInvalidRequest(call);
+            return;
+        }
+        String requestId = call.getString("requestId");
+        if (requestId != null && !requestId.isEmpty()) {
+            try {
+                UUID.fromString(requestId);
+            } catch (IllegalArgumentException e) {
+                resolveInvalidRequest(call);
+                return;
+            }
+        }
+        peerFacade.submitAnkiWord(call, word, context, notes, deckId, requestId);
+    }
+
+    @PluginMethod
+    public void retryAnkiJob(PluginCall call) {
+        if (!authorize(call) || !rejectUnknownKeys(call, new String[] { "jobId" })) return;
+        if (peerFacade == null) {
+            resolveServiceUnavailable(call);
+            return;
+        }
+        String jobId = requireUuidField(call, "jobId");
+        if (jobId == null) return;
+        peerFacade.retryAnkiJob(call, jobId);
+    }
+
+    @PluginMethod
+    public void deletePendingAnkiWord(PluginCall call) {
+        if (!authorize(call) || !rejectUnknownKeys(call, new String[] { "id" })) return;
+        if (peerFacade == null) {
+            resolveServiceUnavailable(call);
+            return;
+        }
+        String id = requireUuidField(call, "id");
+        if (id == null) return;
+        peerFacade.deletePendingAnkiWord(call, id);
+    }
+
+    @PluginMethod
     public void checkTranslationProvider(PluginCall call) {
         String provider = translationProviderRequest(call);
         if (provider != null) translation.check(call, provider);

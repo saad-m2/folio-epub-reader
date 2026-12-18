@@ -1,5 +1,10 @@
 import { z } from "zod";
 import {
+  AnkiCardJobSchema,
+  AnkiDeckProfileSummarySchema,
+  AnkiProfileIdSchema,
+} from "../../../../src/shared/anki";
+import {
   AppearanceSchema,
   CloseSessionSchema,
   OpenSessionSchema,
@@ -92,6 +97,7 @@ export const AndroidPeerLiveStatusSchema = z.object({
   librarySyncCapable: z.boolean(),
   credentialSyncCapable: z.boolean(),
   remoteOllamaCapable: z.boolean(),
+  remoteAnkiCapable: z.boolean().optional(),
   ollamaState: z.string().optional(),
   ollamaReason: z.string().optional(),
   ollamaPinOwner: z.string().optional(),
@@ -165,6 +171,56 @@ export const AndroidActiveSessionJumpResponseSchema = z.object({
   locator: ReaderLocationSchema.optional(),
 }).strict();
 export type AndroidActiveSessionJumpResponse = z.infer<typeof AndroidActiveSessionJumpResponseSchema>;
+
+export const AndroidPendingAnkiWordSchema = z.object({
+  id: UuidSchema,
+  word: z.string().min(1).max(300),
+  context: z.string().max(6000).nullable(),
+  notes: z.string().max(2000).nullable(),
+  deckId: z.string().max(100).nullable(),
+  createdAtMs: z.number().int().nonnegative(),
+  lastError: z.string().max(400).nullable(),
+}).strict();
+export type AndroidPendingAnkiWord = z.infer<typeof AndroidPendingAnkiWordSchema>;
+
+export const AndroidAnkiStatusSchema = z.object({
+  paired: z.boolean(),
+  online: z.boolean(),
+  remoteAnkiCapable: z.boolean(),
+  hostDisabled: z.boolean(),
+  activeDeckId: z.string().nullable(),
+  profiles: z.array(AnkiDeckProfileSummarySchema),
+  jobs: z.array(AnkiCardJobSchema),
+  pending: z.array(AndroidPendingAnkiWordSchema),
+}).strict();
+export type AndroidAnkiStatus = z.infer<typeof AndroidAnkiStatusSchema>;
+
+export const AndroidAnkiSubmitRequestSchema = z.object({
+  word: z.string().trim().min(1).max(300),
+  context: z.string().trim().max(6000).optional(),
+  notes: z.string().trim().max(2000).optional(),
+  deckId: AnkiProfileIdSchema.optional(),
+  requestId: UuidSchema.optional(),
+}).strict();
+export type AndroidAnkiSubmitRequest = z.infer<typeof AndroidAnkiSubmitRequestSchema>;
+
+export const AndroidAnkiSubmitResponseSchema = z.object({
+  ok: z.boolean(),
+  queuedLocally: z.boolean(),
+  job: AnkiCardJobSchema.optional(),
+  pendingItem: AndroidPendingAnkiWordSchema.optional(),
+  errorCode: z.string().max(64).optional(),
+  errorMessage: z.string().max(400).optional(),
+}).strict();
+export type AndroidAnkiSubmitResponse = z.infer<typeof AndroidAnkiSubmitResponseSchema>;
+
+export const AndroidAnkiRetryResponseSchema = z.object({
+  ok: z.boolean(),
+  job: AnkiCardJobSchema.optional(),
+  errorCode: z.string().max(64).optional(),
+  errorMessage: z.string().max(400).optional(),
+}).strict();
+export type AndroidAnkiRetryResponse = z.infer<typeof AndroidAnkiRetryResponseSchema>;
 
 export type RemoteTranslationDeltaEvent = {
   sessionId: string;
@@ -534,6 +590,10 @@ export interface LeafBridgePlugin {
   resolvePeerLegacyConflict?(request: unknown): Promise<unknown>;
   resolvePeerEditionCandidate?(request: unknown): Promise<unknown>;
   resolvePeerActiveSessionUpdate?(request: unknown): Promise<unknown>;
+  getAnkiStatus?(request?: unknown): Promise<unknown>;
+  submitAnkiWord?(request: unknown): Promise<unknown>;
+  retryAnkiJob?(request: unknown): Promise<unknown>;
+  deletePendingAnkiWord?(request: unknown): Promise<unknown>;
   addListener?(eventName: string, listenerFunc: (event: unknown) => void): Promise<{ remove: () => Promise<void> }> | { remove: () => void };
 }
 
@@ -565,6 +625,10 @@ export interface LeafAndroidBridge {
   resolvePeerLegacyConflict?(bookId: string, choice: "local" | "remote"): Promise<LeafBridgeResult<AndroidPeerStatus>>;
   resolvePeerEditionCandidate?(bookId: string, apply: boolean): Promise<LeafBridgeResult<AndroidPeerStatus>>;
   resolvePeerActiveSessionUpdate?(bookId: string, jumpToRemote: boolean): Promise<LeafBridgeResult<AndroidActiveSessionJumpResponse>>;
+  getAnkiStatus?(endpointId?: string): Promise<LeafBridgeResult<AndroidAnkiStatus>>;
+  submitAnkiWord?(request: AndroidAnkiSubmitRequest): Promise<LeafBridgeResult<AndroidAnkiSubmitResponse>>;
+  retryAnkiJob?(jobId: string): Promise<LeafBridgeResult<AndroidAnkiRetryResponse>>;
+  deletePendingAnkiWord?(id: string): Promise<LeafBridgeResult<AndroidAnkiStatus>>;
   subscribeRemoteTranslationDelta?(listener: (event: RemoteTranslationDeltaEvent) => void): () => void;
   getLaunchState(): Promise<LeafBridgeResult<AndroidLaunchState>>;
   listLibrary(): Promise<LeafBridgeResult<AndroidLibraryBook[]>>;
@@ -995,6 +1059,42 @@ export function createLeafAndroidBridge(rawPlugin?: unknown): LeafAndroidBridge 
         z.object({ bookId: UuidSchema, jumpToRemote: z.boolean() }).strict(),
         AndroidActiveSessionJumpResponseSchema,
         { bookId, jumpToRemote },
+      );
+    },
+    getAnkiStatus(endpointId?: string) {
+      return callPlugin(
+        rawPlugin,
+        "getAnkiStatus",
+        z.object({ endpointId: z.string().regex(/^[0-9a-f]{64}$/).optional() }).strict(),
+        AndroidAnkiStatusSchema,
+        endpointId ? { endpointId } : {},
+      );
+    },
+    submitAnkiWord(request: AndroidAnkiSubmitRequest) {
+      return callPlugin(
+        rawPlugin,
+        "submitAnkiWord",
+        AndroidAnkiSubmitRequestSchema,
+        AndroidAnkiSubmitResponseSchema,
+        request,
+      );
+    },
+    retryAnkiJob(jobId: string) {
+      return callPlugin(
+        rawPlugin,
+        "retryAnkiJob",
+        z.object({ jobId: UuidSchema }).strict(),
+        AndroidAnkiRetryResponseSchema,
+        { jobId },
+      );
+    },
+    deletePendingAnkiWord(id: string) {
+      return callPlugin(
+        rawPlugin,
+        "deletePendingAnkiWord",
+        z.object({ id: UuidSchema }).strict(),
+        AndroidAnkiStatusSchema,
+        { id },
       );
     },
     subscribeRemoteTranslationDelta(listener: (event: RemoteTranslationDeltaEvent) => void) {
