@@ -168,6 +168,8 @@ export function Reader({
     selectionId: string;
   }>();
   const [translation, setTranslation] = useState<TranslationSurface>();
+  const [syncBanner, setSyncBanner] = useState<{ bookId: string; overallProgress: number } | null>(null);
+  const [syncBannerBusy, setSyncBannerBusy] = useState(false);
   const selectionVersion = useRef(0);
   const translationVersion = useRef(0);
   const selectionRegistration = useRef<Promise<unknown>>(Promise.resolve());
@@ -822,6 +824,53 @@ export function Reader({
       window.removeEventListener("resize", onResize);
     };
   }, [settings.appearance]);
+
+  useEffect(() => {
+    if (proof || typeof window.readerApi?.getPeerStatus !== "function") return;
+    let cancelled = false;
+    const poll = async () => {
+      try {
+        const res = (await window.readerApi.getPeerStatus()) as Result<{
+          pendingSync?: { activeSessionUpdates?: Array<{ bookId: string; overallProgress: number }> };
+        }>;
+        if (cancelled || !res?.ok) return;
+        const match = res.value.pendingSync?.activeSessionUpdates?.find((u) => u.bookId === session.bookId) ?? null;
+        setSyncBanner((prev) => {
+          if (!match) return null;
+          if (prev && prev.bookId === match.bookId && prev.overallProgress === match.overallProgress) return prev;
+          return { bookId: match.bookId, overallProgress: match.overallProgress };
+        });
+      } catch {
+        // Ignore transient status lookup failures while reading.
+      }
+    };
+    void poll();
+    const timer = window.setInterval(() => { void poll(); }, 5000);
+    const onFocus = () => { void poll(); };
+    window.addEventListener("focus", onFocus);
+    return () => {
+      cancelled = true;
+      window.clearInterval(timer);
+      window.removeEventListener("focus", onFocus);
+    };
+  }, [proof, session.bookId]);
+
+  const resolveSyncBanner = useCallback(async (jumpToRemote: boolean) => {
+    if (!syncBanner || syncBannerBusy || typeof window.readerApi?.resolvePeerActiveSessionUpdate !== "function") return;
+    setSyncBannerBusy(true);
+    try {
+      const res = (await window.readerApi.resolvePeerActiveSessionUpdate(syncBanner.bookId, jumpToRemote)) as Result<{
+        applied?: { location?: ReaderLocation } | null;
+      }>;
+      setSyncBanner(null);
+      if (jumpToRemote && res?.ok && res.value.applied?.location && adapter.current) {
+        const nextSnap = await adapter.current.goTo(res.value.applied.location);
+        setSnapshot(nextSnap);
+      }
+    } finally {
+      setSyncBannerBusy(false);
+    }
+  }, [syncBanner, syncBannerBusy]);
   async function switchMode(next?: ReaderMode): Promise<void> {
     if (preferenceLock.current || !adapter.current) return;
     const mode: ReaderMode =
@@ -1304,6 +1353,17 @@ export function Reader({
           ? `${snapshot.label}, ${Math.round(snapshot.progress * 100)} percent`
           : "Opening book"}
       </Text>
+      {syncBanner && (
+        <div className="reader-error" role="status" aria-live="polite" data-testid="desktop-sync-banner">
+          <span>Newer position from paired device ({Math.round(syncBanner.overallProgress * 100)}%)</span>
+          <Button appearance="primary" disabled={syncBannerBusy} onClick={() => void resolveSyncBanner(true)}>
+            Jump
+          </Button>
+          <Button appearance="subtle" disabled={syncBannerBusy} onClick={() => void resolveSyncBanner(false)}>
+            Keep current
+          </Button>
+        </div>
+      )}
       {error && (
         <div className="reader-error" role="alert">
           <Icon name="warning" />

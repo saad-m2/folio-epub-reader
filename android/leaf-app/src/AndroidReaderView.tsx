@@ -197,6 +197,8 @@ export function AndroidReaderView(props: AndroidReaderViewProps): JSX.Element {
   const [marginClamped, setMarginClamped] = useState(false);
   const [scrubDraft, setScrubDraft] = useState<number | null>(null);
   const [selectionCopyNotice, setSelectionCopyNotice] = useState<string | null>(null);
+  const [syncBanner, setSyncBanner] = useState<{ bookId: string; overallProgress: number } | null>(null);
+  const [syncBannerBusy, setSyncBannerBusy] = useState(false);
   const [systemDark, setSystemDark] = useState<boolean>(
     typeof window !== "undefined" && typeof window.matchMedia === "function"
       ? window.matchMedia("(prefers-color-scheme: dark)").matches
@@ -284,6 +286,50 @@ export function AndroidReaderView(props: AndroidReaderViewProps): JSX.Element {
       void onRefreshRemoteStatus();
     }
   }, [activeSheet, translationSnapshot?.current, onRefreshRemoteStatus]);
+
+  useEffect(() => {
+    if (typeof bridge.getPeerStatus !== "function") return;
+    let cancelled = false;
+    const poll = async () => {
+      try {
+        const res = await bridge.getPeerStatus?.();
+        if (cancelled || !res?.ok) return;
+        const match = res.value.pendingSync.activeSessionUpdates.find((u) => u.bookId === book.id) ?? null;
+        setSyncBanner((prev) => {
+          if (!match) return null;
+          if (prev && prev.bookId === match.bookId && prev.overallProgress === match.overallProgress) return prev;
+          return { bookId: match.bookId, overallProgress: match.overallProgress };
+        });
+      } catch {
+        // Best-effort poll.
+      }
+    };
+    void poll();
+    const onVisible = () => {
+      if (document.visibilityState === "visible") void poll();
+    };
+    document.addEventListener("visibilitychange", onVisible);
+    return () => {
+      cancelled = true;
+      document.removeEventListener("visibilitychange", onVisible);
+    };
+  }, [book.id, bridge]);
+
+  const resolveSyncBanner = useCallback(async (jumpToRemote: boolean) => {
+    if (!syncBanner || syncBannerBusy || typeof bridge.resolvePeerActiveSessionUpdate !== "function") return;
+    setSyncBannerBusy(true);
+    try {
+      const res = await bridge.resolvePeerActiveSessionUpdate(syncBanner.bookId, jumpToRemote);
+      setSyncBanner(null);
+      if (jumpToRemote && res.ok && res.value.locator && adapterRef.current) {
+        const nextSnap = await adapterRef.current.goTo(res.value.locator);
+        setSnapshot(nextSnap);
+        onProgressSaved(book.id, res.value.overallProgress ?? nextSnap.overallProgress);
+      }
+    } finally {
+      setSyncBannerBusy(false);
+    }
+  }, [book.id, bridge, onProgressSaved, syncBanner, syncBannerBusy]);
   useEffect(() => { snapshotRef.current = snapshot; }, [snapshot]);
   useEffect(() => {
     const next = normalizeReaderSettings(settings);
@@ -884,6 +930,28 @@ export function AndroidReaderView(props: AndroidReaderViewProps): JSX.Element {
         ) : selectionCopyNotice ? (
           <div className="reader-selection-toast" role="status" aria-live="polite">
             <p>{selectionCopyNotice}</p>
+          </div>
+        ) : syncBanner ? (
+          <div className="reader-selection-toast" role="status" aria-live="polite" data-testid="android-sync-banner">
+            <p>Newer position from paired laptop ({Math.round(syncBanner.overallProgress * 100)}%)</p>
+            <div className="reader-selection-bar">
+              <button
+                type="button"
+                className="btn-primary"
+                disabled={syncBannerBusy}
+                onClick={() => { void resolveSyncBanner(true); }}
+              >
+                Jump
+              </button>
+              <button
+                type="button"
+                className="btn-secondary"
+                disabled={syncBannerBusy}
+                onClick={() => { void resolveSyncBanner(false); }}
+              >
+                Keep current
+              </button>
+            </div>
           </div>
         ) : null
       ) : null}

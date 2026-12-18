@@ -479,6 +479,7 @@ export class PeerCompanionHost {
       this.options.onSyncApplied?.();
       return update;
     }
+    this.options.repository.markPositionKeepFresh(update.bookId, this.now());
     return undefined;
   }
 
