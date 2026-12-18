@@ -704,6 +704,11 @@ export class PeerCompanionHost {
         clearTimeout(active.expiryTimer);
         active.secret.fill(0);
         this.activePairing = undefined;
+        // If no companion feature was enabled yet, turn on library sync so the newly paired device works immediately.
+        const currentSettings = this.options.identityManager.getSettings();
+        if (!currentSettings.librarySyncEnabled && !currentSettings.remoteOllamaEnabled && !currentSettings.remoteAnkiEnabled) {
+          this.options.identityManager.updateSettings({ librarySyncEnabled: true });
+        }
         this.lastPairingView = {
           state: "completed",
           peerDeviceName: parsedInit.data.deviceName,
@@ -806,7 +811,12 @@ export class PeerCompanionHost {
     switch (req.type) {
       case "status_request": {
         const ollamaStatus = settings.remoteOllamaEnabled
-          ? await this.options.getTranslationGateway().getDetailedStatus()
+          ? await Promise.race([
+              this.options.getTranslationGateway().getDetailedStatus(),
+              new Promise<{ state: "unavailable"; pinOwner: "none" }>((resolve) =>
+                setTimeout(() => resolve({ state: "unavailable", pinOwner: "none" }), 1_500),
+              ),
+            ])
           : undefined;
         await writeFrame(
           bi.send,

@@ -185,6 +185,8 @@ export function AndroidConnectedDevicesPanel(props: AndroidConnectedDevicesPanel
               : "Sync complete.",
         );
         await onSyncCompleted?.();
+      } else if (res.error.code === "UNAUTHORIZED") {
+        setError("Library sync is turned off on your laptop. Enable 'Enable library sync' in Windows Leaf → Settings → Connected Devices.");
       } else if (res.error.code === "PEER_OFFLINE" || res.error.code === "PEER_TIMEOUT") {
         setError("Paired laptop is offline or asleep. Make sure Desktop Leaf is open.");
       } else {

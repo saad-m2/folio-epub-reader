@@ -111,14 +111,17 @@ class AndroidPeerBridgeFacade(private val client: AndroidPeerClient) {
                 val json = client.syncWithPeer(endpointId, allowClockSkewOverride)
                 resolveOnMain(call, JSObject.fromJSONObject(json))
             } catch (ex: RemoteOllamaFailure) {
+                android.util.Log.w("LeafPeer", "syncNow failed with code=${ex.code}")
                 val code = when (ex.code) {
                     "CLOCK_SKEW_DETECTED" -> SafeErrorCode.CLOCK_SKEW_DETECTED
                     "PEER_TIMEOUT" -> SafeErrorCode.PEER_TIMEOUT
                     "PEER_OFFLINE" -> SafeErrorCode.PEER_OFFLINE
+                    "DISABLED" -> SafeErrorCode.UNAUTHORIZED
                     else -> SafeErrorCode.SERVICE_UNAVAILABLE
                 }
                 errorOnMain(call, code)
-            } catch (_: Throwable) {
+            } catch (ex: Throwable) {
+                android.util.Log.w("LeafPeer", "syncNow failed: ${ex.javaClass.simpleName}: ${ex.message}")
                 errorOnMain(call, SafeErrorCode.PEER_OFFLINE)
             }
         }

@@ -26,6 +26,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withTimeout
+import kotlinx.coroutines.withTimeoutOrNull
 import org.json.JSONArray
 import org.json.JSONObject
 import org.leafreader.android.core.fonts.FontCatalogManager
@@ -578,7 +579,7 @@ class AndroidPeerClient(
                 PeerProtocolLimits.MAX_CONTROL_FRAME_BYTES,
             )
             bi.send().finish()
-            val resp = withTimeout(PeerProtocolLimits.STATUS_TIMEOUT_MS) {
+            val resp = withTimeout(PeerProtocolLimits.STATUS_TIMEOUT_MS * 2) {
                 readFrameJson(bi, PeerProtocolLimits.MAX_CONTROL_FRAME_BYTES)
             }
             if (resp.optString("type") != "status_response") {
@@ -601,7 +602,8 @@ class AndroidPeerClient(
             )
             synchronized(stateLock) { lastPeerStatus = snap }
             return snap
-        } catch (_: Throwable) {
+        } catch (ex: Throwable) {
+            android.util.Log.w("LeafPeer", "queryPeerStatus failed: ${ex.javaClass.simpleName}: ${ex.message}")
             val offline = AndroidPeerStatusSnapshot(online = false, pathType = "offline")
             synchronized(stateLock) { lastPeerStatus = offline }
             return offline
@@ -1453,7 +1455,7 @@ class AndroidPeerClient(
     private fun buildLocalBookEntryJson(book: LibraryBookRecord): JSONObject =
         JSONObject().apply {
             put("contentHash", book.contentSha256())
-            book.packageIdHint()?.let { put("packageId", it) }
+            book.packageIdHint()?.takeIf { it.isNotEmpty() }?.let { put("packageId", it) }
             put("title", book.title())
             val loc = book.locatorJson()
             if (loc != null) put("location", JSONObject(loc)) else put("location", JSONObject.NULL)
@@ -1509,13 +1511,22 @@ class AndroidPeerClient(
 
     private suspend fun connectPeerRpc(peer: AndroidPairedPeer): Pair<Connection, String> {
         val ep = ensureEndpoint()
-        val addr = EndpointAddr(
-            EndpointId.fromString(peer.endpointId),
-            peer.relayUrlHint,
-            emptyList(),
-        )
-        val conn = withTimeout(PeerProtocolLimits.CONNECT_TIMEOUT_MS) {
-            ep.connect(addr, PeerProtocolLimits.ALPN_RPC.toByteArray(Charsets.UTF_8))
+        val remoteId = EndpointId.fromString(peer.endpointId)
+        var usedRelayHint: String? = peer.relayUrlHint
+        val conn = try {
+            val addr = EndpointAddr(remoteId, peer.relayUrlHint, emptyList())
+            withTimeout(PeerProtocolLimits.CONNECT_TIMEOUT_MS) {
+                ep.connect(addr, PeerProtocolLimits.ALPN_RPC.toByteArray(Charsets.UTF_8))
+            }
+        } catch (firstErr: Throwable) {
+            // If a saved relay hint became stale (e.g., after VPN toggle or desktop restart), retry via n0 DNS lookup.
+            if (peer.relayUrlHint == null) throw firstErr
+            android.util.Log.w("LeafPeer", "connectPeerRpc with relay hint failed (${firstErr.javaClass.simpleName}); retrying via DNS discovery")
+            usedRelayHint = null
+            val fallbackAddr = EndpointAddr(remoteId, null, emptyList())
+            withTimeout(PeerProtocolLimits.CONNECT_TIMEOUT_MS) {
+                ep.connect(fallbackAddr, PeerProtocolLimits.ALPN_RPC.toByteArray(Charsets.UTF_8))
+            }
         }
         if (conn.remoteId().toString() != peer.endpointId) {
             conn.close(401L, "endpoint_mismatch".toByteArray(Charsets.UTF_8))
@@ -1524,7 +1535,7 @@ class AndroidPeerClient(
         val paths = try { conn.paths() } catch (_: Throwable) { emptyList() }
         val isDirect = paths.any { it.isSelected && it.isIp }
         val pathType = if (isDirect) "direct" else "relayed"
-        store.updatePeerLastSeen(peer.endpointId, System.currentTimeMillis(), peer.relayUrlHint)
+        store.updatePeerLastSeen(peer.endpointId, System.currentTimeMillis(), usedRelayHint)
         return Pair(conn, pathType)
     }
 
@@ -1554,6 +1565,10 @@ class AndroidPeerClient(
             builder.relayMode(RelayMode.customFromUrls(listOf(prefs.customRelayUrl)))
         }
         val ep = builder.bind()
+        // Wait briefly for the home relay / DNS stack to come online after cold bind or app resume.
+        withTimeoutOrNull(3_000L) {
+            try { ep.online() } catch (_: Throwable) {}
+        }
         endpoint = ep
         localEndpointId = ep.id().toString()
         ep
