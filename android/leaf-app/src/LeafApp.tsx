@@ -493,6 +493,17 @@ export function LeafApp({ bridge, onRegisterBackHandler, readerAdapterFactory }:
   const [remoteBusy, setRemoteBusy] = useState(false);
   const isActivelyReading = Boolean(activeSession && activeBook);
 
+  const handlePeerSyncCompleted = useCallback(async () => {
+    const [libRes, setRes, trRes] = await Promise.all([
+      bridge.listLibrary(),
+      bridge.getSettings(),
+      bridge.listTranslationProviders(),
+    ]);
+    if (libRes.ok) setBooks(libRes.value);
+    if (setRes.ok) setSettings(setRes.value);
+    if (trRes.ok) setTranslationSnapshot(trRes.value);
+  }, [bridge]);
+
   const refreshRemoteStatus = useCallback(async () => {
     if (typeof bridge.queryPeerLiveStatus !== "function") return;
     const res = await bridge.queryPeerLiveStatus();
@@ -1935,16 +1946,7 @@ export function LeafApp({ bridge, onRegisterBackHandler, readerAdapterFactory }:
                 {settingsSection === "sync" ? (
                   <AndroidConnectedDevicesPanel
                     bridge={bridge}
-                    onSyncCompleted={async () => {
-                      const [libRes, setRes, trRes] = await Promise.all([
-                        bridge.listLibrary(),
-                        bridge.getSettings(),
-                        bridge.listTranslationProviders(),
-                      ]);
-                      if (libRes.ok) setBooks(libRes.value);
-                      if (setRes.ok) setSettings(setRes.value);
-                      if (trRes.ok) setTranslationSnapshot(trRes.value);
-                    }}
+                    onSyncCompleted={handlePeerSyncCompleted}
                   />
                 ) : null}
 

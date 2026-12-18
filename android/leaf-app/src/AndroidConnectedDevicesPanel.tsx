@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useId, useState } from "react";
+import { useCallback, useEffect, useId, useRef, useState } from "react";
 import type {
   AndroidPeerLiveStatus,
   AndroidPeerStatus,
@@ -62,12 +62,26 @@ export function AndroidConnectedDevicesPanel(props: AndroidConnectedDevicesPanel
     return () => window.clearInterval(timer);
   }, [pairingState, loadStatus]);
 
+  const onSyncCompletedRef = useRef(onSyncCompleted);
   useEffect(() => {
-    if (pairingState !== "completed") return;
-    const pairedName = status?.pairing.peerDeviceName || status?.peers[0]?.deviceName || "laptop";
+    onSyncCompletedRef.current = onSyncCompleted;
+  }, [onSyncCompleted]);
+
+  const handledCompletedPairingRef = useRef<string | null>(null);
+  const completedPeerId = status?.pairing.peerEndpointId ?? null;
+  const completedPeerName = status?.pairing.peerDeviceName ?? null;
+  useEffect(() => {
+    if (pairingState !== "completed") {
+      handledCompletedPairingRef.current = null;
+      return;
+    }
+    const key = completedPeerId ?? "completed";
+    if (handledCompletedPairingRef.current === key) return;
+    handledCompletedPairingRef.current = key;
+    const pairedName = completedPeerName || "laptop";
     setNotice(`Paired with ${pairedName}.`);
     void (async () => {
-      await onSyncCompleted?.();
+      await onSyncCompletedRef.current?.();
       if (bridge.queryPeerLiveStatus) {
         const live = await bridge.queryPeerLiveStatus();
         if (live.ok) {
@@ -75,7 +89,7 @@ export function AndroidConnectedDevicesPanel(props: AndroidConnectedDevicesPanel
         }
       }
     })();
-  }, [pairingState, bridge, loadStatus, onSyncCompleted, status?.pairing.peerDeviceName, status?.peers]);
+  }, [pairingState, completedPeerId, completedPeerName, bridge, loadStatus]);
 
   async function runAction(action: () => Promise<void>): Promise<void> {
     if (busy) return;
