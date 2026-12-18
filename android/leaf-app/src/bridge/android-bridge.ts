@@ -20,20 +20,37 @@ const UuidSchema = z.string().uuid();
 
 const TranslationProviderSchema = z.enum(["microsoft", "zpk", "lara", "traduck", "deepl"]);
 export type TranslationProvider = z.infer<typeof TranslationProviderSchema>;
+export const TranslationServiceIdSchema = z.enum(["microsoft", "zpk", "lara", "traduck", "deepl", "remote_ollama"]);
+export type TranslationServiceId = z.infer<typeof TranslationServiceIdSchema>;
 const TranslationFailureCodeSchema = z.enum([
   "exhausted", "rate_limited", "authentication", "network", "timeout", "cancelled",
   "invalid_output", "service_error", "invalid_request", "storage", "not_configured",
+  "model_missing", "model_unloaded", "model_timeout", "model_out_of_memory",
+  "model_interrupted", "model_invalid_output", "model_load_failed", "model_service_error",
+  "model_unexpected_reload", "peer_offline", "peer_timeout",
 ]);
 export type TranslationFailureCode = z.infer<typeof TranslationFailureCodeSchema>;
 export function translationFailureCode(code: SafeError["code"]): TranslationFailureCode {
   if (code === "INVALID_REQUEST") return "invalid_request";
-  if (code === "UNAUTHORIZED" || code === "CANCELLED") return "cancelled";
+  if (code === "UNAUTHORIZED" || code === "CANCELLED" || code === "MODEL_CANCELLED") return "cancelled";
+  if (code === "PEER_OFFLINE") return "peer_offline";
+  if (code === "PEER_TIMEOUT") return "peer_timeout";
+  if (code === "MODEL_MISSING") return "model_missing";
+  if (code === "MODEL_UNLOADED") return "model_unloaded";
+  if (code === "MODEL_TIMEOUT") return "model_timeout";
+  if (code === "MODEL_OUT_OF_MEMORY") return "model_out_of_memory";
+  if (code === "MODEL_INTERRUPTED") return "model_interrupted";
+  if (code === "MODEL_INVALID_OUTPUT") return "model_invalid_output";
+  if (code === "MODEL_LOAD_FAILED") return "model_load_failed";
+  if (code === "MODEL_UNEXPECTED_RELOAD") return "model_unexpected_reload";
+  if (code === "MODEL_SERVICE_ERROR") return "model_service_error";
   const parsed = TranslationFailureCodeSchema.safeParse(code.startsWith("CLOUD_") ? code.slice(6).toLowerCase() : "");
   return parsed.success ? parsed.data : "service_error";
 }
 
 const TranslationProvidersSchema = z.object({
-  current: TranslationProviderSchema.nullable(),
+  current: TranslationServiceIdSchema.nullable(),
+  remoteOllamaAvailable: z.boolean().optional(),
   providers: z.array(z.object({
     provider: TranslationProviderSchema,
     configured: z.boolean(),
@@ -44,6 +61,7 @@ const TranslationProvidersSchema = z.object({
 }).strict();
 export type TranslationProvidersSnapshot = z.infer<typeof TranslationProvidersSchema>;
 const TranslationProviderRequestSchema = z.object({ provider: TranslationProviderSchema }).strict();
+const TranslationServiceRequestSchema = z.object({ provider: TranslationServiceIdSchema }).strict();
 const TranslationAccountSchema = TranslationProviderRequestSchema.extend({
   primary: z.string().min(1).max(512),
   secondary: z.string().min(1).max(512).optional(),
@@ -60,12 +78,99 @@ const CopySelectionRequestSchema = z.object({
 }).strict();
 const TranslationResponseSchema = z.object({
   requestId: UuidSchema,
-  provider: TranslationProviderSchema,
+  provider: TranslationServiceIdSchema,
   text: z.string().min(1).max(20000),
   fallback: z.boolean(),
   snapshot: TranslationProvidersSchema,
 }).strict();
 type TranslationResponse = z.infer<typeof TranslationResponseSchema>;
+
+export const AndroidPeerLiveStatusSchema = z.object({
+  online: z.boolean(),
+  pathType: z.enum(["direct", "relayed", "offline"]),
+  serverDeviceName: z.string().optional(),
+  librarySyncCapable: z.boolean(),
+  credentialSyncCapable: z.boolean(),
+  remoteOllamaCapable: z.boolean(),
+  ollamaState: z.string().optional(),
+  ollamaReason: z.string().optional(),
+  ollamaPinOwner: z.string().optional(),
+  ollamaExpiresAt: z.number().int().nonnegative().optional(),
+}).strict();
+export type AndroidPeerLiveStatus = z.infer<typeof AndroidPeerLiveStatusSchema>;
+
+export const AndroidPeerStatusSchema = z.object({
+  running: z.boolean(),
+  identityError: z.boolean(),
+  endpointId: z.string().optional(),
+  settings: z.object({
+    librarySyncEnabled: z.boolean(),
+    credentialSyncEnabled: z.boolean(),
+    customRelayUrl: z.string().optional(),
+    deviceName: z.string(),
+  }).strict(),
+  peers: z.array(z.object({
+    endpointId: z.string(),
+    deviceId: z.string(),
+    deviceName: z.string(),
+    platform: z.string(),
+    relayUrlHint: z.string().optional(),
+    pairedAt: z.number().int().nonnegative(),
+    lastSeenAt: z.number().int().nonnegative(),
+  }).strict()),
+  pairing: z.object({
+    state: z.string(),
+    sas: z.string().optional(),
+    peerDeviceName: z.string().optional(),
+    peerPlatform: z.string().optional(),
+    peerEndpointId: z.string().optional(),
+    reason: z.string().optional(),
+  }).strict(),
+  liveStatus: AndroidPeerLiveStatusSchema.optional(),
+  pendingSync: z.object({
+    lastSyncAt: z.number().int().nonnegative().nullable(),
+    lastSyncSkippedCount: z.number().int().nonnegative(),
+    clockSkewWarningMs: z.number().int().nonnegative().nullable(),
+    freshImportPrompts: z.array(z.object({
+      bookId: UuidSchema,
+      contentHash: z.string(),
+      title: z.string(),
+      remoteProgress: z.number().min(0).max(1),
+    }).strict()),
+    legacyConflicts: z.array(z.object({
+      bookId: UuidSchema,
+      contentHash: z.string(),
+      title: z.string(),
+      localProgress: z.number().min(0).max(1),
+      remoteProgress: z.number().min(0).max(1),
+    }).strict()),
+    editionMatchCandidates: z.array(z.object({
+      localBookId: UuidSchema,
+      localTitle: z.string(),
+      packageId: z.string(),
+      remoteProgress: z.number().min(0).max(1),
+    }).strict()),
+    activeSessionUpdates: z.array(z.object({
+      bookId: UuidSchema,
+      title: z.string(),
+      overallProgress: z.number().min(0).max(1),
+    }).strict()),
+  }).strict(),
+}).strict();
+export type AndroidPeerStatus = z.infer<typeof AndroidPeerStatusSchema>;
+
+export const AndroidActiveSessionJumpResponseSchema = z.object({
+  bookId: UuidSchema.optional(),
+  overallProgress: z.number().min(0).max(1).optional(),
+  locator: ReaderLocationSchema.optional(),
+}).strict();
+export type AndroidActiveSessionJumpResponse = z.infer<typeof AndroidActiveSessionJumpResponseSchema>;
+
+export type RemoteTranslationDeltaEvent = {
+  sessionId: string;
+  requestId: string;
+  delta: string;
+};
 
 export const MAX_ARCHIVE_CHUNK_BYTES = 512 * 1024;
 export const MAX_ARCHIVE_TOTAL_BYTES = 64 * 1024 * 1024;
@@ -414,6 +519,22 @@ export interface LeafBridgePlugin {
   getAppUpdateStatus(request?: Record<string, never>): Promise<unknown>;
   checkAppUpdates(request?: Record<string, never>): Promise<unknown>;
   installAppUpdate(request?: Record<string, never>): Promise<unknown>;
+  loadRemoteOllama?(request?: Record<string, never>): Promise<unknown>;
+  unloadRemoteOllama?(request?: Record<string, never>): Promise<unknown>;
+  getPeerStatus?(request?: Record<string, never>): Promise<unknown>;
+  updatePeerSettings?(request: unknown): Promise<unknown>;
+  startPeerPairing?(request: unknown): Promise<unknown>;
+  confirmPeerPairing?(request: unknown): Promise<unknown>;
+  cancelPeerPairing?(request?: Record<string, never>): Promise<unknown>;
+  unpairPeer?(request: unknown): Promise<unknown>;
+  resetPeerIdentity?(request?: Record<string, never>): Promise<unknown>;
+  queryPeerLiveStatus?(request: unknown): Promise<unknown>;
+  syncPeerNow?(request: unknown): Promise<unknown>;
+  resolvePeerFreshImport?(request: unknown): Promise<unknown>;
+  resolvePeerLegacyConflict?(request: unknown): Promise<unknown>;
+  resolvePeerEditionCandidate?(request: unknown): Promise<unknown>;
+  resolvePeerActiveSessionUpdate?(request: unknown): Promise<unknown>;
+  addListener?(eventName: string, listenerFunc: (event: unknown) => void): Promise<{ remove: () => Promise<void> }> | { remove: () => void };
 }
 
 export interface LeafAndroidBridge {
@@ -424,11 +545,27 @@ export interface LeafAndroidBridge {
   saveTranslationAccount(request: TranslationAccountRequest): Promise<LeafBridgeResult<TranslationProvidersSnapshot>>;
   removeTranslationAccount(provider: TranslationProvider): Promise<LeafBridgeResult<TranslationProvidersSnapshot>>;
   checkTranslationProvider(provider: TranslationProvider): Promise<LeafBridgeResult<TranslationProvidersSnapshot>>;
-  chooseTranslationProvider(provider: TranslationProvider): Promise<LeafBridgeResult<TranslationProvidersSnapshot>>;
+  chooseTranslationProvider(provider: TranslationServiceId): Promise<LeafBridgeResult<TranslationProvidersSnapshot>>;
   translateSelection(request: TranslationRequestKey & { text: string }): Promise<LeafBridgeResult<TranslationResponse>>;
   cancelTranslation(request: TranslationRequestKey): Promise<LeafBridgeResult<Record<string, never>>>;
   copyTranslation(request: TranslationRequestKey): Promise<LeafBridgeResult<Record<string, never>>>;
   copySelection(request: { sessionId: string; text: string }): Promise<LeafBridgeResult<Record<string, never>>>;
+  loadRemoteOllama?(): Promise<LeafBridgeResult<AndroidPeerLiveStatus>>;
+  unloadRemoteOllama?(): Promise<LeafBridgeResult<AndroidPeerLiveStatus>>;
+  getPeerStatus?(): Promise<LeafBridgeResult<AndroidPeerStatus>>;
+  updatePeerSettings?(request: { librarySyncEnabled?: boolean; credentialSyncEnabled?: boolean; customRelayUrl?: string | null; deviceName?: string }): Promise<LeafBridgeResult<AndroidPeerStatus>>;
+  startPeerPairing?(ticket: string): Promise<LeafBridgeResult<AndroidPeerStatus>>;
+  confirmPeerPairing?(accepted: boolean): Promise<LeafBridgeResult<AndroidPeerStatus>>;
+  cancelPeerPairing?(): Promise<LeafBridgeResult<AndroidPeerStatus>>;
+  unpairPeer?(endpointId: string): Promise<LeafBridgeResult<AndroidPeerStatus>>;
+  resetPeerIdentity?(): Promise<LeafBridgeResult<AndroidPeerStatus>>;
+  queryPeerLiveStatus?(endpointId?: string): Promise<LeafBridgeResult<AndroidPeerLiveStatus>>;
+  syncPeerNow?(options?: { endpointId?: string; allowClockSkewOverride?: boolean }): Promise<LeafBridgeResult<AndroidPeerStatus>>;
+  resolvePeerFreshImport?(bookId: string, applyRemote: boolean): Promise<LeafBridgeResult<AndroidPeerStatus>>;
+  resolvePeerLegacyConflict?(bookId: string, choice: "local" | "remote"): Promise<LeafBridgeResult<AndroidPeerStatus>>;
+  resolvePeerEditionCandidate?(bookId: string, apply: boolean): Promise<LeafBridgeResult<AndroidPeerStatus>>;
+  resolvePeerActiveSessionUpdate?(bookId: string, jumpToRemote: boolean): Promise<LeafBridgeResult<AndroidActiveSessionJumpResponse>>;
+  subscribeRemoteTranslationDelta?(listener: (event: RemoteTranslationDeltaEvent) => void): () => void;
   getLaunchState(): Promise<LeafBridgeResult<AndroidLaunchState>>;
   listLibrary(): Promise<LeafBridgeResult<AndroidLibraryBook[]>>;
   getBookDetails(request: { bookId: string }): Promise<LeafBridgeResult<AndroidLibraryBook>>;
@@ -625,7 +762,7 @@ export function createLeafAndroidBridge(rawPlugin?: unknown): LeafAndroidBridge 
       return callPlugin(rawPlugin, "checkTranslationProvider", TranslationProviderRequestSchema, TranslationProvidersSchema, { provider });
     },
     chooseTranslationProvider(provider) {
-      return callPlugin(rawPlugin, "chooseTranslationProvider", TranslationProviderRequestSchema, TranslationProvidersSchema, { provider });
+      return callPlugin(rawPlugin, "chooseTranslationProvider", TranslationServiceRequestSchema, TranslationProvidersSchema, { provider });
     },
     translateSelection(request) {
       return callPlugin(rawPlugin, "translateSelection", TranslationRequestSchema, TranslationResponseSchema, request);
@@ -764,6 +901,128 @@ export function createLeafAndroidBridge(rawPlugin?: unknown): LeafAndroidBridge 
         AndroidReadArchiveChunkResponseSchema,
         request,
       );
+    },
+    loadRemoteOllama() {
+      return callPlugin(rawPlugin, "loadRemoteOllama", EmptyRequestSchema, AndroidPeerLiveStatusSchema, {});
+    },
+    unloadRemoteOllama() {
+      return callPlugin(rawPlugin, "unloadRemoteOllama", EmptyRequestSchema, AndroidPeerLiveStatusSchema, {});
+    },
+    getPeerStatus() {
+      return callPlugin(rawPlugin, "getPeerStatus", EmptyRequestSchema, AndroidPeerStatusSchema, {});
+    },
+    updatePeerSettings(request: { librarySyncEnabled?: boolean; credentialSyncEnabled?: boolean; customRelayUrl?: string | null; deviceName?: string }) {
+      return callPlugin(
+        rawPlugin,
+        "updatePeerSettings",
+        z.object({
+          librarySyncEnabled: z.boolean().optional(),
+          credentialSyncEnabled: z.boolean().optional(),
+          customRelayUrl: z.string().max(256).nullable().optional(),
+          deviceName: z.string().trim().min(1).max(80).optional(),
+        }).strict(),
+        AndroidPeerStatusSchema,
+        request,
+      );
+    },
+    startPeerPairing(ticket: string) {
+      return callPlugin(rawPlugin, "startPeerPairing", z.object({ ticket: z.string().min(1).max(420) }).strict(), AndroidPeerStatusSchema, { ticket });
+    },
+    confirmPeerPairing(accepted: boolean) {
+      return callPlugin(rawPlugin, "confirmPeerPairing", z.object({ accepted: z.boolean() }).strict(), AndroidPeerStatusSchema, { accepted });
+    },
+    cancelPeerPairing() {
+      return callPlugin(rawPlugin, "cancelPeerPairing", EmptyRequestSchema, AndroidPeerStatusSchema, {});
+    },
+    unpairPeer(endpointId: string) {
+      return callPlugin(rawPlugin, "unpairPeer", z.object({ endpointId: z.string().regex(/^[0-9a-f]{64}$/) }).strict(), AndroidPeerStatusSchema, { endpointId });
+    },
+    resetPeerIdentity() {
+      return callPlugin(rawPlugin, "resetPeerIdentity", EmptyRequestSchema, AndroidPeerStatusSchema, {});
+    },
+    queryPeerLiveStatus(endpointId?: string) {
+      return callPlugin(
+        rawPlugin,
+        "queryPeerLiveStatus",
+        z.object({ endpointId: z.string().regex(/^[0-9a-f]{64}$/).optional() }).strict(),
+        AndroidPeerLiveStatusSchema,
+        endpointId ? { endpointId } : {},
+      );
+    },
+    syncPeerNow(options?: { endpointId?: string; allowClockSkewOverride?: boolean }) {
+      return callPlugin(
+        rawPlugin,
+        "syncPeerNow",
+        z.object({
+          endpointId: z.string().regex(/^[0-9a-f]{64}$/).optional(),
+          allowClockSkewOverride: z.boolean().optional(),
+        }).strict(),
+        AndroidPeerStatusSchema,
+        options ?? {},
+      );
+    },
+    resolvePeerFreshImport(bookId: string, applyRemote: boolean) {
+      return callPlugin(
+        rawPlugin,
+        "resolvePeerFreshImport",
+        z.object({ bookId: UuidSchema, applyRemote: z.boolean() }).strict(),
+        AndroidPeerStatusSchema,
+        { bookId, applyRemote },
+      );
+    },
+    resolvePeerLegacyConflict(bookId: string, choice: "local" | "remote") {
+      return callPlugin(
+        rawPlugin,
+        "resolvePeerLegacyConflict",
+        z.object({ bookId: UuidSchema, choice: z.enum(["local", "remote"]) }).strict(),
+        AndroidPeerStatusSchema,
+        { bookId, choice },
+      );
+    },
+    resolvePeerEditionCandidate(bookId: string, apply: boolean) {
+      return callPlugin(
+        rawPlugin,
+        "resolvePeerEditionCandidate",
+        z.object({ bookId: UuidSchema, apply: z.boolean() }).strict(),
+        AndroidPeerStatusSchema,
+        { bookId, apply },
+      );
+    },
+    resolvePeerActiveSessionUpdate(bookId: string, jumpToRemote: boolean) {
+      return callPlugin(
+        rawPlugin,
+        "resolvePeerActiveSessionUpdate",
+        z.object({ bookId: UuidSchema, jumpToRemote: z.boolean() }).strict(),
+        AndroidActiveSessionJumpResponseSchema,
+        { bookId, jumpToRemote },
+      );
+    },
+    subscribeRemoteTranslationDelta(listener: (event: RemoteTranslationDeltaEvent) => void) {
+      const plugin = resolvePlugin(rawPlugin);
+      if (!plugin || typeof plugin.addListener !== "function") {
+        return () => {};
+      }
+      let disposed = false;
+      let handle: { remove: () => void | Promise<void> } | null = null;
+      const result = plugin.addListener("remoteTranslationDelta", (rawEvent: unknown) => {
+        if (disposed || !rawEvent || typeof rawEvent !== "object") return;
+        const obj = rawEvent as Record<string, unknown>;
+        if (typeof obj.sessionId === "string" && typeof obj.requestId === "string" && typeof obj.delta === "string") {
+          listener({ sessionId: obj.sessionId, requestId: obj.requestId, delta: obj.delta });
+        }
+      });
+      if (result && typeof (result as Promise<{ remove: () => Promise<void> }>).then === "function") {
+        void (result as Promise<{ remove: () => Promise<void> }>).then((resolved) => {
+          if (disposed) void resolved.remove();
+          else handle = resolved;
+        });
+      } else if (result && typeof (result as { remove: () => void }).remove === "function") {
+        handle = result as { remove: () => void };
+      }
+      return () => {
+        disposed = true;
+        if (handle) void handle.remove();
+      };
     },
   };
 }
