@@ -4,6 +4,7 @@ import { AppearanceControls, Icon, ModeSwitch, PageLayoutSwitch } from "./ui";
 import { SettingsUpdates } from "./settings-updates";
 import { TranslationSettings } from "./translation-settings";
 import { ConnectedDevicesSettings } from "./connected-devices-settings";
+import { AnkiSettings } from "./anki-settings";
 import type { TranslationProvider } from "../shared/translation";
 import { appearanceColors } from "./appearance";
 
@@ -39,6 +40,7 @@ const tabs = [
   ["reading", "Reading appearance"],
   ["fonts", "Font library"],
   ["translation", "Translation"],
+  ["anki", "Anki"],
   ["devices", "Connected Devices"],
   ["updates", "App updates"],
   ["about", "About"],
@@ -649,6 +651,14 @@ export function SettingsView({
               temporary and are not saved to your book.
             </p>
           </div>
+        </section>
+        <section
+          role="tabpanel"
+          id="settings-panel-anki"
+          aria-labelledby="settings-tab-anki"
+          hidden={tab !== "anki"}
+        >
+          {tab === "anki" && <AnkiSettings />}
         </section>
         <section
           role="tabpanel"

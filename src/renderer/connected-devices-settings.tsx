@@ -259,6 +259,23 @@ export function ConnectedDevicesSettings(): React.ReactElement {
         </p>
 
         <div className="form-row">
+          <label className="small" htmlFor="peer-toggle-anki">
+            Host remote Anki card creation
+          </label>
+          <input
+            id="peer-toggle-anki"
+            type="checkbox"
+            checked={Boolean(settings.remoteAnkiEnabled)}
+            disabled={busy}
+            onChange={(e) => void savePatch({ remoteAnkiEnabled: e.target.checked })}
+          />
+        </div>
+        <p className="small muted" style={{ marginTop: -8, marginBottom: 12 }}>
+          Allows your paired Android device to send words to Auto-Anki on this computer, where Codex CLI
+          generates deck-specific cards and adds them to Anki Desktop via AnkiConnect.
+        </p>
+
+        <div className="form-row">
           <label className="small" htmlFor="peer-toggle-ac-sleep">
             Prevent idle sleep while plugged into AC power
           </label>

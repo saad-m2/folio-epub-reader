@@ -537,3 +537,39 @@ select {
 .provider-form label { display: block; margin: 12px 0; font-size: 13px; }
 .provider-form input { display: block; width: 100%; min-width: 0; margin-top: 7px; padding: 10px 12px; border: 1px solid var(--line); border-radius: 5px; background: var(--bg); color: var(--text); font: inherit; }
 .provider-form input:focus-visible { outline: 2px solid var(--sage); outline-offset: 3px; }
+
+.anki-job-list {
+  list-style: none;
+  margin: 12px 0 0;
+  padding: 0;
+  display: grid;
+  gap: 10px;
+}
+.anki-job-item {
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  padding: 10px 12px;
+  background: var(--panel);
+  display: grid;
+  gap: 6px;
+}
+.anki-job-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px;
+}
+.anki-fields-preview {
+  display: grid;
+  gap: 4px;
+  margin: 8px 0 0;
+  font-size: 12px;
+}
+.anki-fields-preview dt {
+  color: var(--muted);
+  font-weight: 600;
+}
+.anki-fields-preview dd {
+  margin: 0 0 6px;
+  overflow-wrap: anywhere;
+}

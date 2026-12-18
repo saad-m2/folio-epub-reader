@@ -49,6 +49,13 @@ const paths: Record<string, React.ReactNode> = {
   file: <path d="M14 3H5v18h14V8zM14 3v6h5M8 13h8M8 17h5" />,
   warning: <path d="m12 3 10 18H2zM12 9v5m0 3v.1" />,
   download: <path d="M12 3v12m-5-5 5 5 5-5M4 16v5h16v-5" />,
+  anki: (
+    <>
+      <rect x="4" y="6" width="13" height="15" rx="2" />
+      <path d="M8 6V4a1 1 0 0 1 1-1h10a1 1 0 0 1 1 1v13a1 1 0 0 1-1 1h-2" />
+      <path d="M10.5 10.5v6M7.5 13.5h6" />
+    </>
+  ),
 };
 
 export function Icon({

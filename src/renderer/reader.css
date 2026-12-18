@@ -462,3 +462,81 @@
 .reader-translation-settings { border-top: 1px solid #76816c60; margin-top: 22px; padding-top: 18px; }
 .reader-translation-settings .model-status { display: block; margin: 12px 0 8px; }
 .reader-translation-settings p { line-height: 1.55; }
+.reader-selection-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 5px;
+  border-radius: 999px;
+  border: 1px solid #55644b;
+  background: #20261f;
+  box-shadow: 0 8px 24px #0005;
+}
+.reader-selection-actions .btn {
+  border-radius: 999px;
+  min-height: 32px;
+  padding: 0 13px;
+  font-size: 12px;
+}
+.reader-selection-actions .selection-copy-btn {
+  width: 32px;
+  min-width: 32px;
+  padding: 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+.reader-copy-toast {
+  position: absolute;
+  bottom: 60px;
+  left: 50%;
+  transform: translateX(-50%);
+  padding: 8px 16px;
+  border-radius: 999px;
+  background: #20261f;
+  border: 1px solid #55644b;
+  color: var(--text);
+  font-size: 12px;
+  z-index: 7;
+  pointer-events: none;
+  box-shadow: 0 6px 20px #0004;
+}
+.anki-drawer-form {
+  display: grid;
+  gap: 12px;
+}
+.anki-field {
+  display: grid;
+  gap: 5px;
+}
+.anki-field input,
+.anki-field textarea {
+  width: 100%;
+  box-sizing: border-box;
+  padding: 8px 10px;
+  border: 1px solid #76816c60;
+  border-radius: 6px;
+  background: var(--panel);
+  color: var(--text);
+  font: inherit;
+  font-size: 13px;
+}
+.anki-field textarea {
+  resize: vertical;
+  line-height: 1.5;
+}
+.anki-drawer-recent {
+  border-top: 1px solid #76816c60;
+  margin-top: 20px;
+  padding-top: 16px;
+}
+.anki-drawer-recent-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  margin-bottom: 10px;
+}
+.anki-drawer-recent-head h3 {
+  margin: 0;
+  font-size: 14px;
+}

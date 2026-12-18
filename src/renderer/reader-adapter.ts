@@ -11,7 +11,7 @@ import { captureQuoteAtOffset, resolveReplacementLocation, type ReplacementBook 
 export type TocItem = { id: string; label: string; href: string; children: TocItem[] };
 export type ReaderSnapshot = { title: string; toc: TocItem[]; location: ReaderLocation; label: string; progress: number; overallProgress: number; hasNavigation: boolean };
 export type ReaderRect = { x: number; y: number; width: number; height: number };
-export type ReaderSelection = { text: string; cfi?: string; rects: ReaderRect[] };
+export type ReaderSelection = { text: string; context?: string; cfi?: string; rects: ReaderRect[] };
 export type ReaderInteraction =
   | { kind: "reader-click"; zone: "left" | "center" | "right" }
   | { kind: "swipe"; direction: "previous" | "next" }
@@ -846,7 +846,8 @@ export class ReaderAdapter {
     if (!rects.length) { this.clearSelection(); return; }
     let cfi: string | undefined;
     try { cfi = contents.cfiFromRange?.(range); } catch { /* Text and geometry remain usable. */ }
-    this.setSelection({ text, ...(cfi && cfi.length <= MAX_SELECTION_CFI_LENGTH ? { cfi } : {}), rects }, document);
+    const context = extractSelectionSentence(range, text);
+    this.setSelection({ text, ...(context ? { context } : {}), ...(cfi && cfi.length <= MAX_SELECTION_CFI_LENGTH ? { cfi } : {}), rects }, document);
   }
 
   private emitReaderClick(clientX: number): void {
@@ -1279,5 +1280,78 @@ export class ReaderAdapter {
     for (const listener of this.listeners) listener(snapshot);
     void this.enrichQuote(location);
     return snapshot;
+  }
+}
+
+const BLOCK_TAGS = new Set([
+  "P", "DIV", "LI", "BLOCKQUOTE", "DD", "DT", "TD", "TH",
+  "H1", "H2", "H3", "H4", "H5", "H6", "FIGCAPTION", "ARTICLE", "SECTION",
+]);
+
+export function extractSelectionSentence(range: Range, selectedText: string): string | undefined {
+  try {
+    const cleanSelected = selectedText.replace(/\s+/g, " ").trim();
+    if (!cleanSelected || cleanSelected.length > 300) return undefined;
+    let node: Node | null = range.commonAncestorContainer;
+    if (node.nodeType === Node.TEXT_NODE) node = node.parentElement;
+    let block: Element | null = node instanceof Element ? node : null;
+    while (block && !BLOCK_TAGS.has(block.tagName) && block.parentElement) {
+      block = block.parentElement;
+    }
+    const rawBlock = (block?.textContent ?? "").replace(/\s+/g, " ").trim();
+    if (!rawBlock || rawBlock.length <= cleanSelected.length) return undefined;
+
+    // Locate the selection offset inside the block using a range from block start.
+    let offset = -1;
+    if (block && range.startContainer.ownerDocument) {
+      try {
+        const before = range.startContainer.ownerDocument.createRange();
+        before.setStart(block, 0);
+        before.setEnd(range.startContainer, range.startOffset);
+        offset = before.toString().replace(/\s+/g, " ").trimStart().length;
+      } catch {
+        offset = -1;
+      }
+    }
+    if (offset < 0 || offset >= rawBlock.length) {
+      offset = rawBlock.indexOf(cleanSelected);
+    }
+    if (offset < 0) return undefined;
+
+    // Expand backward and forward to sentence boundaries.
+    let start = 0;
+    for (let i = Math.min(offset, rawBlock.length - 1); i > 0; i -= 1) {
+      const ch = rawBlock[i - 1];
+      if ((ch === "." || ch === "!" || ch === "?" || ch === "…" || ch === "\n") && /\s/.test(rawBlock[i])) {
+        start = i + 1;
+        break;
+      }
+    }
+    let end = rawBlock.length;
+    const afterStart = Math.min(rawBlock.length, offset + cleanSelected.length);
+    for (let i = afterStart; i < rawBlock.length; i += 1) {
+      const ch = rawBlock[i];
+      if (ch === "." || ch === "!" || ch === "?" || ch === "…") {
+        let j = i + 1;
+        while (j < rawBlock.length && /["'”»’)\]]/.test(rawBlock[j])) j += 1;
+        if (j === rawBlock.length || /\s/.test(rawBlock[j])) {
+          end = j;
+          break;
+        }
+      }
+    }
+    const sentence = rawBlock.slice(start, end).trim();
+    if (!sentence || sentence === cleanSelected || sentence.length > 600) {
+      if (sentence.length > 600) {
+        const windowStart = Math.max(0, offset - 180);
+        const windowEnd = Math.min(rawBlock.length, offset + cleanSelected.length + 220);
+        const excerpt = rawBlock.slice(windowStart, windowEnd).trim();
+        return excerpt && excerpt !== cleanSelected ? excerpt : undefined;
+      }
+      return undefined;
+    }
+    return sentence;
+  } catch {
+    return undefined;
   }
 }

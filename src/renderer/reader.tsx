@@ -3,6 +3,8 @@ import { Text } from "@fluentui/react-components";
 import { Button, Icon, ModeSwitch, PageLayoutSwitch, AppearanceControls } from "./ui";
 import { appearanceColors } from "./appearance";
 import { PROVIDER_LABELS, type TranslationProvider, type TranslationProvidersView, type TranslationProgress, type TranslationResult } from "../shared/translation";
+import { ankiJobStatusLabel, isActiveAnkiJob, type AnkiCardJob, type AnkiStatusView } from "../shared/anki";
+import { ankiErrorMessage } from "./anki-settings";
 import { cloudTranslationMessage } from "./translation-ui";
 import type { FontEntry } from "./settings";
 import type {
@@ -144,6 +146,17 @@ export function Reader({
   const [snapshot, setSnapshot] = useState<ReaderSnapshot>();
   const [toc, setToc] = useState(false);
   const [appearanceOpen, setAppearanceOpen] = useState(false);
+  const [ankiOpen, setAnkiOpen] = useState(false);
+  const [ankiWord, setAnkiWord] = useState("");
+  const [ankiContext, setAnkiContext] = useState("");
+  const [ankiNotes, setAnkiNotes] = useState("");
+  const [ankiDeckId, setAnkiDeckId] = useState("");
+  const [ankiStatus, setAnkiStatus] = useState<AnkiStatusView | null>(null);
+  const [ankiBusy, setAnkiBusy] = useState(false);
+  const [ankiNotice, setAnkiNotice] = useState("");
+  const [ankiError, setAnkiError] = useState("");
+  const [selectionCopyNotice, setSelectionCopyNotice] = useState("");
+  const selectionCopyTimer = useRef<number>();
   const [toolbarVisible, setToolbarVisible] = useState(false);
   const [error, setError] = useState("");
   const [modelStatus, setModelStatus] = useState<ModelStatus>({
@@ -182,13 +195,15 @@ export function Reader({
   const toolbarTrigger = useRef<HTMLButtonElement>(null);
   const tocButton = useRef<HTMLButtonElement>(null);
   const appearanceButton = useRef<HTMLButtonElement>(null);
+  const ankiButton = useRef<HTMLButtonElement>(null);
+  const ankiWordInput = useRef<HTMLInputElement>(null);
   const overlay = useRef<HTMLElement>(null);
   const lastWheelAt = useRef(-Infinity);
   const footer = useRef<HTMLElement>(null);
   const preferenceLock = useRef(false);
   const [preferencesBusy, setPreferencesBusy] = useState(false);
   const [appliedMode, setAppliedMode] = useState(settings.mode);
-  const overlayOpen = toc || appearanceOpen || !!translation?.expanded;
+  const overlayOpen = toc || appearanceOpen || ankiOpen || !!translation?.expanded;
   const showTranslation = (next?: TranslationSurface): void => {
     currentTranslation.current = next;
     setTranslation(next);
@@ -471,6 +486,112 @@ export function Reader({
       if (readerMounted.current) void refreshProviders();
     }
   }
+  const refreshAnkiStatus = useCallback(async (): Promise<void> => {
+    if (typeof window.readerApi?.getAnkiStatus !== "function") return;
+    try {
+      const result = (await window.readerApi.getAnkiStatus()) as Result<AnkiStatusView>;
+      if (result.ok && readerMounted.current) {
+        setAnkiStatus(result.value);
+        setAnkiDeckId((prev) => {
+          if (prev && result.value.profiles.some((p) => p.id === prev)) return prev;
+          return result.value.activeDeckId ?? result.value.profiles[0]?.id ?? "";
+        });
+      }
+    } catch {
+      // Reading remains unaffected if Anki status is temporarily unavailable.
+    }
+  }, []);
+  const openAnkiDrawer = useCallback((prefill?: { word?: string; context?: string }): void => {
+    setToc(false);
+    setAppearanceOpen(false);
+    if (currentTranslation.current) {
+      ++translationVersion.current;
+      showTranslation(undefined);
+    }
+    if (prefill?.word !== undefined) {
+      setAnkiWord(prefill.word.trim().slice(0, 300));
+      setAnkiContext((prefill.context ?? "").trim().slice(0, 6_000));
+      adapter.current?.clearSelection();
+      setSelected(undefined);
+    } else if (!ankiOpen) {
+      setAnkiWord("");
+      setAnkiContext("");
+    }
+    setAnkiNotes("");
+    setAnkiNotice("");
+    setAnkiError("");
+    setAnkiOpen(true);
+    void refreshAnkiStatus();
+    window.setTimeout(() => ankiWordInput.current?.focus(), 0);
+  }, [ankiOpen, refreshAnkiStatus]);
+  const hasActiveAnkiJobs = Boolean(ankiStatus?.jobs.some((job) => isActiveAnkiJob(job.status)));
+  useEffect(() => {
+    if (!ankiOpen || !hasActiveAnkiJobs) return;
+    const timer = window.setInterval(() => void refreshAnkiStatus(), 2_000);
+    return () => window.clearInterval(timer);
+  }, [ankiOpen, hasActiveAnkiJobs, refreshAnkiStatus]);
+  async function submitAnkiCard(event: React.FormEvent): Promise<void> {
+    event.preventDefault();
+    const trimmedWord = ankiWord.trim();
+    if (!trimmedWord || ankiBusy || typeof window.readerApi?.submitAnkiWord !== "function") return;
+    setAnkiBusy(true);
+    setAnkiNotice("");
+    setAnkiError("");
+    try {
+      const result = (await window.readerApi.submitAnkiWord({
+        word: trimmedWord,
+        ...(ankiContext.trim() ? { context: ankiContext.trim() } : {}),
+        ...(ankiNotes.trim() ? { notes: ankiNotes.trim() } : {}),
+        ...(ankiDeckId ? { deckId: ankiDeckId } : {}),
+        source: "Leaf Desktop",
+        requestId: crypto.randomUUID(),
+      })) as Result<AnkiCardJob>;
+      if (result.ok) {
+        setAnkiWord("");
+        setAnkiContext("");
+        setAnkiNotes("");
+        setAnkiNotice(`Queued "${result.value.word}" for Anki.`);
+        await refreshAnkiStatus();
+      } else {
+        setAnkiError(ankiErrorMessage(result.error.code));
+      }
+    } catch {
+      setAnkiError("Could not submit the word to Anki. Try again.");
+    } finally {
+      setAnkiBusy(false);
+    }
+  }
+  async function retryAnkiJob(jobId: string): Promise<void> {
+    if (typeof window.readerApi?.retryAnkiJob !== "function") return;
+    setAnkiError("");
+    try {
+      const result = (await window.readerApi.retryAnkiJob(jobId)) as Result<AnkiCardJob>;
+      if (result.ok) await refreshAnkiStatus();
+      else setAnkiError(ankiErrorMessage(result.error.code));
+    } catch {
+      setAnkiError("Could not retry the Anki job.");
+    }
+  }
+  async function copySelectedText(intent: { selection: ReaderSelection; selectionId: string }): Promise<void> {
+    try {
+      const result = (await window.readerApi.copySelection(
+        session.sessionId,
+        intent.selectionId,
+      )) as Result<unknown>;
+      if (result.ok) {
+        adapter.current?.clearSelection();
+        setSelected(undefined);
+        window.clearTimeout(selectionCopyTimer.current);
+        setSelectionCopyNotice("Copied to clipboard.");
+        selectionCopyTimer.current = window.setTimeout(() => setSelectionCopyNotice(""), 2000);
+      } else {
+        setError("Could not copy the selected text.");
+      }
+    } catch {
+      setError("Could not copy the selected text.");
+    }
+  }
+  useEffect(() => () => window.clearTimeout(selectionCopyTimer.current), []);
   async function copyTranslation(): Promise<void> {
     const result = currentTranslation.current;
     if (result?.phase !== "result") return;
@@ -492,6 +613,11 @@ export function Reader({
       dismissTranslation();
       return true;
     }
+    if (ankiOpen) {
+      setAnkiOpen(false);
+      window.setTimeout(() => ankiButton.current?.focus(), 0);
+      return true;
+    }
     if (appearanceOpen) {
       setAppearanceOpen(false);
       window.setTimeout(() => appearanceButton.current?.focus(), 0);
@@ -503,7 +629,7 @@ export function Reader({
       return true;
     }
     return false;
-  }, [appearanceOpen, toc]);
+  }, [ankiOpen, appearanceOpen, toc]);
   useEffect(() => {
     if (!translation) return;
     const onPointerDown = (event: PointerEvent): void => {
@@ -722,9 +848,9 @@ export function Reader({
   useEffect(() => {
     if (toolbar.current) toolbar.current.inert = !toolbarVisible || overlayOpen;
     if (toolbarTrigger.current) toolbarTrigger.current.inert = overlayOpen;
-    if (host.current) host.current.inert = toc || appearanceOpen;
+    if (host.current) host.current.inert = toc || appearanceOpen || ankiOpen;
     if (footer.current) footer.current.inert = overlayOpen;
-  }, [toolbarVisible, overlayOpen]);
+  }, [toolbarVisible, overlayOpen, toc, appearanceOpen, ankiOpen]);
   useEffect(() => {
     const element = host.current;
     if (!element) return;
@@ -739,11 +865,15 @@ export function Reader({
   useEffect(() => {
     if (overlayOpen) {
       setToolbarVisible(true);
-      overlay.current
-        ?.querySelector<HTMLElement>("button, [href], [tabindex='0']")
-        ?.focus();
+      if (ankiOpen) {
+        ankiWordInput.current?.focus();
+      } else {
+        overlay.current
+          ?.querySelector<HTMLElement>("button, [href], [tabindex='0']")
+          ?.focus();
+      }
     }
-  }, [toc, appearanceOpen, overlayOpen]);
+  }, [toc, appearanceOpen, ankiOpen, overlayOpen]);
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent): void => {
       if (event.key === "Escape") {
@@ -1001,6 +1131,7 @@ export function Reader({
           aria-controls="reader-toc"
           onClick={() => {
             setAppearanceOpen(false);
+            setAnkiOpen(false);
             setToc((value) => !value);
           }}
         >
@@ -1027,6 +1158,21 @@ export function Reader({
           <Button
             appearance="subtle"
             className="icon-btn"
+            ref={ankiButton}
+            aria-label="Anki"
+            title="Add word to Anki"
+            aria-expanded={ankiOpen}
+            aria-controls="reader-anki"
+            onClick={() => {
+              if (ankiOpen) closeOverlay();
+              else openAnkiDrawer();
+            }}
+          >
+            <Icon name="anki" />
+          </Button>
+          <Button
+            appearance="subtle"
+            className="icon-btn"
             ref={appearanceButton}
             aria-label="Reader settings"
             title="Reader settings"
@@ -1034,6 +1180,7 @@ export function Reader({
             aria-controls="reader-settings"
             onClick={() => {
               setToc(false);
+              setAnkiOpen(false);
               setAppearanceOpen((value) => !value);
             }}
           >
@@ -1216,6 +1363,134 @@ export function Reader({
           </section>
         </aside>
       )}
+      {ankiOpen && (
+        <aside
+          id="reader-anki"
+          ref={overlay}
+          className="reader-overlay appearance-overlay anki-overlay"
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="reader-anki-title"
+        >
+          <div className="drawer-title">
+            <h2 id="reader-anki-title">Add to Anki</h2>
+            <Button
+              appearance="subtle"
+              className="icon-btn"
+              aria-label="Close Anki panel"
+              onClick={() => closeOverlay()}
+            >
+              <Icon name="close" />
+            </Button>
+          </div>
+          {ankiStatus && ankiStatus.profiles.length === 0 ? (
+            <p className="small muted">
+              No Anki deck profile is set up yet. Open <strong>Settings → Anki</strong> to connect Anki Desktop and set up a deck.
+            </p>
+          ) : (
+            <form className="anki-drawer-form" onSubmit={(event) => void submitAnkiCard(event)}>
+              <label className="anki-field">
+                <span className="small">Word or phrase</span>
+                <input
+                  ref={ankiWordInput}
+                  type="text"
+                  maxLength={300}
+                  required
+                  value={ankiWord}
+                  onChange={(e) => setAnkiWord(e.target.value)}
+                  placeholder="e.g. Vorschlag"
+                  autoComplete="off"
+                />
+              </label>
+              <label className="anki-field">
+                <span className="small">Sentence <small className="muted">(optional)</small></span>
+                <textarea
+                  rows={3}
+                  maxLength={6000}
+                  value={ankiContext}
+                  onChange={(e) => setAnkiContext(e.target.value)}
+                  placeholder="Optional sentence context for the right meaning."
+                />
+              </label>
+              <label className="anki-field">
+                <span className="small">Notes <small className="muted">(optional)</small></span>
+                <input
+                  type="text"
+                  maxLength={2000}
+                  value={ankiNotes}
+                  onChange={(e) => setAnkiNotes(e.target.value)}
+                  placeholder="e.g. include plural"
+                />
+              </label>
+              {ankiStatus && ankiStatus.profiles.length > 0 && (
+                <label className="anki-field">
+                  <span className="small">Deck profile</span>
+                  <select
+                    className="reader-provider-picker"
+                    value={ankiDeckId}
+                    onChange={(e) => setAnkiDeckId(e.target.value)}
+                    onKeyDown={(e) => {
+                      if (e.key === "Escape") e.stopPropagation();
+                    }}
+                  >
+                    {ankiStatus.profiles.map((profile) => (
+                      <option key={profile.id} value={profile.id}>
+                        {profile.deckName} ({profile.targetDeckName})
+                      </option>
+                    ))}
+                  </select>
+                </label>
+              )}
+              <Button
+                type="submit"
+                appearance="primary"
+                disabled={ankiBusy || !ankiWord.trim() || !ankiStatus?.profiles.length}
+              >
+                {ankiBusy ? "Adding…" : "Add to Anki"}
+              </Button>
+              {ankiNotice && <p className="small" role="status">{ankiNotice}</p>}
+              {ankiError && <p className="small" role="alert">{ankiError}</p>}
+            </form>
+          )}
+          <section className="anki-drawer-recent" aria-label="Recent Anki words">
+            <div className="anki-drawer-recent-head">
+              <h3>Recent words</h3>
+              <Button appearance="subtle" onClick={() => void refreshAnkiStatus()}>Refresh</Button>
+            </div>
+            {ankiStatus && ankiStatus.jobs.length > 0 ? (
+              <ul className="anki-job-list">
+                {ankiStatus.jobs.slice(0, 8).map((job) => (
+                  <li key={job.id} className="anki-job-item">
+                    <div className="anki-job-head">
+                      <strong>{job.word}</strong>
+                      <span className={`badge anki-status-${job.status}`}>{ankiJobStatusLabel(job.status)}</span>
+                    </div>
+                    {job.error && <p className="small" role="alert">{job.error}</p>}
+                    {job.generated && (
+                      <details>
+                        <summary className="small muted">{job.generated.lemma}</summary>
+                        <dl className="anki-fields-preview">
+                          {Object.entries(job.generated.fields).map(([field, val]) => (
+                            <React.Fragment key={field}>
+                              <dt>{field}</dt>
+                              <dd>{val || "—"}</dd>
+                            </React.Fragment>
+                          ))}
+                        </dl>
+                      </details>
+                    )}
+                    {job.status === "failed" && (
+                      <Button onClick={() => void retryAnkiJob(job.id)}>Retry</Button>
+                    )}
+                  </li>
+                ))}
+              </ul>
+            ) : (
+              <p className="small muted">Words you add appear here with their generation and Anki status.</p>
+            )}
+          </section>
+        </aside>
+      )}
       <div className="reader-host" ref={host} />
       <footer ref={footer} className="reader-footer" aria-hidden={overlayOpen}>
         <span>
@@ -1262,12 +1537,37 @@ export function Reader({
           style={bubbleStyle}
           onPointerDown={(event) => event.preventDefault()}
         >
-          <Button
-            appearance="primary"
-            onClick={() => void requestTranslation(selected)}
-          >
-            Translate
-          </Button>
+          <div className="reader-selection-actions" role="group" aria-label="Selection actions">
+            <Button
+              appearance="primary"
+              onClick={() => void requestTranslation(selected)}
+            >
+              Translate
+            </Button>
+            <Button
+              className="icon-btn selection-copy-btn"
+              aria-label="Copy"
+              title="Copy"
+              onClick={() => void copySelectedText(selected)}
+            >
+              <Icon name="copy" size={16} />
+            </Button>
+            <Button
+              onClick={() =>
+                openAnkiDrawer({
+                  word: selected.selection.text,
+                  context: selected.selection.context,
+                })
+              }
+            >
+              Anki
+            </Button>
+          </div>
+        </div>
+      )}
+      {selectionCopyNotice && (
+        <div className="reader-copy-toast" role="status" aria-live="polite">
+          {selectionCopyNotice}
         </div>
       )}
       {translation && anchor && (
