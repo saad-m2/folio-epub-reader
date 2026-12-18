@@ -1,6 +1,6 @@
 # E08: Iroh peer-to-peer sync and remote laptop translation
 
-Status (2026-12-18): Phase 0 binding/alignment verification passed (exact `1.2.0` lockstep between `@number0/iroh@1.2.0` and Maven Central `computer.iroh:iroh-android:1.2.0` with `net.java.dev.jna:jna:5.19.1@aar` for 16 KB alignment across all ABIs, Electron 42 + Node 24 verified); implementation in progress on `main`.
+Status (2026-12-18): Core implementation (Phases 0–6 automated implementation & verification) complete on `main`. All automated Desktop, Android JVM, Android debug APK (16 KB ELF + `zipalign -c -P 16 -v 4` + exact permission allowlist), and Windows packaged Electron release checks pass. Physical-device hardware tests (live local Ollama GPU streaming and physical Android phone over 5G/`eduroam`) and signed production release publication remain unrun in this environment and are listed explicitly under [Verification status](#verification-status).
 
 ## Decision record (2026-12-18)
 
@@ -223,3 +223,32 @@ Work lands directly on `main` in small, self-contained, verified commits pushed 
 - **Deliverables:**
   - Synthetic sentinel audit across Windows and Android SQLite DBs, `no_backup/`, Iroh/Electron/Logcat logs (`loggingBehavior: "none"` asserted), and clipboard cleanup confirming zero selection, translation, raw Ollama output, document URI, or plaintext credential leakage.
   - End-to-end Windows + Android 16 AVD + physical Android device verification (direct QUIC + port-443 `wss://` relay), followed by direct Windows release (`pnpm package:release`) and signed `arm64-v8a` Android release APK (`build-release-apk.ps1`).
+
+---
+
+## Verification status
+
+### Automated and packaged checks passed (2026-12-18)
+
+- **Desktop typecheck, unit & UI tests, production build, and licenses:**
+  - `pnpm check` (`tsconfig.json` + `tsconfig.main.json`) — PASS.
+  - `pnpm test` — PASS (**39 test files, 558 tests passed**, including `peer-protocol.test.ts`, `peer-storage.test.ts`, `peer-sync-engine.test.ts`, `peer-companion.test.ts`, `connected-devices-ui.test.ts`, `android-remote-ollama.test.ts`, `peer-privacy-sentinel.test.ts`, and `translation-gateway.test.ts`).
+  - `pnpm build` — PASS.
+  - `pnpm license-check` — PASS (`Allowed: 499, Blocked: 0, Review: 0`; includes `CDLA-Permissive-2.0` and `RUST_NATIVE_INVENTORY` for `iroh-ffi@1.2.0`).
+- **Windows packaged app & unpacked native addon verification:**
+  - `pnpm exec electron-forge package` + `pnpm run sbom` + `pnpm verify-package` — PASS (`Packaged dependency inventory: 4 manifests, 0 problems`, verifying `@number0/iroh@1.2.0` and unpacked `iroh.win32-x64-msvc.node` SHA-256).
+  - `pnpm test:packaged` — PASS (all 12 release fixtures + isolated runtime qualification passed against packaged `out/Leaf-win32-x64/Leaf.exe`, confirming Iroh stays disabled in qualification/offline env).
+  - Note on `pnpm verify-deps`: 3 pre-existing devDependency advisories remain (`vite@6.4.5` GHSA-p4f5-76q4-ffq7; `semver@7.8.5`/`6.3.1` GHSA-rfgr-cjwv-66j6). Zero advisories on `@number0/iroh@1.2.0`.
+- **Android frontend, core-java JVM, and APK hardening verification:**
+  - `pnpm --dir android/leaf-app check:web` + `build:web` — PASS.
+  - `android/leaf-app/scripts/test-jvm.ps1` — PASS (all core-java test suites including `PeerProtocolConformanceTest` and `PeerStorageCoreTest`).
+  - `android/leaf-app/scripts/build-apk.ps1` (offline) — PASS:
+    - Exact `uses-permission` allowlist (`INTERNET`, `REQUEST_INSTALL_PACKAGES`, `DYNAMIC_RECEIVER_NOT_EXPORTED_PERMISSION`) — zero added permissions.
+    - 16 KB ELF `PT_LOAD` alignment (`0x4000`) verified on all 4 native libraries (`arm64-v8a` & `x86_64`, `libiroh_ffi.so` & `libjnidispatch.so` via `net.java.dev.jna:jna:5.19.1@aar`).
+    - `zipalign -c -P 16 -v 4` — PASS.
+
+### Unrun checks (require live hardware / release signing)
+
+- Live local Ollama (`hf.co/tencent/Hy-MT2-7B-GGUF:Q4_K_M`) GPU TTFT and mid-stream cancellation benchmark (Ollama service was not running during automated checks).
+- Live Windows ↔ physical Android phone pairing, sync, and remote streaming translation over local Wi-Fi, 4G/5G, and restricted campus Wi-Fi (`eduroam` TCP/443 `wss://` relay).
+- Signed production release publication (`pnpm package:release` after resolving/waiving the pre-existing `vite`/`semver` devDependency advisories, and signed `arm64-v8a` `build-release-apk.ps1`).
