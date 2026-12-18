@@ -243,7 +243,7 @@ registerIntent("saveLocator", async (event, payload) => {
   const book = library.get(input.bookId);
   if (!book) throw safeError("NOT_FOUND");
   if (!publications.verifySessionOwnsSource(input.sessionId, book.source_path, event.sender.session)) throw safeError("UNAUTHORIZED");
-  library.saveLocation(input.bookId, ReaderLocationSchema.parse(input.location));
+  library.saveLocation(input.bookId, ReaderLocationSchema.parse(input.location), { overallProgress: input.progress });
   return {};
 });
 registerIntent("getSettings", async () => {

@@ -8,7 +8,7 @@ export const limits = {
   operationTimeoutMs: 10_000,
 } as const;
 
-export const safeErrorCodes = ["INVALID_REQUEST", "UNAUTHORIZED", "NOT_FOUND", "SOURCE_CHANGED", "SOURCE_UNREADABLE", "INVALID_EPUB", "UNSUPPORTED_EPUB", "QUOTA_EXCEEDED", "CANCELLED", "HELPER_FAILED", "TIMEOUT", "SERVICE_UNAVAILABLE", "MODEL_MISSING", "MODEL_UNLOADED", "MODEL_TIMEOUT", "MODEL_CANCELLED", "MODEL_OUT_OF_MEMORY", "MODEL_INTERRUPTED", "MODEL_INVALID_OUTPUT", "MODEL_LOAD_FAILED", "MODEL_SERVICE_ERROR", "MODEL_UNEXPECTED_RELOAD", "CLOUD_EXHAUSTED", "CLOUD_RATE_LIMITED", "CLOUD_AUTHENTICATION", "CLOUD_NETWORK", "CLOUD_TIMEOUT", "CLOUD_CANCELLED", "CLOUD_INVALID_OUTPUT", "CLOUD_SERVICE_ERROR", "CLOUD_NOT_CONFIGURED", "CLOUD_STORAGE", "CLOUD_INVALID_REQUEST"] as const;
+export const safeErrorCodes = ["INVALID_REQUEST", "UNAUTHORIZED", "NOT_FOUND", "SOURCE_CHANGED", "SOURCE_UNREADABLE", "INVALID_EPUB", "UNSUPPORTED_EPUB", "QUOTA_EXCEEDED", "CANCELLED", "HELPER_FAILED", "TIMEOUT", "SERVICE_UNAVAILABLE", "MODEL_MISSING", "MODEL_UNLOADED", "MODEL_TIMEOUT", "MODEL_CANCELLED", "MODEL_OUT_OF_MEMORY", "MODEL_INTERRUPTED", "MODEL_INVALID_OUTPUT", "MODEL_LOAD_FAILED", "MODEL_SERVICE_ERROR", "MODEL_UNEXPECTED_RELOAD", "CLOUD_EXHAUSTED", "CLOUD_RATE_LIMITED", "CLOUD_AUTHENTICATION", "CLOUD_NETWORK", "CLOUD_TIMEOUT", "CLOUD_CANCELLED", "CLOUD_INVALID_OUTPUT", "CLOUD_SERVICE_ERROR", "CLOUD_NOT_CONFIGURED", "CLOUD_STORAGE", "CLOUD_INVALID_REQUEST", "PEER_IDENTITY_UNREADABLE", "PEER_OFFLINE", "PEER_TIMEOUT", "CLOCK_SKEW_DETECTED"] as const;
 export const SafeErrorSchema = z.object({ code: z.enum(safeErrorCodes), correlationId: z.string().uuid() }).strict();
 export type SafeError = z.infer<typeof SafeErrorSchema>;
 export const ResultSchema = <T extends z.ZodTypeAny>(value: T) => z.union([z.object({ ok: z.literal(true), value }).strict(), z.object({ ok: z.literal(false), error: SafeErrorSchema }).strict()]);
@@ -66,7 +66,7 @@ export const RendererIntents = {
   removeBook: RemoveBookSchema,
   commitImport: CommitImportSchema.extend({ cover: CoverSchema.optional(), resolvedLocation: ReaderLocationSchema.optional() }),
   getReplacementLocation: z.object({ packageId: z.string().min(1).max(500) }).strict(),
-  saveLocator: z.object({ sessionId: id, bookId: id, location: ReaderLocationSchema }).strict(),
+  saveLocator: z.object({ sessionId: id, bookId: id, location: ReaderLocationSchema, progress: z.number().min(0).max(1).optional() }).strict(),
   saveSettings: SettingsSchema,
   getSettings: z.object({}).strict(),
   translateSelection: TranslationRequestSchema,

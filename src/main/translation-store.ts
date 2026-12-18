@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import { z } from "zod";
 import { CLOUD_PROVIDERS, CloudProviderSchema, ProviderConfigurationSchema, TranslationProviderSchema, type Availability, type CloudProvider, type ProviderConfiguration, type TranslationProvider, type TranslationProvidersView } from "../shared/translation";
 import { CloudTranslationFailure } from "./cloud-translation-types";
@@ -72,7 +73,10 @@ export class TranslationStore {
     };
   }
 
-  saveConfiguration(input: ProviderConfiguration): void {
+  saveConfiguration(
+    input: ProviderConfiguration,
+    syncOrigin?: { versionId?: string; updatedAt?: number; updatedBy?: string },
+  ): void {
     const parsed = ProviderConfigurationSchema.safeParse(input);
     if (!parsed.success) throw new CloudTranslationFailure("invalid_request");
     this.protected(() => {
@@ -82,16 +86,33 @@ export class TranslationStore {
       if (!Buffer.isBuffer(encrypted) || !encrypted.length || encrypted.length > 32_768) throw new CloudTranslationFailure("storage");
       state.providers[parsed.data.provider] = { state: "unknown" };
       this.repository.writeTranslationState(JSON.stringify(state), { provider: parsed.data.provider, encrypted });
+      this.repository.upsertCredentialSyncMeta({
+        provider: parsed.data.provider,
+        versionId: syncOrigin?.versionId ?? randomUUID(),
+        updatedAt: syncOrigin?.updatedAt ?? Date.now(),
+        updatedBy: syncOrigin?.updatedBy ?? this.repository.getDeviceId(),
+        tombstone: false,
+      });
     });
   }
 
-  removeConfiguration(provider: CloudProvider): void {
+  removeConfiguration(
+    provider: CloudProvider,
+    syncOrigin?: { versionId?: string; updatedAt?: number; updatedBy?: string },
+  ): void {
     this.validateProvider(provider);
     this.protected(() => {
       const state = this.read();
       delete state.providers[provider];
       if (state.current === provider) state.current = null;
       this.repository.writeTranslationState(JSON.stringify(state), { provider, encrypted: null });
+      this.repository.upsertCredentialSyncMeta({
+        provider,
+        versionId: syncOrigin?.versionId ?? randomUUID(),
+        updatedAt: syncOrigin?.updatedAt ?? Date.now(),
+        updatedBy: syncOrigin?.updatedBy ?? this.repository.getDeviceId(),
+        tombstone: true,
+      });
     });
   }
 
