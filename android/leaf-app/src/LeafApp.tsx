@@ -18,6 +18,7 @@ import type {
 import { AndroidReaderView, type ReaderAdapterLike } from "./AndroidReaderView";
 import { createLeafAndroidBridge, translationFailureCode } from "./bridge/android-bridge";
 import { AndroidAppearancePanel } from "./AndroidAppearancePanel";
+import { AndroidConnectedDevicesPanel } from "./AndroidConnectedDevicesPanel";
 import { AndroidTranslationPanel, translationErrorMessage } from "./AndroidTranslationPanel";
 import { createBridgeFontProvider, ensureShellFontLoaded } from "./font-loader";
 import { appearanceColors } from "../../../src/renderer/appearance";
@@ -1685,6 +1686,19 @@ export function LeafApp({ bridge, onRegisterBackHandler, readerAdapterFactory }:
 
           {!isActivelyReading && activeTab === "settings" ? (
             <div className="view-settings">
+              <AndroidConnectedDevicesPanel
+                bridge={bridge}
+                onSyncCompleted={async () => {
+                  const [libRes, setRes, trRes] = await Promise.all([
+                    bridge.listLibrary(),
+                    bridge.getSettings(),
+                    bridge.listTranslationProviders(),
+                  ]);
+                  if (libRes.ok) setBooks(libRes.value);
+                  if (setRes.ok) setSettings(setRes.value);
+                  if (trRes.ok) setTranslationSnapshot(trRes.value);
+                }}
+              />
               <AndroidTranslationPanel
                 snapshot={translationSnapshot}
                 onSave={(provider, credentials) => updateTranslationSettings(() => bridge.saveTranslationAccount({ provider, ...credentials }))}
