@@ -89,7 +89,7 @@ describe("Android Remote Ollama streaming translation UX", () => {
 
     await act(async () => root.render(React.createElement(Harness)));
     await act(async () => {
-      hookApi.onSelection({ text: "Guten Morgen", cfi: "epubcfi(/6/2!/4/2)" });
+      hookApi.onSelection({ text: "Guten Morgen", cfi: "epubcfi(/6/2!/4/2)", rects: [] });
     });
 
     // Trigger explicit translate (selection alone never submits).
@@ -190,7 +190,7 @@ describe("Android Remote Ollama streaming translation UX", () => {
 
     await act(async () => root.render(React.createElement(Harness)));
     await act(async () => {
-      hookApi.onSelection({ text: "Der lange Satz", cfi: "epubcfi(/6/2!/4/4)" });
+      hookApi.onSelection({ text: "Der lange Satz", cfi: "epubcfi(/6/2!/4/4)", rects: [] });
     });
     act(() => { void hookApi.translate(); });
 
@@ -262,7 +262,7 @@ describe("Android Remote Ollama streaming translation UX", () => {
 
     await act(async () => root.render(React.createElement(Harness)));
     await act(async () => {
-      hookApi.onSelection({ text: "Hallo", cfi: "epubcfi(/6/2!/4/6)" });
+      hookApi.onSelection({ text: "Hallo", cfi: "epubcfi(/6/2!/4/6)", rects: [] });
     });
     act(() => { void hookApi.translate(); });
     await act(async () => {
