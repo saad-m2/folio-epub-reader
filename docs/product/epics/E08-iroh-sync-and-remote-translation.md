@@ -1,6 +1,6 @@
 # E08: Iroh peer-to-peer sync and remote laptop translation
 
-Status (2026-12-18): Independently reviewed (`APPROVE WITH REVISIONS`) and updated with all review findings resolved; ready for Phase 0 spike and implementation.
+Status (2026-12-18): Phase 0 binding/alignment verification passed (exact `1.2.0` lockstep between `@number0/iroh@1.2.0` and Maven Central `computer.iroh:iroh-android:1.2.0` with `net.java.dev.jna:jna:5.19.1@aar` for 16 KB alignment across all ABIs, Electron 42 + Node 24 verified); implementation in progress on `main`.
 
 ## Decision record (2026-12-18)
 

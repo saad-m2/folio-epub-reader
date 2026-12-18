@@ -25,6 +25,7 @@ There is one BrowserWindow, one active publication, and Library, Reader, and Set
 | Optional fonts and local translation | [fonts.ts](../../src/main/fonts.ts), [translation.ts](../../src/main/translation.ts) |
 | Cloud translation configuration, routing, and adapters | [translation-store.ts](../../src/main/translation-store.ts), [translation-coordinator.ts](../../src/main/translation-coordinator.ts), [cloud-adapters.ts](../../src/main/cloud-adapters.ts), [shared translation types](../../src/shared/translation.ts), [Settings UI](../../src/renderer/translation-settings.tsx) |
 | Update controller and UI | [updates.ts](../../src/main/updates.ts), [settings-updates.tsx](../../src/renderer/settings-updates.tsx), [squirrel.ts](../../src/main/squirrel.ts) |
+| Peer sync & remote Ollama protocol (E08) | [peer-protocol.ts](../../src/shared/peer-protocol.ts), [peer-crypto.ts](../../src/main/peer-crypto.ts), [E08 plan](../product/epics/E08-iroh-sync-and-remote-translation.md) |
 | Runtime/offline qualification | [main release tests](../../src/main/release-tests.ts), [renderer release tests](../../src/renderer/release-tests.ts), [offline-test.ts](../../src/main/offline-test.ts) |
 
 ## Publication lifecycle and security

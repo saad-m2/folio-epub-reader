@@ -56,3 +56,7 @@ if ($LASTEXITCODE -ne 0) {
 if ($LASTEXITCODE -ne 0) {
     throw "AndroidUpdatePolicyTest failed with exit code $LASTEXITCODE"
 }
+& $java -cp $out org.leafreader.android.core.PeerProtocolConformanceTest
+if ($LASTEXITCODE -ne 0) {
+    throw "PeerProtocolConformanceTest failed with exit code $LASTEXITCODE"
+}

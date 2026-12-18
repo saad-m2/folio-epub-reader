@@ -416,8 +416,8 @@ The following are deliberately postponed and are not initial-version requirement
 - Book or library search.
 - A general **Ask AI** action with a user-written prompt.
 - Leaf-hosted cloud accounts (user-owned translation-provider accounts are covered by section 10).
-- Cloud synchronization.
-- Mobile applications in the original Windows MVP; the planned Android extension below has separately agreed product scope.
+- Leaf-hosted cloud synchronization (optional encrypted peer-to-peer device sync and remote laptop Ollama translation without a central server or EPUB transfer are specified in [E08](epics/E08-iroh-sync-and-remote-translation.md)).
+- Mobile applications in the original Windows MVP; the Android extension below has separately agreed product scope.
 - PDF support.
 - DRM-protected books.
 - Drag-and-drop book import.
