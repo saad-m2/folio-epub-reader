@@ -20,6 +20,7 @@ describe("Desktop Settings -> Connected Devices UI", () => {
         librarySyncEnabled: false,
         credentialSyncEnabled: false,
         remoteOllamaEnabled: false,
+        remoteAnkiEnabled: false,
         preventIdleSleepOnAc: false,
         deviceName: "Workstation",
       },
