@@ -685,12 +685,17 @@ describe("android reader (A10)", () => {
     ({ container, root } = await render(React.createElement(LeafApp, { bridge, readerAdapterFactory: factory })));
     await act(async () => { container.querySelector<HTMLButtonElement>(".book-card-open")!.click(); });
 
-    // Selecting text offers both Translate and Copy; tapping Copy copies text and clears selection.
+    // Selecting text offers Translate, icon-only Copy, and Anki; tapping Copy copies text and clears selection.
     await act(async () => { adapter.emitSelection({ text: "Guten Morgen.", cfi: "p-1", rects: [] }); });
     const bar = container.querySelector(".reader-selection-bar");
     expect(bar).not.toBeNull();
     expect(byText(container, "button", "Translate")).toBeTruthy();
-    await act(async () => { byText(container, "button", "Copy").click(); });
+    expect(byText(container, "button", "Anki")).toBeTruthy();
+    const copyBtn = container.querySelector<HTMLButtonElement>('button[data-testid="reader-selection-copy"]')!;
+    expect(copyBtn).not.toBeNull();
+    expect(copyBtn.getAttribute("aria-label")).toBe("Copy");
+    expect(text(copyBtn)).toBe("");
+    await act(async () => { copyBtn.click(); });
     expect(copySelection).toHaveBeenCalledWith({ sessionId: SESSION_ID, text: "Guten Morgen." });
     expect(adapter.calls.clearSelection.length).toBe(1);
     expect(container.querySelector(".reader-selection-bar")).toBeNull();
@@ -999,5 +1004,88 @@ describe("android reader (A10)", () => {
     expect(container.querySelector('[data-reader-active="true"]')).toBeNull();
     expect(text(container.querySelector(".page-title"))).toBe("Home");
     expect(container.querySelector(".topbar-nav")).not.toBeNull();
+  });
+
+  it("opens Anki pre-filled from selected text or blank from the top bar and submits words", async () => {
+    const { factory, adapter } = makeFakeAdapter();
+    const getAnkiStatus = vi.fn().mockResolvedValue(ok({
+      paired: true,
+      online: true,
+      remoteAnkiCapable: true,
+      hostDisabled: false,
+      activeDeckId: "german",
+      profiles: [{
+        id: "german",
+        deckName: "German",
+        modelName: "Basic",
+        fields: ["Front", "Back"],
+        keyField: "Front",
+        placement: "subdeck",
+        subdeckSuffix: "00_Added",
+        targetDeckName: "German::00_Added",
+        defaultTags: ["auto-anki"],
+        sampleCount: 2,
+        createdAt: "2026-12-18T00:00:00.000Z",
+        updatedAt: "2026-12-18T00:00:00.000Z",
+      }],
+      jobs: [],
+      pending: [],
+    }));
+    const submitAnkiWord = vi.fn().mockResolvedValue(ok({
+      ok: true,
+      queuedLocally: false,
+    }));
+    const bridge = makeBridge({
+      getAnkiStatus,
+      submitAnkiWord,
+    });
+    ({ container, root } = await render(React.createElement(LeafApp, { bridge, readerAdapterFactory: factory })));
+    await act(async () => { container.querySelector<HTMLButtonElement>(".book-card-open")!.click(); });
+
+    // 1. Selecting text and tapping Anki opens the sheet pre-filled with word and sentence context.
+    await act(async () => {
+      adapter.emitSelection({
+        text: "Vorschläge",
+        context: "Haben Sie weitere Vorschläge?",
+        cfi: "p-1",
+        rects: [],
+      });
+    });
+    await act(async () => {
+      container.querySelector<HTMLButtonElement>('button[data-testid="reader-selection-anki"]')!.click();
+    });
+    await flushMicrotasks();
+
+    const sheet = container.querySelector('#reader-anki-sheet[role="dialog"]');
+    expect(sheet).not.toBeNull();
+    const wordInput = sheet!.querySelector<HTMLInputElement>('input[type="text"]')!;
+    const contextInput = sheet!.querySelector<HTMLTextAreaElement>("textarea")!;
+    expect(wordInput.value).toBe("Vorschläge");
+    expect(contextInput.value).toBe("Haben Sie weitere Vorschläge?");
+
+    const submitBtn = sheet!.querySelector<HTMLButtonElement>('button[type="submit"]')!;
+    await act(async () => { submitBtn.click(); });
+    await flushMicrotasks();
+    expect(submitAnkiWord).toHaveBeenCalledWith(expect.objectContaining({
+      word: "Vorschläge",
+      context: "Haben Sie weitere Vorschläge?",
+      deckId: "german",
+    }));
+
+    // Close sheet and open manually from top-bar Anki icon trigger.
+    await act(async () => {
+      sheet!.querySelector<HTMLButtonElement>('button[aria-label="Close"]')!.click();
+    });
+    expect(container.querySelector('#reader-anki-sheet')).toBeNull();
+
+    const ankiTrigger = container.querySelector<HTMLButtonElement>('button[data-testid="reader-anki-trigger"]')!;
+    expect(ankiTrigger).not.toBeNull();
+    expect(ankiTrigger.getAttribute("aria-label")).toBe("Anki");
+    await act(async () => { ankiTrigger.click(); });
+    await flushMicrotasks();
+
+    const manualSheet = container.querySelector('#reader-anki-sheet[role="dialog"]')!;
+    expect(manualSheet).not.toBeNull();
+    expect(manualSheet.querySelector<HTMLInputElement>('input[type="text"]')!.value).toBe("");
   });
 });

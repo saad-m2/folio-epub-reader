@@ -156,5 +156,34 @@ describe("E08 leaf-pair/v1 and leaf-rpc/v1 schemas", () => {
       delta: "Good morning",
     });
     expect(deltaResp.type).toBe("ollama_translate_delta");
+
+    const ankiStatusReq = RpcRequestSchema.parse({
+      type: "anki_status_request",
+      protocolVersion: PEER_PROTOCOL_VERSION,
+      requestId: "33333333-3333-4333-8333-333333333333",
+    });
+    expect(ankiStatusReq.type).toBe("anki_status_request");
+
+    const ankiSubmitReq = RpcRequestSchema.parse({
+      type: "anki_submit_request",
+      protocolVersion: PEER_PROTOCOL_VERSION,
+      requestId: "44444444-4444-4444-8444-444444444444",
+      idempotencyKey: "55555555-5555-4555-8555-555555555555",
+      word: "Vorschläge",
+      context: "Haben Sie weitere Vorschläge?",
+      source: "Leaf Android",
+    });
+    expect(ankiSubmitReq.type).toBe("anki_submit_request");
+
+    const ankiStatusResp = RpcResponseSchema.parse({
+      type: "anki_status_response",
+      protocolVersion: PEER_PROTOCOL_VERSION,
+      requestId: "33333333-3333-4333-8333-333333333333",
+      ok: true,
+      activeDeckId: "german",
+      profiles: [],
+      jobs: [],
+    });
+    expect(ankiStatusResp.type).toBe("anki_status_response");
   });
 });
