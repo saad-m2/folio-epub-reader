@@ -30,6 +30,42 @@ for (const entry of asar.listPackage(archive)) {
     licenses: license?.licenses ?? [], provenance: component?.externalReferences ?? [] });
 }
 if (!packages.some(p => p.name === 'zod')) problems.push('Packaged runtime dependencies were not found');
+if (!packages.some(p => p.name === '@number0/iroh')) problems.push('Packaged @number0/iroh runtime dependency not found');
+
+// Verify app.asar.unpacked contains ONLY the single expected win32-x64 .node addon and matches workspace SHA-256.
+const unpackedRoot = path.join(root, 'out/windows-epub-reader-win32-x64/resources/app.asar.unpacked');
+const expectedNodeRel = 'node_modules/@number0/iroh-win32-x64-msvc/iroh.win32-x64-msvc.node';
+const unpackedNodeFiles = [];
+function walkUnpacked(dir) {
+  if (!fs.existsSync(dir)) return;
+  for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+    const full = path.join(dir, entry.name);
+    if (entry.isDirectory()) walkUnpacked(full);
+    else if (entry.name.endsWith('.node')) {
+      const rel = path.relative(unpackedRoot, full).replaceAll('\\', '/');
+      unpackedNodeFiles.push({
+        file: rel,
+        sizeBytes: fs.statSync(full).size,
+        sha256: createHash('sha256').update(fs.readFileSync(full)).digest('hex'),
+      });
+    }
+  }
+}
+walkUnpacked(unpackedRoot);
+if (unpackedNodeFiles.length !== 1 || unpackedNodeFiles[0].file !== expectedNodeRel) {
+  problems.push(`Unexpected unpacked .node files: ${unpackedNodeFiles.map(f => f.file).join(', ') || 'none'}`);
+} else {
+  const workspaceNodePath = path.join(root, expectedNodeRel);
+  if (!fs.existsSync(workspaceNodePath)) {
+    problems.push(`Workspace native addon missing at ${expectedNodeRel}`);
+  } else {
+    const workspaceSha = createHash('sha256').update(fs.readFileSync(workspaceNodePath)).digest('hex');
+    if (unpackedNodeFiles[0].sha256 !== workspaceSha) {
+      problems.push('Unpacked .node SHA-256 does not match workspace binary');
+    }
+  }
+}
+
 const font = asar.extractFile(archive, path.join('dist', 'renderer', 'fonts', 'LiberationSans-Regular.ttf'));
 const fontHash = createHash('sha256').update(font).digest('hex');
 if (fontHash !== 'f8ace1f892b2bd9dc1792ba7f097fa7588f84fed48321480e04de5390828221f') problems.push('Packaged font hash mismatch');
@@ -42,7 +78,7 @@ if (fs.existsSync(translationEvidencePath)) {
 }
 const report = { generatedAt: new Date().toISOString(), passed: problems.length === 0,
   asarSha256: createHash('sha256').update(fs.readFileSync(archive)).digest('hex'),
-  bundledFontSha256: fontHash, localPatches: [patch], supplementaryTranslationEvidence, packages, problems };
+  bundledFontSha256: fontHash, unpackedNativeAddons: unpackedNodeFiles, localPatches: [patch], supplementaryTranslationEvidence, packages, problems };
 fs.writeFileSync(path.join(root, 'release-artifacts/packaged-dependencies.json'), JSON.stringify(report, null, 2));
 console.log(`Packaged dependency inventory: ${packages.length} manifests, ${problems.length} problems`);
 if (problems.length) { problems.forEach(p => console.error(p)); process.exitCode = 1; }

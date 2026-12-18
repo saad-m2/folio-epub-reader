@@ -1,4 +1,4 @@
-import { app, autoUpdater, BrowserWindow, clipboard, dialog, ipcMain, Menu, protocol, safeStorage, session, shell, type IpcMainInvokeEvent, type Session } from "electron";
+import { app, autoUpdater, BrowserWindow, clipboard, dialog, ipcMain, Menu, powerMonitor, powerSaveBlocker, protocol, safeStorage, session, shell, type IpcMainInvokeEvent, type Session } from "electron";
 import path from "node:path";
 import fs from "node:fs/promises";
 import { randomUUID } from "node:crypto";
@@ -17,6 +17,9 @@ import { handleSquirrelEvent } from "./squirrel";
 import { runReleaseTests } from "./release-tests";
 import { configureOfflineQualification } from "./offline-test";
 import { UpdateController } from "./updates";
+import { PeerIdentityError, PeerIdentityManager } from "./peer-identity";
+import { PeerCompanionHost } from "./peer-companion";
+import { RelayUrlSchema } from "../shared/peer-protocol";
 
 app.setName("Leaf");
 configurePaths();
@@ -32,6 +35,10 @@ const pendingImports = new Map<string, { sourcePath: string; owner: Session; arc
 let translation = new LocalTranslationGateway();
 let translationStore: TranslationStore | undefined;
 let translationCoordinator: TranslationCoordinator | undefined;
+let peerIdentityManager: PeerIdentityManager | undefined;
+let peerCompanion: PeerCompanionHost | undefined;
+let activeOpenBookId: string | undefined;
+let lastCopiedPairingTicket: string | undefined;
 let activeSelection: { id: string; sessionId: string; owner: Session; text: string; expiresAt: number } | undefined;
 let currentTranslation: { selectionId: string; text: string } | undefined;
 
@@ -69,12 +76,25 @@ function coordinator(): TranslationCoordinator {
 function clearTranslationSelection(): void {
   activeSelection = undefined;
   currentTranslation = undefined;
-  translation.cancelActiveTranslation();
+  translation.cancelActiveTranslation("local");
   translationCoordinator?.cancel();
+}
+
+function clearCopiedPairingTicket(): void {
+  if (!lastCopiedPairingTicket) return;
+  try {
+    if (clipboard.readText() === lastCopiedPairingTicket) {
+      clipboard.clear();
+    }
+  } catch {
+    // Ignore clipboard read failures
+  }
+  lastCopiedPairingTicket = undefined;
 }
 
 async function releaseActivePublicationSessions(): Promise<void> {
   clearTranslationSelection();
+  activeOpenBookId = undefined;
   pendingImports.clear();
   await publications.closeAll();
 }
@@ -153,6 +173,7 @@ registerIntent("closeSession", async (event, payload) => {
   const sessionId = CloseSessionSchema.parse(payload).sessionId;
   if (activeSelection?.sessionId === sessionId && activeSelection.owner === event.sender.session) clearTranslationSelection();
   pendingImports.delete(sessionId);
+  activeOpenBookId = undefined;
   await publications.closeOwned(sessionId, event.sender.session);
   return {};
 });
@@ -227,6 +248,7 @@ registerIntent("openSession", async (event, payload) => {
     throw safeError("SOURCE_CHANGED");
   }
   library.markOpened(book.id);
+  activeOpenBookId = book.id;
   return { ...opened, bookId: book.id, metadata: { title: book.title, author: book.author }, initialLocation: library.getLocation(book.id) };
 });
 registerIntent("removeBook", async (_event, payload) => {
@@ -294,9 +316,10 @@ registerIntent("registerTranslationSelection", (event, payload) => {
 });
 registerIntent("clearTranslationSelection", () => { clearTranslationSelection(); return {}; });
 registerIntent("getTranslationModelStatus", () => translationOperation(() => translation.getStatus()));
+registerIntent("getDetailedTranslationModelStatus", () => translationOperation(() => translation.getDetailedStatus()));
 registerIntent("loadTranslationModel", () => {
   clearTranslationSelection();
-  return translationOperation(() => translation.load());
+  return translationOperation(() => translation.load("local"));
 });
 registerIntent("unloadTranslationModel", async () => {
   clearTranslationSelection();
@@ -321,6 +344,109 @@ registerIntent("getTranslationRequestStatus", (event, payload) => {
   const { sessionId, selectionId } = RendererIntents.getTranslationRequestStatus.parse(payload);
   if (!activeSelection || activeSelection.id !== selectionId || activeSelection.sessionId !== sessionId || activeSelection.owner !== event.sender.session || activeSelection.expiresAt < Date.now() || !publications.verifySessionOwned(sessionId, event.sender.session)) throw safeError("CLOUD_CANCELLED");
   return translationOperation(async () => coordinator().getProgress());
+});
+registerIntent("getPeerStatus", () => {
+  if (!peerCompanion) throw safeError("NOT_FOUND");
+  return peerCompanion.getStatusView();
+});
+registerIntent("updatePeerSettings", async (_event, payload) => {
+  if (!peerCompanion) throw safeError("NOT_FOUND");
+  const input = RendererIntents.updatePeerSettings.parse(payload);
+  const clearRelay = input.customRelayUrl === null || input.customRelayUrl === "";
+  let customRelayUrl: string | undefined;
+  if (!clearRelay && input.customRelayUrl !== undefined) {
+    const parsedRelay = RelayUrlSchema.safeParse(input.customRelayUrl);
+    if (!parsedRelay.success) throw safeError("INVALID_REQUEST");
+    customRelayUrl = parsedRelay.data;
+  }
+  try {
+    return await peerCompanion.updateSettings(
+      {
+        ...(input.librarySyncEnabled !== undefined ? { librarySyncEnabled: input.librarySyncEnabled } : {}),
+        ...(input.credentialSyncEnabled !== undefined ? { credentialSyncEnabled: input.credentialSyncEnabled } : {}),
+        ...(input.remoteOllamaEnabled !== undefined ? { remoteOllamaEnabled: input.remoteOllamaEnabled } : {}),
+        ...(input.preventIdleSleepOnAc !== undefined ? { preventIdleSleepOnAc: input.preventIdleSleepOnAc } : {}),
+        ...(input.deviceName !== undefined ? { deviceName: input.deviceName } : {}),
+        ...(customRelayUrl !== undefined ? { customRelayUrl } : {}),
+      },
+      clearRelay,
+    );
+  } catch (error) {
+    if (error instanceof PeerIdentityError) throw safeError("PEER_IDENTITY_UNREADABLE");
+    throw safeError("SERVICE_UNAVAILABLE");
+  }
+});
+registerIntent("startPeerPairing", async () => {
+  if (!peerCompanion) throw safeError("NOT_FOUND");
+  clearCopiedPairingTicket();
+  return peerCompanion.startPairingSession();
+});
+registerIntent("confirmPeerPairing", (_event, payload) => {
+  if (!peerCompanion) throw safeError("NOT_FOUND");
+  const { accepted } = RendererIntents.confirmPeerPairing.parse(payload);
+  const view = peerCompanion.confirmPairing(accepted);
+  clearCopiedPairingTicket();
+  return view;
+});
+registerIntent("cancelPeerPairing", () => {
+  if (!peerCompanion) throw safeError("NOT_FOUND");
+  clearCopiedPairingTicket();
+  return peerCompanion.cancelPairingSession("CANCELLED");
+});
+registerIntent("copyPairingTicket", () => {
+  if (!peerCompanion) throw safeError("NOT_FOUND");
+  const pairing = peerCompanion.getStatusView().pairing;
+  if (pairing.state !== "waiting_for_peer") throw safeError("NOT_FOUND");
+  clipboard.writeText(pairing.ticket);
+  if (process.platform === "win32") {
+    try {
+      const zeroDword = Buffer.alloc(4, 0);
+      clipboard.writeBuffer("ExcludeClipboardContentFromMonitorProcessing", zeroDword);
+      clipboard.writeBuffer("CanIncludeInClipboardHistory", zeroDword);
+    } catch {
+      // Best-effort clipboard history exclusion; re-ensure text remains intact.
+    }
+    if (clipboard.readText() !== pairing.ticket) {
+      clipboard.writeText(pairing.ticket);
+    }
+  }
+  lastCopiedPairingTicket = pairing.ticket;
+  return { copied: true };
+});
+registerIntent("unpairPeer", async (_event, payload) => {
+  if (!peerCompanion) throw safeError("NOT_FOUND");
+  const { endpointId } = RendererIntents.unpairPeer.parse(payload);
+  return peerCompanion.unpairPeer(endpointId);
+});
+registerIntent("resetPeerIdentity", async () => {
+  if (!peerCompanion) throw safeError("NOT_FOUND");
+  clearCopiedPairingTicket();
+  try {
+    return await peerCompanion.resetIdentity();
+  } catch (error) {
+    if (error instanceof PeerIdentityError) throw safeError("PEER_IDENTITY_UNREADABLE");
+    throw safeError("SERVICE_UNAVAILABLE");
+  }
+});
+registerIntent("resolvePeerFreshImport", (_event, payload) => {
+  if (!peerCompanion) throw safeError("NOT_FOUND");
+  const { bookId, applyRemote } = RendererIntents.resolvePeerFreshImport.parse(payload);
+  return peerCompanion.resolveFreshImportPrompt(bookId, applyRemote);
+});
+registerIntent("resolvePeerLegacyConflict", (_event, payload) => {
+  if (!peerCompanion) throw safeError("NOT_FOUND");
+  const { bookId, choice } = RendererIntents.resolvePeerLegacyConflict.parse(payload);
+  return peerCompanion.resolveLegacyConflict(bookId, choice);
+});
+registerIntent("resolvePeerEditionCandidate", (_event, payload) => {
+  if (!peerCompanion) throw safeError("NOT_FOUND");
+  const { bookId, apply } = RendererIntents.resolvePeerEditionCandidate.parse(payload);
+  return peerCompanion.resolveEditionCandidate(bookId, apply);
+});
+registerIntent("resolvePeerActiveSessionUpdate", (_event, payload) => {
+  if (!peerCompanion) throw safeError("NOT_FOUND");
+  const { bookId, jumpToRemote } = RendererIntents.resolvePeerActiveSessionUpdate.parse(payload);
+  return peerCompanion.resolveActiveSessionUpdate(bookId, jumpToRemote) ?? null;
 });
 registerIntent("translateSelection", async (event, payload) => {
   const { sessionId, selectionId } = RendererIntents.translateSelection.parse(payload);
@@ -443,6 +569,32 @@ app.whenReady().then(async () => {
   translationStore = new TranslationStore(library, safeStorage);
   translationCoordinator = new TranslationCoordinator(translationStore, createCloudAdapters(), translation);
   fontManager = new FontManager(path.join(app.getPath("userData"), "fonts"));
+  peerIdentityManager = new PeerIdentityManager(library, safeStorage);
+  peerCompanion = new PeerCompanionHost({
+    repository: library,
+    identityManager: peerIdentityManager,
+    getTranslationGateway: () => translation,
+    getTranslationStore: () => translationStore,
+    getTranslationCoordinator: () => translationCoordinator,
+    getFontManager: () => fontManager,
+    getActiveOpenBookId: () => activeOpenBookId,
+    powerAdapter: {
+      isOnBatteryPower: () => powerMonitor.isOnBatteryPower(),
+      startPreventAppSuspension: () => powerSaveBlocker.start("prevent-app-suspension"),
+      stopBlocker: (id) => {
+        if (powerSaveBlocker.isStarted(id)) powerSaveBlocker.stop(id);
+      },
+      onBatteryChange: (listener) => {
+        powerMonitor.on("on-battery", listener);
+        powerMonitor.on("on-ac", listener);
+        return () => {
+          powerMonitor.off("on-battery", listener);
+          powerMonitor.off("on-ac", listener);
+        };
+      },
+    },
+  });
+  void peerCompanion.syncLifecycleWithSettings().catch(() => undefined);
   const manifest = JSON.parse(await fs.readFile(path.join(app.getAppPath(), "package.json"), "utf8")) as { updateRepository?: unknown };
   const installed = app.isPackaged && await fs.access(path.resolve(path.dirname(process.execPath), "..", "Update.exe")).then(() => true, () => false);
   updates = new UpdateController(autoUpdater, {
@@ -450,6 +602,8 @@ app.whenReady().then(async () => {
     platform: process.platform, arch: process.arch, firstRun: process.argv.includes("--squirrel-firstrun"),
     beforeInstall: async () => {
       await releaseActivePublicationSessions();
+      clearCopiedPairingTicket();
+      await peerCompanion?.dispose();
       await translation.dispose();
       // Keep the running app usable if the platform updater cannot restart it.
       // Normal quit handling can safely dispose this fresh, unloaded gateway.
@@ -484,7 +638,8 @@ app.on("before-quit", event => {
   event.preventDefault();
   quittingAfterCleanup = true;
   clearTranslationSelection();
-  void Promise.allSettled([releaseActivePublicationSessions(), translation.dispose()]).finally(() => app.quit());
+  clearCopiedPairingTicket();
+  void Promise.allSettled([releaseActivePublicationSessions(), peerCompanion?.dispose(), translation.dispose()]).finally(() => app.quit());
 });
 app.on("will-quit", () => library?.close());
 app.on("window-all-closed", () => app.quit());

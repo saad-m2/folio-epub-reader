@@ -25,6 +25,7 @@ const ALLOWED_LICENSES = new Set([
   "LGPL-3.0-or-later",
   "OFL-1.1",
   "SIL Open Font License 1.1",
+  "CDLA-Permissive-2.0",
 ]);
 
 const BLOCKED_LICENSES = new Set([
@@ -96,6 +97,19 @@ const FONT_LICENSES = [
     copyright: "Copyright 2014–2021 Adobe Systems Incorporated. Reserved Font Name: Source.",
     status: "allowed",
     type: "optional-download",
+  },
+];
+
+const RUST_NATIVE_INVENTORY = [
+  {
+    name: "rust:iroh-ffi@1.2.0",
+    version: "1.2.0",
+    upstreamCommit: "66a8d619a4d791d458d582f312df6e0ab42bc541",
+    licenses: ["MIT OR Apache-2.0", "CDLA-Permissive-2.0"],
+    repository: "https://github.com/n0-computer/iroh-ffi",
+    licenseFile: "upstream:Cargo.lock (iroh 1.4.1, webpki-roots 1.0.10)",
+    status: "allowed",
+    reason: "Native Rust crates bundled in @number0/iroh-win32-x64-msvc@1.2.0 and computer.iroh:iroh-android:1.2.0; webpki-roots CDLA-Permissive-2.0 reviewed and allowed.",
   },
 ];
 
@@ -231,7 +245,7 @@ async function main() {
     copyright: font.copyright,
   }));
 
-  const allResults = [...results, ...fontResults];
+  const allResults = [...results, ...fontResults, ...RUST_NATIVE_INVENTORY];
   const allowed = allResults.filter(r => r.status.startsWith("allowed")).length;
   const blocked = allResults.filter(r => r.status === "blocked").length;
   const review = allResults.filter(r => r.status === "review").length;
@@ -240,9 +254,10 @@ async function main() {
 
   const report = {
     generatedAt: new Date().toISOString(),
-    summary: { allowed, blocked, review, total: allResults.length, dependencies: results.length, fonts: fontResults.length },
+    summary: { allowed, blocked, review, total: allResults.length, dependencies: results.length, fonts: fontResults.length, rustNative: RUST_NATIVE_INVENTORY.length },
     dependencies: results,
     fonts: fontResults,
+    rustNative: RUST_NATIVE_INVENTORY,
     policy: {
       allowedLicenses: Array.from(ALLOWED_LICENSES).sort(),
       blockedLicenses: Array.from(BLOCKED_LICENSES).sort(),
