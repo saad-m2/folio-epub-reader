@@ -17,6 +17,7 @@ export const PeerCompanionSettingsSchema = z.object({
   librarySyncEnabled: z.boolean().default(false),
   credentialSyncEnabled: z.boolean().default(false),
   remoteOllamaEnabled: z.boolean().default(false),
+  remoteAnkiEnabled: z.boolean().default(false),
   preventIdleSleepOnAc: z.boolean().default(false),
   customRelayUrl: RelayUrlSchema.optional(),
   deviceName: DeviceNameSchema.optional(),
@@ -82,6 +83,7 @@ export class PeerIdentityManager {
         librarySyncEnabled: false,
         credentialSyncEnabled: false,
         remoteOllamaEnabled: false,
+        remoteAnkiEnabled: false,
         preventIdleSleepOnAc: false,
         deviceName: defaultDesktopDeviceName(),
       };
@@ -97,6 +99,7 @@ export class PeerIdentityManager {
         librarySyncEnabled: false,
         credentialSyncEnabled: false,
         remoteOllamaEnabled: false,
+        remoteAnkiEnabled: false,
         preventIdleSleepOnAc: false,
         deviceName: defaultDesktopDeviceName(),
       };
@@ -109,6 +112,7 @@ export class PeerIdentityManager {
       librarySyncEnabled: patch.librarySyncEnabled ?? current.librarySyncEnabled,
       credentialSyncEnabled: patch.credentialSyncEnabled ?? current.credentialSyncEnabled,
       remoteOllamaEnabled: patch.remoteOllamaEnabled ?? current.remoteOllamaEnabled,
+      remoteAnkiEnabled: patch.remoteAnkiEnabled ?? current.remoteAnkiEnabled,
       preventIdleSleepOnAc: patch.preventIdleSleepOnAc ?? current.preventIdleSleepOnAc,
       deviceName: patch.deviceName ?? current.deviceName ?? defaultDesktopDeviceName(),
     };

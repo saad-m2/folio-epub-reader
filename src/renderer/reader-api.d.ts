@@ -17,6 +17,7 @@ interface Window {
     clearTranslationSelection(): Promise<unknown>;
     translateSelection(selection: unknown): Promise<unknown>;
     copyTranslation(sessionId: string, selectionId: string): Promise<unknown>;
+    copySelection(sessionId: string, selectionId: string): Promise<unknown>;
     getTranslationModelStatus(): Promise<unknown>;
     getDetailedTranslationModelStatus(): Promise<unknown>;
     loadTranslationModel(): Promise<unknown>;
@@ -39,6 +40,13 @@ interface Window {
     resolvePeerLegacyConflict(bookId: string, choice: "local" | "remote"): Promise<unknown>;
     resolvePeerEditionCandidate(bookId: string, apply: boolean): Promise<unknown>;
     resolvePeerActiveSessionUpdate(bookId: string, jumpToRemote: boolean): Promise<unknown>;
+    getAnkiStatus(): Promise<unknown>;
+    checkAnkiHealth(): Promise<unknown>;
+    onboardAnkiDeck(input: unknown): Promise<unknown>;
+    updateAnkiSettings(patch: unknown): Promise<unknown>;
+    submitAnkiWord(input: unknown): Promise<unknown>;
+    listAnkiJobs(): Promise<unknown>;
+    retryAnkiJob(jobId: string, regenerate?: boolean): Promise<unknown>;
     downloadFont(fontId: string): Promise<unknown>;
     listFonts(): Promise<unknown>;
     getFontData(fontId: string): Promise<unknown>;

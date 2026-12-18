@@ -43,6 +43,7 @@ import { generateQrSvgDataUri } from "./qr-svg";
 import { TranslationFailure, type LocalTranslationGateway } from "./translation";
 import type { TranslationCoordinator } from "./translation-coordinator";
 import type { TranslationStore } from "./translation-store";
+import { AnkiServiceError, type AnkiService } from "./anki/anki-service";
 
 export type PeerPowerAdapter = {
   isOnBatteryPower(): boolean;
@@ -170,6 +171,7 @@ export type PeerCompanionHostOptions = {
   getTranslationStore: () => TranslationStore | undefined;
   getTranslationCoordinator: () => TranslationCoordinator | undefined;
   getFontManager: () => FontManager | undefined;
+  getAnkiService?: () => AnkiService | undefined;
   getActiveOpenBookId?: () => string | undefined;
   powerAdapter?: PeerPowerAdapter;
   endpointFactory?: IrohEndpointFactory;
@@ -249,7 +251,7 @@ export class PeerCompanionHost {
   async syncLifecycleWithSettings(): Promise<void> {
     if (this.disposed || isPeerDisabledByQualificationEnv()) return;
     const settings = this.options.identityManager.getSettings();
-    const shouldRun = settings.librarySyncEnabled || settings.remoteOllamaEnabled || !!this.activePairing;
+    const shouldRun = settings.librarySyncEnabled || settings.remoteOllamaEnabled || settings.remoteAnkiEnabled || !!this.activePairing;
     if (shouldRun) {
       await this.ensureStarted();
     } else {
@@ -819,6 +821,7 @@ export class PeerCompanionHost {
               librarySync: settings.librarySyncEnabled,
               credentialSync: settings.librarySyncEnabled && settings.credentialSyncEnabled,
               remoteOllama: settings.remoteOllamaEnabled,
+              remoteAnki: settings.remoteAnkiEnabled && Boolean(this.options.getAnkiService?.()),
             },
             ...(ollamaStatus ? { ollamaStatus } : {}),
           },
@@ -936,6 +939,165 @@ export class PeerCompanionHost {
 
       case "ollama_translate_request": {
         await this.handleRemoteTranslateRequest(remoteEndpointId, req.requestId, req.text, bi, settings);
+        return;
+      }
+
+      case "anki_status_request": {
+        const ankiService = this.options.getAnkiService?.();
+        if (!settings.remoteAnkiEnabled || !ankiService) {
+          await writeFrame(
+            bi.send,
+            {
+              type: "anki_status_response",
+              protocolVersion: PEER_PROTOCOL_VERSION,
+              requestId: req.requestId,
+              ok: false,
+              errorCode: "HOST_DISABLED",
+            },
+            PEER_LIMITS.maxControlFrameBytes,
+          );
+          await bi.send.finish();
+          return;
+        }
+        try {
+          const status = ankiService.getStatus(20);
+          await writeFrame(
+            bi.send,
+            {
+              type: "anki_status_response",
+              protocolVersion: PEER_PROTOCOL_VERSION,
+              requestId: req.requestId,
+              ok: true,
+              activeDeckId: status.activeDeckId,
+              profiles: status.profiles,
+              jobs: status.jobs,
+            },
+            PEER_LIMITS.maxSyncFrameBytes,
+          );
+        } catch {
+          await writeFrame(
+            bi.send,
+            {
+              type: "anki_status_response",
+              protocolVersion: PEER_PROTOCOL_VERSION,
+              requestId: req.requestId,
+              ok: false,
+              errorCode: "SERVICE_ERROR",
+            },
+            PEER_LIMITS.maxControlFrameBytes,
+          );
+        }
+        await bi.send.finish();
+        return;
+      }
+
+      case "anki_submit_request": {
+        const ankiService = this.options.getAnkiService?.();
+        if (!settings.remoteAnkiEnabled || !ankiService) {
+          await writeFrame(
+            bi.send,
+            {
+              type: "anki_submit_response",
+              protocolVersion: PEER_PROTOCOL_VERSION,
+              requestId: req.requestId,
+              ok: false,
+              errorCode: "HOST_DISABLED",
+              errorMessage: "Enable 'Host remote Anki cards' in Windows Leaf Settings -> Connected Devices.",
+            },
+            PEER_LIMITS.maxControlFrameBytes,
+          );
+          await bi.send.finish();
+          return;
+        }
+        try {
+          const job = ankiService.submitWord({
+            word: req.word,
+            context: req.context ?? null,
+            notes: req.notes ?? null,
+            deckId: req.deckId,
+            tags: req.tags,
+            allowDuplicate: req.allowDuplicate,
+            source: req.source ?? "Leaf Android",
+            requestId: req.idempotencyKey,
+          });
+          await writeFrame(
+            bi.send,
+            {
+              type: "anki_submit_response",
+              protocolVersion: PEER_PROTOCOL_VERSION,
+              requestId: req.requestId,
+              ok: true,
+              job,
+            },
+            PEER_LIMITS.maxControlFrameBytes,
+          );
+        } catch (error) {
+          const code = error instanceof AnkiServiceError ? error.code : "SERVICE_ERROR";
+          const message = error instanceof Error ? error.message.slice(0, 400) : "Could not submit word to Anki.";
+          await writeFrame(
+            bi.send,
+            {
+              type: "anki_submit_response",
+              protocolVersion: PEER_PROTOCOL_VERSION,
+              requestId: req.requestId,
+              ok: false,
+              errorCode: code,
+              errorMessage: message,
+            },
+            PEER_LIMITS.maxControlFrameBytes,
+          );
+        }
+        await bi.send.finish();
+        return;
+      }
+
+      case "anki_retry_request": {
+        const ankiService = this.options.getAnkiService?.();
+        if (!settings.remoteAnkiEnabled || !ankiService) {
+          await writeFrame(
+            bi.send,
+            {
+              type: "anki_retry_response",
+              protocolVersion: PEER_PROTOCOL_VERSION,
+              requestId: req.requestId,
+              ok: false,
+              errorCode: "HOST_DISABLED",
+            },
+            PEER_LIMITS.maxControlFrameBytes,
+          );
+          await bi.send.finish();
+          return;
+        }
+        try {
+          const job = ankiService.retryJob(req.jobId);
+          await writeFrame(
+            bi.send,
+            {
+              type: "anki_retry_response",
+              protocolVersion: PEER_PROTOCOL_VERSION,
+              requestId: req.requestId,
+              ok: true,
+              job,
+            },
+            PEER_LIMITS.maxControlFrameBytes,
+          );
+        } catch (error) {
+          const code = error instanceof AnkiServiceError ? error.code : "SERVICE_ERROR";
+          const message = error instanceof Error ? error.message.slice(0, 400) : "Could not retry Anki job.";
+          await writeFrame(
+            bi.send,
+            {
+              type: "anki_retry_response",
+              protocolVersion: PEER_PROTOCOL_VERSION,
+              requestId: req.requestId,
+              ok: false,
+              errorCode: code,
+              errorMessage: message,
+            },
+            PEER_LIMITS.maxControlFrameBytes,
+          );
+        }
+        await bi.send.finish();
         return;
       }
     }
@@ -1277,7 +1439,7 @@ export class PeerCompanionHost {
     const adapter = this.options.powerAdapter;
     if (!adapter || this.disposed) return;
     const settings = this.options.identityManager.getSettings();
-    const hostingEnabled = settings.librarySyncEnabled || settings.remoteOllamaEnabled;
+    const hostingEnabled = settings.librarySyncEnabled || settings.remoteOllamaEnabled || settings.remoteAnkiEnabled;
     const hasPairedPeers = this.options.repository.listPairedPeers().length > 0;
     const shouldBlock = settings.preventIdleSleepOnAc && hostingEnabled && hasPairedPeers && !adapter.isOnBatteryPower();
     if (shouldBlock && this.powerBlockerId === undefined) {

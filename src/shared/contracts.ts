@@ -1,5 +1,6 @@
 import { z } from "zod";
 import { CloudProviderSchema, ProviderConfigurationSchema, TranslationProviderSchema } from "./translation";
+import { OnboardAnkiDeckInputSchema, SubmitAnkiWordInputSchema, UpdateAnkiSettingsInputSchema } from "./anki";
 
 export const limits = {
   maxIpcText: 5_000,
@@ -8,7 +9,7 @@ export const limits = {
   operationTimeoutMs: 10_000,
 } as const;
 
-export const safeErrorCodes = ["INVALID_REQUEST", "UNAUTHORIZED", "NOT_FOUND", "SOURCE_CHANGED", "SOURCE_UNREADABLE", "INVALID_EPUB", "UNSUPPORTED_EPUB", "QUOTA_EXCEEDED", "CANCELLED", "HELPER_FAILED", "TIMEOUT", "SERVICE_UNAVAILABLE", "MODEL_MISSING", "MODEL_UNLOADED", "MODEL_TIMEOUT", "MODEL_CANCELLED", "MODEL_OUT_OF_MEMORY", "MODEL_INTERRUPTED", "MODEL_INVALID_OUTPUT", "MODEL_LOAD_FAILED", "MODEL_SERVICE_ERROR", "MODEL_UNEXPECTED_RELOAD", "CLOUD_EXHAUSTED", "CLOUD_RATE_LIMITED", "CLOUD_AUTHENTICATION", "CLOUD_NETWORK", "CLOUD_TIMEOUT", "CLOUD_CANCELLED", "CLOUD_INVALID_OUTPUT", "CLOUD_SERVICE_ERROR", "CLOUD_NOT_CONFIGURED", "CLOUD_STORAGE", "CLOUD_INVALID_REQUEST", "PEER_IDENTITY_UNREADABLE", "PEER_OFFLINE", "PEER_TIMEOUT", "CLOCK_SKEW_DETECTED"] as const;
+export const safeErrorCodes = ["INVALID_REQUEST", "UNAUTHORIZED", "NOT_FOUND", "SOURCE_CHANGED", "SOURCE_UNREADABLE", "INVALID_EPUB", "UNSUPPORTED_EPUB", "QUOTA_EXCEEDED", "CANCELLED", "HELPER_FAILED", "TIMEOUT", "SERVICE_UNAVAILABLE", "MODEL_MISSING", "MODEL_UNLOADED", "MODEL_TIMEOUT", "MODEL_CANCELLED", "MODEL_OUT_OF_MEMORY", "MODEL_INTERRUPTED", "MODEL_INVALID_OUTPUT", "MODEL_LOAD_FAILED", "MODEL_SERVICE_ERROR", "MODEL_UNEXPECTED_RELOAD", "CLOUD_EXHAUSTED", "CLOUD_RATE_LIMITED", "CLOUD_AUTHENTICATION", "CLOUD_NETWORK", "CLOUD_TIMEOUT", "CLOUD_CANCELLED", "CLOUD_INVALID_OUTPUT", "CLOUD_SERVICE_ERROR", "CLOUD_NOT_CONFIGURED", "CLOUD_STORAGE", "CLOUD_INVALID_REQUEST", "PEER_IDENTITY_UNREADABLE", "PEER_OFFLINE", "PEER_TIMEOUT", "CLOCK_SKEW_DETECTED", "ANKI_UNREACHABLE", "ANKI_NO_ACTIVE_DECK", "ANKI_UNKNOWN_PROFILE", "ANKI_ONBOARDING_BUSY", "ANKI_JOB_NOT_FOUND", "ANKI_RETRY_NOT_ALLOWED", "ANKI_IDEMPOTENCY_CONFLICT", "ANKI_CODEX_UNAVAILABLE", "ANKI_SERVICE_ERROR"] as const;
 export const SafeErrorSchema = z.object({ code: z.enum(safeErrorCodes), correlationId: z.string().uuid() }).strict();
 export type SafeError = z.infer<typeof SafeErrorSchema>;
 export const ResultSchema = <T extends z.ZodTypeAny>(value: T) => z.union([z.object({ ok: z.literal(true), value }).strict(), z.object({ ok: z.literal(false), error: SafeErrorSchema }).strict()]);
@@ -71,6 +72,7 @@ export const RendererIntents = {
   getSettings: z.object({}).strict(),
   translateSelection: TranslationRequestSchema,
   copyTranslation: TranslationRequestSchema,
+  copySelection: TranslationRequestSchema,
   registerTranslationSelection: SelectionSchema,
   clearTranslationSelection: z.object({}).strict(),
   getTranslationModelStatus: z.object({}).strict(),
@@ -88,6 +90,7 @@ export const RendererIntents = {
     librarySyncEnabled: z.boolean().optional(),
     credentialSyncEnabled: z.boolean().optional(),
     remoteOllamaEnabled: z.boolean().optional(),
+    remoteAnkiEnabled: z.boolean().optional(),
     preventIdleSleepOnAc: z.boolean().optional(),
     customRelayUrl: z.string().max(256).nullable().optional(),
     deviceName: z.string().trim().min(1).max(80).optional(),
@@ -102,6 +105,13 @@ export const RendererIntents = {
   resolvePeerLegacyConflict: z.object({ bookId: id, choice: z.enum(["local", "remote"]) }).strict(),
   resolvePeerEditionCandidate: z.object({ bookId: id, apply: z.boolean() }).strict(),
   resolvePeerActiveSessionUpdate: z.object({ bookId: id, jumpToRemote: z.boolean() }).strict(),
+  getAnkiStatus: z.object({}).strict(),
+  checkAnkiHealth: z.object({}).strict(),
+  onboardAnkiDeck: OnboardAnkiDeckInputSchema,
+  updateAnkiSettings: UpdateAnkiSettingsInputSchema,
+  submitAnkiWord: SubmitAnkiWordInputSchema,
+  listAnkiJobs: z.object({}).strict(),
+  retryAnkiJob: z.object({ jobId: id, regenerate: z.boolean().optional() }).strict(),
   downloadFont: z.object({ fontId: z.string().min(1).max(100) }).strict(),
   listFonts: z.object({}).strict(),
   getFontData: z.object({ fontId: z.string().min(1).max(100) }).strict(),

@@ -20,6 +20,7 @@ import { UpdateController } from "./updates";
 import { PeerIdentityError, PeerIdentityManager } from "./peer-identity";
 import { PeerCompanionHost } from "./peer-companion";
 import { RelayUrlSchema } from "../shared/peer-protocol";
+import { AnkiService, AnkiServiceError, type AnkiServiceErrorCode } from "./anki/anki-service";
 
 app.setName("Leaf");
 configurePaths();
@@ -37,6 +38,7 @@ let translationStore: TranslationStore | undefined;
 let translationCoordinator: TranslationCoordinator | undefined;
 let peerIdentityManager: PeerIdentityManager | undefined;
 let peerCompanion: PeerCompanionHost | undefined;
+let ankiService: AnkiService | undefined;
 let activeOpenBookId: string | undefined;
 let lastCopiedPairingTicket: string | undefined;
 let activeSelection: { id: string; sessionId: string; owner: Session; text: string; expiresAt: number } | undefined;
@@ -65,6 +67,32 @@ async function translationOperation<T>(operation: () => Promise<T>): Promise<T> 
       throw safeError(codes[error.code]);
     }
     throw safeError("CLOUD_SERVICE_ERROR");
+  }
+}
+
+function ankiError(code: AnkiServiceErrorCode): ReturnType<typeof safeError> {
+  const map: Record<AnkiServiceErrorCode, Parameters<typeof safeError>[0]> = {
+    NO_ACTIVE_DECK: "ANKI_NO_ACTIVE_DECK",
+    UNKNOWN_PROFILE: "ANKI_UNKNOWN_PROFILE",
+    IDEMPOTENCY_CONFLICT: "ANKI_IDEMPOTENCY_CONFLICT",
+    ONBOARDING_BUSY: "ANKI_ONBOARDING_BUSY",
+    JOB_NOT_FOUND: "ANKI_JOB_NOT_FOUND",
+    RETRY_NOT_ALLOWED: "ANKI_RETRY_NOT_ALLOWED",
+    ANKI_UNREACHABLE: "ANKI_UNREACHABLE",
+    CODEX_UNAVAILABLE: "ANKI_CODEX_UNAVAILABLE",
+    INVALID_REQUEST: "INVALID_REQUEST",
+    SERVICE_ERROR: "ANKI_SERVICE_ERROR",
+  };
+  return safeError(map[code]);
+}
+
+async function ankiOperation<T>(operation: () => Promise<T> | T): Promise<T> {
+  if (!ankiService) throw safeError("NOT_FOUND");
+  try {
+    return await operation();
+  } catch (error) {
+    if (error instanceof AnkiServiceError) throw ankiError(error.code);
+    throw safeError("ANKI_SERVICE_ERROR");
   }
 }
 
@@ -365,6 +393,7 @@ registerIntent("updatePeerSettings", async (_event, payload) => {
         ...(input.librarySyncEnabled !== undefined ? { librarySyncEnabled: input.librarySyncEnabled } : {}),
         ...(input.credentialSyncEnabled !== undefined ? { credentialSyncEnabled: input.credentialSyncEnabled } : {}),
         ...(input.remoteOllamaEnabled !== undefined ? { remoteOllamaEnabled: input.remoteOllamaEnabled } : {}),
+        ...(input.remoteAnkiEnabled !== undefined ? { remoteAnkiEnabled: input.remoteAnkiEnabled } : {}),
         ...(input.preventIdleSleepOnAc !== undefined ? { preventIdleSleepOnAc: input.preventIdleSleepOnAc } : {}),
         ...(input.deviceName !== undefined ? { deviceName: input.deviceName } : {}),
         ...(customRelayUrl !== undefined ? { customRelayUrl } : {}),
@@ -469,6 +498,22 @@ registerIntent("copyTranslation", (event, payload) => {
   clipboard.writeText(currentTranslation.text);
   return {};
 });
+registerIntent("copySelection", (event, payload) => {
+  const { sessionId, selectionId } = RendererIntents.copySelection.parse(payload);
+  if (!activeSelection || activeSelection.id !== selectionId || activeSelection.sessionId !== sessionId || activeSelection.owner !== event.sender.session || activeSelection.expiresAt < Date.now() || !publications.verifySessionOwned(sessionId, event.sender.session)) throw safeError("MODEL_CANCELLED");
+  clipboard.writeText(activeSelection.text);
+  return {};
+});
+registerIntent("getAnkiStatus", () => ankiOperation(() => ankiService!.getStatus()));
+registerIntent("checkAnkiHealth", () => ankiOperation(() => ankiService!.checkHealth()));
+registerIntent("onboardAnkiDeck", (_event, payload) => ankiOperation(() => ankiService!.onboardDeck(RendererIntents.onboardAnkiDeck.parse(payload))));
+registerIntent("updateAnkiSettings", (_event, payload) => ankiOperation(() => ankiService!.updateSettings(RendererIntents.updateAnkiSettings.parse(payload))));
+registerIntent("submitAnkiWord", (_event, payload) => ankiOperation(() => ankiService!.submitWord(RendererIntents.submitAnkiWord.parse(payload))));
+registerIntent("listAnkiJobs", () => ankiOperation(() => ankiService!.listJobs()));
+registerIntent("retryAnkiJob", (_event, payload) => ankiOperation(() => {
+  const parsed = RendererIntents.retryAnkiJob.parse(payload);
+  return ankiService!.retryJob(parsed.jobId, parsed.regenerate);
+}));
 registerIntent("listFonts", async () => {
   if (!fontManager) throw safeError("NOT_FOUND");
   return fontManager.list();
@@ -569,6 +614,17 @@ app.whenReady().then(async () => {
   translationStore = new TranslationStore(library, safeStorage);
   translationCoordinator = new TranslationCoordinator(translationStore, createCloudAdapters(), translation);
   fontManager = new FontManager(path.join(app.getPath("userData"), "fonts"));
+  const isolatedAnkiEnv = Boolean(
+    process.env.E06_TEST_ROOT
+    || process.env.E01_AUTOMATED_PROOF === "1"
+    || process.env.E06_RELEASE_TEST === "1"
+    || process.env.E06_UI_TEST === "1"
+    || process.env.E06_OFFLINE_TEST === "1",
+  );
+  ankiService = new AnkiService({
+    dataDir: isolatedAnkiEnv ? path.join(app.getPath("userData"), "auto-anki") : undefined,
+    startWorker: !isolatedAnkiEnv,
+  });
   peerIdentityManager = new PeerIdentityManager(library, safeStorage);
   peerCompanion = new PeerCompanionHost({
     repository: library,
@@ -577,6 +633,7 @@ app.whenReady().then(async () => {
     getTranslationStore: () => translationStore,
     getTranslationCoordinator: () => translationCoordinator,
     getFontManager: () => fontManager,
+    getAnkiService: () => ankiService,
     getActiveOpenBookId: () => activeOpenBookId,
     powerAdapter: {
       isOnBatteryPower: () => powerMonitor.isOnBatteryPower(),
@@ -604,6 +661,7 @@ app.whenReady().then(async () => {
       await releaseActivePublicationSessions();
       clearCopiedPairingTicket();
       await peerCompanion?.dispose();
+      await ankiService?.dispose();
       await translation.dispose();
       // Keep the running app usable if the platform updater cannot restart it.
       // Normal quit handling can safely dispose this fresh, unloaded gateway.
@@ -639,7 +697,7 @@ app.on("before-quit", event => {
   quittingAfterCleanup = true;
   clearTranslationSelection();
   clearCopiedPairingTicket();
-  void Promise.allSettled([releaseActivePublicationSessions(), peerCompanion?.dispose(), translation.dispose()]).finally(() => app.quit());
+  void Promise.allSettled([releaseActivePublicationSessions(), peerCompanion?.dispose(), ankiService?.dispose(), translation.dispose()]).finally(() => app.quit());
 });
 app.on("will-quit", () => library?.close());
 app.on("window-all-closed", () => app.quit());

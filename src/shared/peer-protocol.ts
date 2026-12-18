@@ -1,6 +1,7 @@
 import { z } from "zod";
 import { AppearanceSchema, limits, PageLayoutSchema, ReaderLocationSchema, ReaderModeSchema } from "./contracts";
 import { CloudProviderSchema, ProviderConfigurationSchema } from "./translation";
+import { AnkiCardJobSchema, AnkiDeckProfileSummarySchema, AnkiProfileIdSchema, AnkiTagSchema } from "./anki";
 
 export const PEER_PROTOCOL_VERSION = 1 as const;
 export const ALPN_PAIR = "leaf-pair/v1";
@@ -316,6 +317,7 @@ export const PeerCapabilitiesSchema = z.object({
   librarySync: z.boolean(),
   credentialSync: z.boolean(),
   remoteOllama: z.boolean(),
+  remoteAnki: z.boolean().optional(),
 }).strict();
 export type PeerCapabilities = z.infer<typeof PeerCapabilitiesSchema>;
 
@@ -448,12 +450,73 @@ export const RpcErrorMessageSchema = z.object({
   code: RpcErrorCodeSchema,
 }).strict();
 
+export const AnkiStatusRequestSchema = z.object({
+  type: z.literal("anki_status_request"),
+  protocolVersion: z.literal(PEER_PROTOCOL_VERSION),
+  requestId: z.string().uuid(),
+}).strict();
+
+export const AnkiStatusResponseSchema = z.object({
+  type: z.literal("anki_status_response"),
+  protocolVersion: z.literal(PEER_PROTOCOL_VERSION),
+  requestId: z.string().uuid(),
+  ok: z.boolean(),
+  activeDeckId: z.string().nullable().optional(),
+  profiles: z.array(AnkiDeckProfileSummarySchema).max(50).optional(),
+  jobs: z.array(AnkiCardJobSchema).max(30).optional(),
+  errorCode: z.string().min(1).max(64).optional(),
+}).strict();
+
+export const AnkiSubmitRequestSchema = z.object({
+  type: z.literal("anki_submit_request"),
+  protocolVersion: z.literal(PEER_PROTOCOL_VERSION),
+  requestId: z.string().uuid(),
+  idempotencyKey: z.string().uuid(),
+  word: z.string().trim().min(1).max(300),
+  context: z.string().trim().max(6_000).nullable().optional(),
+  notes: z.string().trim().max(2_000).nullable().optional(),
+  deckId: AnkiProfileIdSchema.optional(),
+  tags: z.array(AnkiTagSchema).max(32).optional(),
+  allowDuplicate: z.boolean().optional(),
+  source: z.string().trim().min(1).max(128).optional(),
+}).strict();
+
+export const AnkiSubmitResponseSchema = z.object({
+  type: z.literal("anki_submit_response"),
+  protocolVersion: z.literal(PEER_PROTOCOL_VERSION),
+  requestId: z.string().uuid(),
+  ok: z.boolean(),
+  job: AnkiCardJobSchema.optional(),
+  errorCode: z.string().min(1).max(64).optional(),
+  errorMessage: z.string().max(400).optional(),
+}).strict();
+
+export const AnkiRetryRequestSchema = z.object({
+  type: z.literal("anki_retry_request"),
+  protocolVersion: z.literal(PEER_PROTOCOL_VERSION),
+  requestId: z.string().uuid(),
+  jobId: z.string().uuid(),
+}).strict();
+
+export const AnkiRetryResponseSchema = z.object({
+  type: z.literal("anki_retry_response"),
+  protocolVersion: z.literal(PEER_PROTOCOL_VERSION),
+  requestId: z.string().uuid(),
+  ok: z.boolean(),
+  job: AnkiCardJobSchema.optional(),
+  errorCode: z.string().min(1).max(64).optional(),
+  errorMessage: z.string().max(400).optional(),
+}).strict();
+
 export const RpcRequestSchema = z.discriminatedUnion("type", [
   StatusRequestSchema,
   SyncRequestSchema,
   OllamaLoadRequestSchema,
   OllamaUnloadRequestSchema,
   OllamaTranslateRequestSchema,
+  AnkiStatusRequestSchema,
+  AnkiSubmitRequestSchema,
+  AnkiRetryRequestSchema,
 ]);
 export type RpcRequest = z.infer<typeof RpcRequestSchema>;
 
@@ -464,6 +527,9 @@ export const RpcResponseSchema = z.discriminatedUnion("type", [
   OllamaTranslateDeltaSchema,
   OllamaTranslateDoneSchema,
   OllamaTranslateErrorSchema,
+  AnkiStatusResponseSchema,
+  AnkiSubmitResponseSchema,
+  AnkiRetryResponseSchema,
   RpcErrorMessageSchema,
 ]);
 export type RpcResponse = z.infer<typeof RpcResponseSchema>;
