@@ -12,20 +12,30 @@ export class TranslationCoordinator {
   private readonly checks = new Map<CloudProvider, AbortController>();
   private progress: TranslationProgress = { phase: "idle", provider: null };
 
-  constructor(private readonly store: TranslationStore, private readonly adapters: CloudAdapters, private readonly local: Pick<LocalTranslationGateway, "translate" | "cancelActiveTranslation" | "unload">) {}
+  constructor(
+    private readonly store: TranslationStore,
+    private readonly adapters: CloudAdapters,
+    private readonly local: Pick<LocalTranslationGateway, "translate" | "cancelActiveTranslation" | "unload"> & Partial<Pick<LocalTranslationGateway, "releaseLocalPinOnProviderSwitch" | "getPinOwner">>,
+  ) {}
 
   getProviders(): TranslationProvidersView { return this.store.getView(); }
   getProgress(): TranslationProgress { return { ...this.progress }; }
 
-  saveProvider(configuration: ProviderConfiguration): TranslationProvidersView {
+  saveProvider(
+    configuration: ProviderConfiguration,
+    syncOrigin?: { versionId?: string; updatedAt?: number; updatedBy?: string },
+  ): TranslationProvidersView {
     this.invalidateConfiguration();
-    this.store.saveConfiguration(configuration);
+    this.store.saveConfiguration(configuration, syncOrigin);
     return this.getProviders();
   }
 
-  removeProvider(provider: CloudProvider): TranslationProvidersView {
+  removeProvider(
+    provider: CloudProvider,
+    syncOrigin?: { versionId?: string; updatedAt?: number; updatedBy?: string },
+  ): TranslationProvidersView {
     this.invalidateConfiguration();
-    this.store.removeConfiguration(provider);
+    this.store.removeConfiguration(provider, syncOrigin);
     return this.getProviders();
   }
 
@@ -37,8 +47,11 @@ export class TranslationCoordinator {
       // queues unloading after any pending Load and cancels local generation.
       if (!this.store.getConfiguration(provider)) throw new CloudTranslationFailure("not_configured");
       try {
-        const status = await this.local.unload();
-        if (status.state === "loaded" || status.state === "loading" || status.state === "unloading" || status.state === "error") throw new TranslationFailure("service_error");
+        const status = this.local.releaseLocalPinOnProviderSwitch
+          ? await this.local.releaseLocalPinOnProviderSwitch()
+          : await this.local.unload();
+        if (status.state === "loading" || status.state === "unloading" || status.state === "error") throw new TranslationFailure("service_error");
+        if (status.state === "loaded" && this.local.getPinOwner?.() !== "remote") throw new TranslationFailure("service_error");
       } catch (error) {
         // A stopped/uninstalled runtime must not prevent choosing cloud.
         if (!(error instanceof TranslationFailure) || error.code !== "unavailable") throw error;
