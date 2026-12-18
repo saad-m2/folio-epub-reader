@@ -5,14 +5,13 @@ Use this workflow for small application changes, such as a new reader color, a s
 ## 1. Scope and branch strategy
 
 - Read the [documentation map](../README.md), relevant guides, and current implementation. Define the intended behavior and a few concrete acceptance checks; a small change does not need a separate planning document.
-- Fetch latest `origin/main` and work **directly on `main` by default** so small, clean commits land on `main` continuously.
-- Use a separate branch or sibling Git worktree only when a change is risky, multi-day, or experimental enough to leave `main` broken mid-way. When merging that branch back, fast-forward or merge without squashing so individual commits remain on `main`.
+- Fetch latest `origin/main` and work **directly on `main` by default** so small commits land on `main` continuously.
 
-## 2. Implement with small commits and tiered checks
+## 2. Implement with frequent pushes and end-of-task checks
 
 - Preserve the boundaries in [AGENTS.md](../../AGENTS.md), update the affected guides, and keep roadmap status accurate under the [documentation policy](DOCUMENTATION-POLICY.md).
-- **Commit and push frequently:** break work into small, self-contained, working steps (instead of one large commit at the end), run **fast targeted checks** (`pnpm check` and the touched test file(s)) on each step, and push promptly to `origin/main`.
-- Once the feature is complete, run the **final verification pass once**: `pnpm check`, `pnpm test`, and `pnpm build`, plus `pnpm proof` / development corpus checks if reader, publication, lifecycle, Electron, or epub.js behavior changed.
+- Follow the [commit and push cadence](AGENT-GUIDELINES.md#commit-and-push-cadence-main): check today's commit count first; below `50` commits today, push very aggressively with very small commit messages without running `pnpm check` or tests before every push; at `50+` commits today, push at every small working logical step.
+- Once the feature is complete, run the **final verification pass once**: `pnpm check`, `pnpm test`, and `pnpm build`, plus `pnpm proof` / development corpus checks if reader, publication, lifecycle, Electron, or epub.js behavior changed. Trigger GitHub CI on demand (`gh workflow run ci-release.yml`) on major milestones when runner verification is warranted.
 
 ## 3. Release directly (preview only on request)
 

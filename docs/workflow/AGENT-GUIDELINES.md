@@ -79,17 +79,25 @@ Run from the repository root:
 | Packaged runtime corpus | `pnpm test:packaged` | Requires the packaged executable; runner creates an isolated temporary profile |
 | Full release build and evidence | `pnpm package:release` | Builds installer, inventories licenses/dependencies, verifies package, and runs packaged corpus checks |
 
-## Milestone checkpoints
+## Commit and push cadence (`main`)
 
-Work directly on `main` by default for non-breaking changes. **Commit and push frequently**—break work into small, self-contained, working logical steps (rather than batching a whole feature into one large commit), run fast targeted checks for each step, and push promptly to `origin/main`. Use a separate branch or worktree only for risky or experimental changes that would leave `main` broken mid-way, and merge or fast-forward without squashing so individual commits stay on `main`. Keep related edits together with clear commit messages, and exclude generated evidence and private data before pushing.
+Work directly on `main` by default and push frequently to `origin/main` to maintain an active, granular Git history (never force-push, and never commit secrets, private data, or ignored build/evidence artifacts).
 
-## Choose checks for the change
+1. **Check today's commit count before starting work** (e.g., `git log --since="00:00" --oneline | Measure-Object -Line` or GitHub's commits for today on `origin/main`).
+2. **If today's count is `< 50` (aggressive push mode):**
+   - Commit and push very aggressively as work progresses—even after a few lines of real code, a single helper/type/component edit, a single test case, or a small doc update.
+   - Do **not** wait for a complete logical feature step and do **not** run `pnpm check` or tests before every push.
+   - Make a very small commit message.
+3. **If today's count is `>= 50` (frequent logical-step mode):**
+   - Stop doing tiny line-by-line micro-commits (avoid trivial/noise edits), and fall back to committing and pushing at every small working logical step (e.g., per completed sub-task, component, or test file)—still very frequently rather than batching a whole feature.
 
-Use **tiered verification** to avoid repeatedly running slow suites during intermediate edits:
+## Verification timing and GitHub CI
 
-- **Per commit (fast):** Run `pnpm check` and only the specific unit test file(s) affected by the change. Documentation-only changes need only link/path validation and a diff review.
-- **Once when a feature is finished:** Run `pnpm check`, `pnpm test`, and `pnpm build` once. Run `pnpm proof` or the development runtime corpus only when reader, publication, lifecycle, Electron, or epub.js behavior changed, and inspect changed UI screens/keyboard focus as needed.
-- **Only when cutting a release:** Run `pnpm package:release` under the [release workflow](RELEASE-WORKFLOW.md).
+Decouple intermediate pushes from slow checks so verification does not throttle commit cadence:
+
+- **Intermediate commits:** No required `pnpm check`, test run, or GitHub CI run before pushing.
+- **Major commits / end of a feature or task:** Run the local verification pass once (`pnpm check`, `pnpm test`, and `pnpm build`, plus Android JVM/APK checks when Android files changed, and `pnpm proof` or the development runtime corpus when reader, publication, lifecycle, Electron, or epub.js behavior changed). When the commit is a meaningful milestone worth verifying on GitHub runners, trigger CI on demand with `gh workflow run ci-release.yml`.
+- **Cutting a release:** Run `pnpm package:release` under the [release workflow](RELEASE-WORKFLOW.md) (pushing a `v*` tag triggers CI automatically).
 
 `tests/` contains contracts/security, library/regressions/view, reader-adapter/location/lifecycle, publication validation, font, translation, offline, and update tests. `scripts/` contains fixture generation, proof/corpus runners, supply-chain tools, and opt-in real Ollama checks. Runtime qualification also uses `src/main/release-tests.ts` and `src/renderer/release-tests.ts`.
 
