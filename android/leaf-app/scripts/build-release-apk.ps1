@@ -97,7 +97,7 @@ $signedApk = Join-Path $OutputDir $apkFileName
 $sumsFile = Join-Path $OutputDir 'SHA256SUMS.txt'
 
 Write-Host '==> Aligning release APK (16 KB page alignment)'
-& $zipalign -p -P 16 -f 4 $unsignedApk $alignedApk
+& $zipalign -P 16 -f 4 $unsignedApk $alignedApk
 if ($LASTEXITCODE -ne 0) { throw "zipalign failed with exit code $LASTEXITCODE" }
 
 $passFile = Join-Path $env:TEMP ("leaf-sign-" + [Guid]::NewGuid().ToString('N') + '.tmp')

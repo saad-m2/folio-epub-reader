@@ -4,7 +4,7 @@
 
 The app is named **Leaf**. The frontend, window title, About screen, Windows product metadata, and installer display title use Leaf. The internal npm/package name, executable and Squirrel IDs, `WindowsEpubReaderSetup.exe` filename, existing data directory, and configured `saad-m2/folio-epub-reader` release repository remain stable so existing installs retain their library and upgrade path. The GitHub repository has not been renamed. Historical documentation retains the names used when it was written.
 
-## Install version 0.3.5
+## Install version 0.4.0
 
 Close the running reader and run `WindowsEpubReaderSetup.exe`. This is a per-user Squirrel upgrade from earlier versions, including 0.2.3; it keeps the installer identity and the data directory `%LOCALAPPDATA%\Windows EPUB Reader\Data`. Books remain in their original locations. Reading positions, preferences, and downloaded fonts live outside the versioned application directory.
 
@@ -29,6 +29,17 @@ The repository must be public and have published, non-prerelease GitHub Releases
 ## Developer release procedure
 
 For integration, versioning, packaging, publication, and installed-update verification, follow the [release workflow](../workflow/RELEASE-WORKFLOW.md).
+
+## 0.4.0 changes and qualification
+
+Adds optional encrypted peer-to-peer sync and remote laptop Ollama translation between Windows Desktop Leaf and Android Leaf (`0.2.0-alpha`) via embedded Iroh `1.2.0`, under **Settings → Connected Devices**:
+
+- **Encrypted P2P pairing without extra Android permissions:** Pair via offline SVG QR code or copyable pairing ticket with mutual 6-digit Short Authentication String (SAS) confirmation. Unknown peers are rejected immediately before reading RPC frames.
+- **Cross-device sync (without touching original EPUB files):** Syncs reading positions (`ReaderLocation` + book-level progress + `lastOpenedAt`) across matching books (`content_hash`), global reading settings (`mode`, `pageLayout`, `appearance` + preferred font), and—only when explicitly opted in on both devices—cloud-provider credentials. Preserves fresh-import/confirmed-deletion `0%` safety, `package_id` edition-review prompts, `>60s` clock-skew guards, and non-destructive active-session sync banners (`Jump` / `Keep current`).
+- **Remote laptop Ollama translation for Android:** Streams German-to-English plain-text translations from the paired laptop's loopback Ollama (`127.0.0.1:11434`) with explicit remote **Load / Unload**, bounded `25m` idle remote VRAM expiry, origin-scoped cancellation, and optional AC-power-only idle sleep prevention. Remains outside Android's automatic cloud exhaustion fallback chain and never persists or logs selection text, translation output, or plaintext credentials.
+- **Dependency security fixes:** Updates `vite` to `6.4.6`, overrides `semver` to `6.3.2` / `7.8.6`, and updates `cross-spawn` to `7.1.2` so CI dependency auditing and Windows Electron Forge packaging pass cleanly.
+
+Automated verification on 2026-12-18 passed `pnpm check`, all 558 tests across 39 files (`pnpm test`), `pnpm package:release` (production build, CycloneDX SBOM, license compliance with 499 allowed / 0 blocked / 0 review, zero-advisory dependency audit, Squirrel installer creation, unpacked `@number0/iroh@1.2.0` SHA-256 verification, all 12 isolated packaged runtime fixtures, and post-build installer verification), Android JVM conformance/storage suites (`test-jvm.ps1`), and the signed `arm64-v8a` Android release APK build (`build-release-apk.ps1` with 16 KB ELF alignment, `zipalign -c -P 16 -v 4`, and exact 3-permission allowlist). Live local Ollama GPU streaming, live Windows ↔ physical Android phone pairing/sync over Wi-Fi/5G/`eduroam`, hosted older-installed-version download/restart, Narrator, and physical Windows display-scaling checks remain unrun for this release.
 
 ## 0.3.5 changes
 
