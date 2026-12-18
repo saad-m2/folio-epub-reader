@@ -34,6 +34,8 @@ export function AndroidConnectedDevicesPanel(props: AndroidConnectedDevicesPanel
   const [ticketInput, setTicketInput] = useState("");
   const [relayDraft, setRelayDraft] = useState("");
   const [deviceNameDraft, setDeviceNameDraft] = useState("");
+  const [pairFormExpanded, setPairFormExpanded] = useState(false);
+  const [advancedOpen, setAdvancedOpen] = useState(false);
 
   const loadStatus = useCallback(async (syncDrafts = false): Promise<void> => {
     if (!bridge.getPeerStatus) return;
@@ -278,16 +280,27 @@ export function AndroidConnectedDevicesPanel(props: AndroidConnectedDevicesPanel
       ) : null}
 
       <div className="android-translation-provider" style={{ marginBottom: 12 }}>
-        <h3 className="android-translation-provider-title">Pair laptop</h3>
+        <div className="settings-disclosure-head">
+          <h3 className="android-translation-provider-title">
+            {peers.length > 0 ? "Pair another laptop" : "Pair laptop"}
+          </h3>
+          {peers.length > 0 && pairing?.state !== "awaiting_confirmation" && pairing?.state !== "connecting" ? (
+            <button
+              type="button"
+              className="btn-ghost"
+              aria-expanded={pairFormExpanded}
+              onClick={() => setPairFormExpanded((v) => !v)}
+            >
+              {pairFormExpanded ? "Hide" : "Show"}
+            </button>
+          ) : null}
+        </div>
         {pairing?.state === "awaiting_confirmation" ? (
-          <div role="group" aria-label="Verify 6-digit pairing code">
+          <div role="group" aria-label="Verify 6-digit pairing code" className="settings-disclosure-body">
             <p className="android-translation-note">
               Confirm that <strong>{pairing.peerDeviceName ?? "Desktop Leaf"}</strong> displays the exact same 6-digit code:
             </p>
-            <p
-              style={{ fontSize: "1.75rem", fontWeight: 700, letterSpacing: "0.2em", fontFamily: "monospace", margin: "8px 0" }}
-              data-testid="android-pairing-sas"
-            >
+            <p className="settings-sas-code" data-testid="android-pairing-sas">
               {pairing.sas}
             </p>
             <div className="android-translation-actions">
@@ -300,14 +313,14 @@ export function AndroidConnectedDevicesPanel(props: AndroidConnectedDevicesPanel
             </div>
           </div>
         ) : pairing?.state === "connecting" ? (
-          <div>
+          <div className="settings-disclosure-body">
             <p className="android-translation-note" role="status">Connecting to Desktop Leaf…</p>
             <button type="button" className="btn-ghost" onClick={() => void cancelPairing()}>
               Cancel
             </button>
           </div>
-        ) : (
-          <div>
+        ) : peers.length === 0 || pairFormExpanded ? (
+          <div className="settings-disclosure-body">
             {pairing?.state === "failed" ? (
               <p className="android-translation-alert" role="alert">
                 Pairing did not complete ({pairing.reason ?? "failed"}).
@@ -330,19 +343,19 @@ export function AndroidConnectedDevicesPanel(props: AndroidConnectedDevicesPanel
                 onChange={(e) => setTicketInput(e.target.value)}
               />
             </label>
-            <div className="android-translation-actions" style={{ marginTop: 8 }}>
+            <div className="android-translation-actions">
               <button type="button" className="btn-primary" disabled={busy} onClick={() => void startPairing()}>
                 Pair laptop
               </button>
             </div>
           </div>
-        )}
+        ) : null}
       </div>
 
       {settings ? (
         <div className="android-translation-provider" style={{ marginBottom: 12 }}>
           <h3 className="android-translation-provider-title">Sync preferences</h3>
-          <label className="android-translation-field" style={{ flexDirection: "row", alignItems: "center", justifyContent: "space-between", marginTop: 8 }}>
+          <label className="settings-toggle-row">
             <span>Enable library sync</span>
             <input
               type="checkbox"
@@ -351,7 +364,7 @@ export function AndroidConnectedDevicesPanel(props: AndroidConnectedDevicesPanel
               onChange={(e) => void savePatch({ librarySyncEnabled: e.target.checked })}
             />
           </label>
-          <label className="android-translation-field" style={{ flexDirection: "row", alignItems: "center", justifyContent: "space-between", marginTop: 8 }}>
+          <label className="settings-toggle-row">
             <span>Sync cloud translation credentials (opt-in)</span>
             <input
               type="checkbox"
@@ -363,7 +376,7 @@ export function AndroidConnectedDevicesPanel(props: AndroidConnectedDevicesPanel
           <p className="android-translation-note">
             Credentials sync only when enabled on both paired devices. Turning this off or unpairing never deletes saved local credentials.
           </p>
-          <label className="android-translation-field" style={{ marginTop: 8 }}>
+          <label className="android-translation-field" style={{ marginTop: 10 }}>
             <span>Device name</span>
             <input
               type="text"
@@ -373,17 +386,35 @@ export function AndroidConnectedDevicesPanel(props: AndroidConnectedDevicesPanel
               onChange={(e) => setDeviceNameDraft(e.target.value)}
             />
           </label>
-          <label className="android-translation-field" style={{ marginTop: 8 }}>
-            <span>Custom relay URL (optional)</span>
-            <input
-              type="url"
-              className="select-input"
-              placeholder="https://relay.example.com"
-              value={relayDraft}
-              onChange={(e) => setRelayDraft(e.target.value)}
-            />
-          </label>
-          <div className="android-translation-actions" style={{ marginTop: 8 }}>
+          <div className="settings-disclosure-head" style={{ marginTop: 10 }}>
+            <span className="android-translation-note">Advanced relay &amp; privacy details</span>
+            <button
+              type="button"
+              className="btn-ghost"
+              aria-expanded={advancedOpen}
+              onClick={() => setAdvancedOpen((v) => !v)}
+            >
+              {advancedOpen ? "Hide" : "Show"}
+            </button>
+          </div>
+          {advancedOpen ? (
+            <div className="settings-disclosure-body">
+              <label className="android-translation-field">
+                <span>Custom relay URL (optional)</span>
+                <input
+                  type="url"
+                  className="select-input"
+                  placeholder="https://relay.example.com"
+                  value={relayDraft}
+                  onChange={(e) => setRelayDraft(e.target.value)}
+                />
+              </label>
+              <p className="android-translation-note">
+                Privacy notice: peer connectivity publishes this device&apos;s cryptographic EndpointId and relay hint to Pkarr/DNS discovery and exposes connection metadata (IP addresses, timestamps, byte counts — never plaintext payloads) to the configured relay (n0 public relays by default).
+              </p>
+            </div>
+          ) : null}
+          <div className="android-translation-actions" style={{ marginTop: 10 }}>
             <button
               type="button"
               className="btn-secondary"
@@ -398,9 +429,6 @@ export function AndroidConnectedDevicesPanel(props: AndroidConnectedDevicesPanel
               Save sync settings
             </button>
           </div>
-          <p className="android-translation-note" style={{ marginTop: 8 }}>
-            Privacy notice: peer connectivity publishes this device&apos;s cryptographic EndpointId and relay hint to Pkarr/DNS discovery and exposes connection metadata (IP addresses, timestamps, byte counts — never plaintext payloads) to the configured relay (n0 public relays by default).
-          </p>
         </div>
       ) : null}
 
