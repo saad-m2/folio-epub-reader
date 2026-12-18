@@ -158,5 +158,9 @@ export function useReaderTranslation(
     return response.ok;
   }
 
-  return { hasSelection, selectionTooLong, result, resultRef, onSelection, onSelectionTooLong, translate, close, clearSelection, copy, copySelection };
+  function getSelection(): ReaderSelection | undefined {
+    return selectionRef.current;
+  }
+
+  return { hasSelection, selectionTooLong, result, resultRef, getSelection, onSelection, onSelectionTooLong, translate, close, clearSelection, copy, copySelection };
 }

@@ -263,6 +263,11 @@ export function AndroidConnectedDevicesPanel(props: AndroidConnectedDevicesPanel
               <p className="android-translation-note">
                 <strong>{peer.deviceName}</strong> ({shortEndpointId(peer.endpointId)})
               </p>
+              {status?.liveStatus?.online ? (
+                <p className="android-translation-note">
+                  Remote Anki: {status.liveStatus.remoteAnkiCapable ? "Ready" : "Off on laptop"}
+                </p>
+              ) : null}
               <div className="android-translation-actions">
                 <button type="button" className="btn-primary" disabled={busy} onClick={() => void syncNow(false)}>
                   Sync now

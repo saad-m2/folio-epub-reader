@@ -25,6 +25,7 @@ import {
   type NormalizedReaderSettings,
 } from "./reader-layout";
 import { AndroidAppearancePanel } from "./AndroidAppearancePanel";
+import { AndroidAnkiSheet } from "./AndroidAnkiSheet";
 import {
   AndroidTranslationProviderSelect,
   AndroidTranslationResult,
@@ -52,7 +53,7 @@ export interface ReaderAdapterLike {
   subscribeSelectionTooLong?(listener: () => void): () => void;
 }
 
-type ActiveSheet = "toc" | "settings" | null;
+type ActiveSheet = "toc" | "settings" | "anki" | null;
 
 export interface AndroidReaderViewProps {
   bridge: LeafAndroidBridge;
@@ -192,6 +193,7 @@ export function AndroidReaderView(props: AndroidReaderViewProps): JSX.Element {
   const [error, setError] = useState<string | null>(null);
   const [chromeVisible, setChromeVisible] = useState(true);
   const [activeSheet, setActiveSheet] = useState<ActiveSheet>(null);
+  const [ankiDraft, setAnkiDraft] = useState<{ word: string; context: string }>({ word: "", context: "" });
   const [viewportWidth, setViewportWidth] = useState<number>(typeof window !== "undefined" ? window.innerWidth : 390);
   const [localSettings, setLocalSettings] = useState<NormalizedReaderSettings>(() => normalizeReaderSettings(settings));
   const [marginClamped, setMarginClamped] = useState(false);
@@ -222,8 +224,10 @@ export function AndroidReaderView(props: AndroidReaderViewProps): JSX.Element {
   const activeSheetRef = useRef<ActiveSheet>(null);
   const sessionRef = useRef(session);
   const tocTriggerRef = useRef<HTMLButtonElement | null>(null);
+  const ankiTriggerRef = useRef<HTMLButtonElement | null>(null);
   const settingsTriggerRef = useRef<HTMLButtonElement | null>(null);
   const tocDialogRef = useRef<HTMLDivElement | null>(null);
+  const ankiDialogRef = useRef<HTMLDivElement | null>(null);
   const settingsDialogRef = useRef<HTMLDivElement | null>(null);
   const openingRef = useRef(false);
   const installedFamilies = useMemo(() => fonts.filter((font) => font.installed).map((font) => font.familyName), [fonts]);
@@ -249,6 +253,19 @@ export function AndroidReaderView(props: AndroidReaderViewProps): JSX.Element {
       setSelectionCopyNotice(null);
     }, 2000);
   }, []);
+
+  const handleOpenAnkiFromSelection = useCallback(() => {
+    const sel = translation.getSelection();
+    if (!sel) return;
+    setAnkiDraft({
+      word: sel.text.trim().slice(0, 300),
+      context: (sel.context ?? "").trim().slice(0, 6000),
+    });
+    clearTranslationSelection();
+    adapterRef.current?.clearSelection?.();
+    setChromeVisible(true);
+    setActiveSheet("anki");
+  }, [clearTranslationSelection, translation]);
 
   const handleCopySelection = useCallback(async () => {
     const ok = await translation.copySelection();
@@ -636,9 +653,15 @@ export function AndroidReaderView(props: AndroidReaderViewProps): JSX.Element {
     };
   }, [error, isLoading]);
 
-  const closeSheet = useCallback((restoreTo: "toc" | "settings" | null) => {
+  const closeSheet = useCallback((restoreTo: "toc" | "settings" | "anki" | null) => {
     setActiveSheet(null);
-    const target = restoreTo === "toc" ? tocTriggerRef.current : restoreTo === "settings" ? settingsTriggerRef.current : null;
+    const target = restoreTo === "toc"
+      ? tocTriggerRef.current
+      : restoreTo === "settings"
+        ? settingsTriggerRef.current
+        : restoreTo === "anki"
+          ? ankiTriggerRef.current
+          : null;
     if (target) {
       window.setTimeout(() => {
         if (target.isConnected) target.focus();
@@ -658,6 +681,10 @@ export function AndroidReaderView(props: AndroidReaderViewProps): JSX.Element {
         closeSheet("settings");
         return true;
       }
+      if (activeSheetRef.current === "anki") {
+        closeSheet("anki");
+        return true;
+      }
       if (translationResultRef.current) {
         dismissTranslation();
         return true;
@@ -673,7 +700,11 @@ export function AndroidReaderView(props: AndroidReaderViewProps): JSX.Element {
   // Sheet focus trap / escape
   useEffect(() => {
     if (!activeSheet) return;
-    const container = activeSheet === "toc" ? tocDialogRef.current : settingsDialogRef.current;
+    const container = activeSheet === "toc"
+      ? tocDialogRef.current
+      : activeSheet === "anki"
+        ? ankiDialogRef.current
+        : settingsDialogRef.current;
     const focusTarget = focusableElements(container)[0] ?? container;
     focusTarget?.focus();
     const onKeyDown = (event: KeyboardEvent) => {
@@ -804,6 +835,27 @@ export function AndroidReaderView(props: AndroidReaderViewProps): JSX.Element {
         </div>
         <div className="reader-chrome-actions">
           <button
+            ref={ankiTriggerRef}
+            type="button"
+            className={["reader-icon-btn", activeSheet === "anki" ? "active" : ""].filter(Boolean).join(" ")}
+            aria-label="Anki"
+            aria-haspopup="dialog"
+            aria-expanded={activeSheet === "anki"}
+            aria-controls="reader-anki-sheet"
+            data-testid="reader-anki-trigger"
+            onClick={() => {
+              setAnkiDraft({ word: "", context: "" });
+              setChromeVisible(true);
+              setActiveSheet((v) => (v === "anki" ? null : "anki"));
+            }}
+          >
+            <svg className="ico" viewBox="0 0 24 24" aria-hidden="true">
+              <rect x="4" y="6" width="13" height="15" rx="2" />
+              <path d="M8 6V4a1 1 0 0 1 1-1h10a1 1 0 0 1 1 1v13a1 1 0 0 1-1 1h-2" />
+              <path d="M10.5 10.5v6M7.5 13.5h6" />
+            </svg>
+          </button>
+          <button
             ref={tocTriggerRef}
             type="button"
             className={["reader-icon-btn", activeSheet === "toc" ? "active" : ""].filter(Boolean).join(" ")}
@@ -918,11 +970,26 @@ export function AndroidReaderView(props: AndroidReaderViewProps): JSX.Element {
                 </button>
                 <button
                   type="button"
-                  className="btn-secondary"
+                  className="btn-secondary reader-selection-icon-btn"
+                  aria-label="Copy"
+                  title="Copy"
+                  data-testid="reader-selection-copy"
                   onMouseDown={(event) => event.preventDefault()}
                   onClick={() => { void handleCopySelection(); }}
                 >
-                  Copy
+                  <svg className="ico" viewBox="0 0 24 24" aria-hidden="true">
+                    <rect x="8" y="8" width="12" height="13" rx="2" />
+                    <path d="M15 8V4a1 1 0 0 0-1-1H4a1 1 0 0 0-1 1v11a1 1 0 0 0 1 1h4" />
+                  </svg>
+                </button>
+                <button
+                  type="button"
+                  className="btn-secondary"
+                  data-testid="reader-selection-anki"
+                  onMouseDown={(event) => event.preventDefault()}
+                  onClick={() => { handleOpenAnkiFromSelection(); }}
+                >
+                  Anki
                 </button>
               </div>
             ) : <p role="status">Select up to 5,000 characters to translate.</p>}
@@ -984,6 +1051,18 @@ export function AndroidReaderView(props: AndroidReaderViewProps): JSX.Element {
               )}
             </div>
           </div>
+        </div>
+      ) : null}
+
+      {activeSheet === "anki" ? (
+        <div className="reader-sheet-backdrop" onMouseDown={(e) => { if (e.target === e.currentTarget) { closeSheet(null); setChromeVisible(false); } }}>
+          <AndroidAnkiSheet
+            bridge={bridge}
+            initialWord={ankiDraft.word}
+            initialContext={ankiDraft.context}
+            onClose={() => closeSheet("anki")}
+            dialogRef={ankiDialogRef}
+          />
         </div>
       ) : null}
 
