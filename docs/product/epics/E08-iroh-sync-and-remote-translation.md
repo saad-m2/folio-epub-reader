@@ -247,8 +247,19 @@ Work lands directly on `main` in small, self-contained, verified commits pushed 
     - 16 KB ELF `PT_LOAD` alignment (`0x4000`) verified on all 4 native libraries (`arm64-v8a` & `x86_64`, `libiroh_ffi.so` & `libjnidispatch.so` via `net.java.dev.jna:jna:5.19.1@aar`).
     - `zipalign -c -P 16 -v 4` — PASS.
 
-### Unrun checks (require live hardware / release signing)
+### Live hardware checks passed (2026-12-18)
 
-- Live local Ollama (`hf.co/tencent/Hy-MT2-7B-GGUF:Q4_K_M`) GPU TTFT and mid-stream cancellation benchmark (Ollama service was not running during automated checks).
-- Live Windows ↔ physical Android phone pairing, sync, and remote streaming translation over local Wi-Fi, 4G/5G, and restricted campus Wi-Fi (`eduroam` TCP/443 `wss://` relay).
-- Signed production release publication (`pnpm package:release` after resolving/waiving the pre-existing `vite`/`semver` devDependency advisories, and signed `arm64-v8a` `build-release-apk.ps1`).
+- **Physical Android 15+ phone (`2306EPN60G` / Xiaomi 13T) on cellular Mobile LTE (no Wi-Fi) ↔ isolated Windows Desktop `PeerCompanionHost` + live local Ollama (`hf.co/tencent/Hy-MT2-7B-GGUF:Q4_K_M`):**
+  - In-place upgrade `0.1.6-alpha` → `0.2.0-alpha` (`adb install -r`) preserved existing books and Microsoft Translator credentials cleanly with zero crashes or Migration v2 errors; `lib/arm64-v8a/libiroh_ffi.so` loaded cleanly on 16 KB Android 15+ runtime.
+  - Mutual pairing over cellular LTE via Pkarr/DNS + Iroh (`leaf-pair/v1`) verified identical 6-digit SAS (`928552`) on both devices and persisted paired peer cleanly.
+  - Live status probe over cellular LTE established **direct QUIC hole-punched connectivity (`Online · Direct`)**.
+  - `Sync now` completed cleanly (`Sync complete.`, skipped unmatched books without touching original EPUB files or creating phantom rows).
+  - Explicit **Load on Laptop** loaded `hf.co/tencent/Hy-MT2-7B-GGUF:Q4_K_M` (5.28 GB VRAM) in **8.3s** with `pinOwner: "remote"` and exact 25-minute `expires_at` (`keep_alive: "25m"`).
+  - Live selected-text German → English translation inside a real German EPUB completed in **<1.5s** over cellular LTE (`Translated by Paired Laptop (Ollama).`, enabled `Copy`, zero errors or text leaks in `adb logcat`).
+  - Explicit **Unload on Laptop** inside Reader settings immediately released GPU VRAM (`/api/ps` models count `0`).
+  - Translating while unloaded showed the explicit unloaded-model guidance (no silent auto-load or automatic cloud fallback), and 1-tap **Switch to Microsoft Translator** switched cleanly without silently resubmitting text.
+
+### Remaining unrun checks
+
+- Restricted campus Wi-Fi (`eduroam` UDP-blocked TCP/443 `wss://` relay-only path).
+- Hosted older-installed-version in-app updater download/restart flow (`0.3.5` → `0.4.0` on Windows, `0.1.6-alpha` → `0.2.0-alpha` via Android in-app updater).

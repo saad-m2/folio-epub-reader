@@ -11,7 +11,7 @@ import java.util.regex.Pattern;
 public final class PairingTicket {
     private static final Pattern ENDPOINT_ID_PATTERN = Pattern.compile("^[0-9a-f]{64}$");
     private static final Pattern TICKET_PATTERN =
-        Pattern.compile("^leaf-pair:v1:([0-9a-f]{64}):([A-Za-z0-9_-]{43})(?::(https://\\S+))?$");
+        Pattern.compile("^leaf-pair:v1:([0-9a-f]{64}):([A-Za-z0-9_-]{43})(?::((?i:https)://\\S+))?$");
 
     private final String desktopEndpointId;
     private final String pairingSecretBase64Url;
@@ -134,7 +134,8 @@ public final class PairingTicket {
         }
         String endpointId = matcher.group(1);
         String secretB64u = matcher.group(2);
-        String relayHint = matcher.group(3);
+        String rawRelayHint = matcher.group(3);
+        String relayHint = rawRelayHint == null ? null : "https://" + rawRelayHint.substring(8);
         Optional<byte[]> secret = decodeBase64Url(secretB64u);
         if (secret.isEmpty() || secret.get().length != 32) {
             return Optional.empty();

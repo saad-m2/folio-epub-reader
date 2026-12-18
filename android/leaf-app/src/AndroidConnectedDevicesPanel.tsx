@@ -60,6 +60,21 @@ export function AndroidConnectedDevicesPanel(props: AndroidConnectedDevicesPanel
     return () => window.clearInterval(timer);
   }, [pairingState, loadStatus]);
 
+  useEffect(() => {
+    if (pairingState !== "completed") return;
+    const pairedName = status?.pairing.peerDeviceName || status?.peers[0]?.deviceName || "laptop";
+    setNotice(`Paired with ${pairedName}.`);
+    void (async () => {
+      await onSyncCompleted?.();
+      if (bridge.queryPeerLiveStatus) {
+        const live = await bridge.queryPeerLiveStatus();
+        if (live.ok) {
+          await loadStatus(false);
+        }
+      }
+    })();
+  }, [pairingState, bridge, loadStatus, onSyncCompleted, status?.pairing.peerDeviceName, status?.peers]);
+
   async function runAction(action: () => Promise<void>): Promise<void> {
     if (busy) return;
     setBusy(true);
@@ -116,7 +131,12 @@ export function AndroidConnectedDevicesPanel(props: AndroidConnectedDevicesPanel
       if (res.ok) {
         setStatus(res.value);
         if (accepted) {
-          setNotice("Waiting for confirmation on laptop…");
+          if (res.value.pairing.state === "completed") {
+            const pairedName = res.value.pairing.peerDeviceName || res.value.peers[0]?.deviceName || "laptop";
+            setNotice(`Paired with ${pairedName}.`);
+          } else {
+            setNotice("Waiting for confirmation on laptop…");
+          }
           await onSyncCompleted?.();
         }
       }

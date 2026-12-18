@@ -733,6 +733,7 @@ export function AndroidTranslationResult(props: AndroidTranslationResultProps): 
   const showCloudSwitchButton = state.kind === "error"
     && Boolean(onSwitchToCloud)
     && Boolean(fallbackCloudProvider)
+    && !switchedCloudNotice
     && (REMOTE_OLLAMA_FAILURE_CODES.has(state.code) || state.failedProvider === "remote_ollama");
 
   const announcement = state.kind === "loading"

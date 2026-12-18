@@ -90,9 +90,10 @@ export function parsePairingTicket(rawTicket: string): ParsedPairingTicket | nul
   if (typeof rawTicket !== "string") return null;
   const trimmed = rawTicket.trim();
   if (trimmed.length === 0 || trimmed.length > 420) return null;
-  const match = /^leaf-pair:v1:([0-9a-f]{64}):([A-Za-z0-9_-]{43})(?::(https:\/\/[^\s]+))?$/.exec(trimmed);
+  const match = /^leaf-pair:v1:([0-9a-f]{64}):([A-Za-z0-9_-]{43})(?::([Hh][Tt][Tt][Pp][Ss]:\/\/[^\s]+))?$/.exec(trimmed);
   if (!match) return null;
-  const [, desktopEndpointId, secretB64u, relayUrlHint] = match;
+  const [, desktopEndpointId, secretB64u, rawRelayUrlHint] = match;
+  const relayUrlHint = rawRelayUrlHint ? `https://${rawRelayUrlHint.slice(8)}` : undefined;
   const secretBytes = decodeBase64Url(secretB64u);
   if (!secretBytes || secretBytes.byteLength !== 32) return null;
   if (relayUrlHint !== undefined) {
