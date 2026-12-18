@@ -36,8 +36,56 @@ import {
 } from "./library-state";
 
 type Tab = "home" | "settings";
+type SettingsSection = "reading" | "translation" | "sync" | "app";
 type VerifyState = "idle" | "pass" | "error";
 type VerifyResult = { message: string; state: VerifyState };
+
+const SETTINGS_SECTIONS: ReadonlyArray<{ id: SettingsSection; label: string }> = [
+  { id: "reading", label: "Reading" },
+  { id: "translation", label: "Translation" },
+  { id: "sync", label: "Sync" },
+  { id: "app", label: "App" },
+];
+
+function SettingsSectionIcon({ section }: { section: SettingsSection }): JSX.Element {
+  switch (section) {
+    case "reading":
+      return (
+        <svg className="ico" viewBox="0 0 24 24" aria-hidden="true">
+          <path d="M2 5.5A2.5 2.5 0 0 1 4.5 3H11a3 3 0 0 1 3 3v14.5a2 2 0 0 0-2-2H4.5A2.5 2.5 0 0 1 2 16V5.5Z" />
+          <path d="M22 5.5A2.5 2.5 0 0 0 19.5 3H13a3 3 0 0 0-3 3v14.5a2 2 0 0 1 2-2h7.5A2.5 2.5 0 0 0 22 16V5.5Z" />
+        </svg>
+      );
+    case "translation":
+      return (
+        <svg className="ico" viewBox="0 0 24 24" aria-hidden="true">
+          <path d="m5 8 6 6" />
+          <path d="m4 14 6-6 2-3" />
+          <path d="M2 5h12" />
+          <path d="M7 2h1" />
+          <path d="m22 22-5-10-5 10" />
+          <path d="M14 18h6" />
+        </svg>
+      );
+    case "sync":
+      return (
+        <svg className="ico" viewBox="0 0 24 24" aria-hidden="true">
+          <path d="M21 12a9 9 0 0 0-9-9 9.75 9.75 0 0 0-6.74 2.74L3 8" />
+          <path d="M3 3v5h5" />
+          <path d="M3 12a9 9 0 0 0 9 9 9.75 9.75 0 0 0 6.74-2.74L21 16" />
+          <path d="M16 16h5v5" />
+        </svg>
+      );
+    case "app":
+      return (
+        <svg className="ico" viewBox="0 0 24 24" aria-hidden="true">
+          <circle cx="12" cy="12" r="9" />
+          <path d="M12 8v4" />
+          <path d="M12 16h.01" />
+        </svg>
+      );
+  }
+}
 
 export interface LeafAppProps {
   bridge: LeafAndroidBridge;
@@ -428,6 +476,8 @@ export function LeafApp({ bridge, onRegisterBackHandler, readerAdapterFactory }:
     return response.ok;
   }, []);
   const [activeTab, setActiveTab] = useState<Tab>("home");
+  const [settingsSection, setSettingsSection] = useState<SettingsSection>("reading");
+  const settingsTabListRef = useRef<HTMLDivElement | null>(null);
   const [books, setBooks] = useState<AndroidLibraryBook[]>([]);
   const [settings, setSettings] = useState<Settings | null>(null);
   const [fonts, setFonts] = useState<AndroidFontRecord[]>([]);
@@ -1726,197 +1776,271 @@ export function LeafApp({ bridge, onRegisterBackHandler, readerAdapterFactory }:
 
           {!isActivelyReading && activeTab === "settings" ? (
             <div className="view-settings">
-              <AndroidConnectedDevicesPanel
-                bridge={bridge}
-                onSyncCompleted={async () => {
-                  const [libRes, setRes, trRes] = await Promise.all([
-                    bridge.listLibrary(),
-                    bridge.getSettings(),
-                    bridge.listTranslationProviders(),
-                  ]);
-                  if (libRes.ok) setBooks(libRes.value);
-                  if (setRes.ok) setSettings(setRes.value);
-                  if (trRes.ok) setTranslationSnapshot(trRes.value);
+              <div
+                ref={settingsTabListRef}
+                className="settings-tabs"
+                role="tablist"
+                aria-label="Settings sections"
+                onKeyDown={(event) => {
+                  const index = SETTINGS_SECTIONS.findIndex((item) => item.id === settingsSection);
+                  let nextIndex: number | null = null;
+                  if (event.key === "ArrowRight") nextIndex = (index + 1) % SETTINGS_SECTIONS.length;
+                  else if (event.key === "ArrowLeft") nextIndex = (index - 1 + SETTINGS_SECTIONS.length) % SETTINGS_SECTIONS.length;
+                  else if (event.key === "Home") nextIndex = 0;
+                  else if (event.key === "End") nextIndex = SETTINGS_SECTIONS.length - 1;
+                  if (nextIndex === null) return;
+                  event.preventDefault();
+                  const targetSection = SETTINGS_SECTIONS[nextIndex].id;
+                  setSettingsSection(targetSection);
+                  settingsTabListRef.current?.querySelector<HTMLButtonElement>(`#settings-tab-${targetSection}`)?.focus();
                 }}
-              />
-              <AndroidTranslationPanel
-                snapshot={translationSnapshot}
-                onSave={(provider, credentials) => updateTranslationSettings(() => bridge.saveTranslationAccount({ provider, ...credentials }))}
-                onRemove={(provider) => updateTranslationSettings(() => bridge.removeTranslationAccount(provider))}
-                onCheck={(provider) => updateTranslationSettings(() => bridge.checkTranslationProvider(provider))}
-                onChoose={(provider) => updateTranslationSettings(() => bridge.chooseTranslationProvider(provider))}
-                remoteLiveStatus={remoteLiveStatus}
-                remoteBusy={remoteBusy}
-                onLoadRemoteOllama={onLoadRemoteOllama}
-                onUnloadRemoteOllama={onUnloadRemoteOllama}
-                error={translationSettingsError}
-                onReload={() => { void updateTranslationSettings(() => bridge.listTranslationProviders()); }}
-              />
-              {(() => {
-                const normalized = normalizeReaderSettings(settings);
-                const effectiveLayout = resolveEffectivePageLayout(normalized.mode, normalized.pageLayout, typeof window !== "undefined" ? window.innerWidth : 1024);
-                const installedFamilies = fonts.filter((font) => font.installed).map((font) => font.familyName);
-                const resolved = resolveEffectiveAppearance(normalized.appearance, typeof window !== "undefined" ? window.innerWidth : 1024, effectiveLayout, installedFamilies);
-                const systemDark = typeof window !== "undefined" && typeof window.matchMedia === "function" && window.matchMedia("(prefers-color-scheme: dark)").matches;
-                const previewColors = appearanceColors(resolved.appearance, systemDark);
-                const previewMargin = Math.min(55, Math.round(resolved.appearance.margin / 2));
-                const onChangeSettings = async (next: Settings) => {
-                  setSettings(next);
-                  const saved = await bridge.saveSettings(next);
-                  if (saved.ok) setSettings(saved.value);
-                };
-                return (
-                  <section className="panel settings-panel" aria-labelledby="reading-settings-title">
-                    <div className="panel-heading">
-                      <h2 id="reading-settings-title" className="panel-title">Reading</h2>
-                      <p className="panel-note">These settings are stored locally on this device and used the next time you open a book.</p>
-                    </div>
+              >
+                {SETTINGS_SECTIONS.map((section) => {
+                  const active = settingsSection === section.id;
+                  const showUpdateDot = section.id === "app"
+                    && (updateStatus?.state === "ready" || updateStatus?.state === "permission_required");
+                  return (
+                    <button
+                      key={section.id}
+                      id={`settings-tab-${section.id}`}
+                      type="button"
+                      role="tab"
+                      aria-selected={active}
+                      aria-controls={`settings-panel-${section.id}`}
+                      tabIndex={active ? 0 : -1}
+                      data-settings-tab={section.id}
+                      className={["settings-tab", active ? "active" : ""].filter(Boolean).join(" ")}
+                      onClick={() => setSettingsSection(section.id)}
+                    >
+                      <SettingsSectionIcon section={section.id} />
+                      <span className="settings-tab-label">
+                        <span>{section.label}</span>
+                        {showUpdateDot ? <span className="settings-tab-dot" aria-label="Update available" /> : null}
+                      </span>
+                    </button>
+                  );
+                })}
+              </div>
 
-                    <div className="reader-settings-group" role="group" aria-label="Reading mode">
-                      <p className="reader-settings-label">Reading mode</p>
-                      <div className="segmented-row">
-                        <button type="button" className={["segmented-btn", normalized.mode === "continuous" ? "active" : ""].join(" ")} aria-pressed={normalized.mode === "continuous"} onClick={() => { void onChangeSettings({ ...normalized, mode: "continuous" }); }}>Continuous scrolling</button>
-                        <button type="button" className={["segmented-btn", normalized.mode === "paginated" ? "active" : ""].join(" ")} aria-pressed={normalized.mode === "paginated"} onClick={() => { void onChangeSettings({ ...normalized, mode: "paginated" }); }}>Page-by-page</button>
-                      </div>
-                    </div>
+              <div
+                id={`settings-panel-${settingsSection}`}
+                role="tabpanel"
+                aria-labelledby={`settings-tab-${settingsSection}`}
+                className="settings-section-stack"
+              >
+                {settingsSection === "reading" ? (() => {
+                  const normalized = normalizeReaderSettings(settings);
+                  const effectiveLayout = resolveEffectivePageLayout(normalized.mode, normalized.pageLayout, typeof window !== "undefined" ? window.innerWidth : 1024);
+                  const installedFamilies = fonts.filter((font) => font.installed).map((font) => font.familyName);
+                  const resolved = resolveEffectiveAppearance(normalized.appearance, typeof window !== "undefined" ? window.innerWidth : 1024, effectiveLayout, installedFamilies);
+                  const systemDark = typeof window !== "undefined" && typeof window.matchMedia === "function" && window.matchMedia("(prefers-color-scheme: dark)").matches;
+                  const previewColors = appearanceColors(resolved.appearance, systemDark);
+                  const previewMargin = Math.min(55, Math.round(resolved.appearance.margin / 2));
+                  const onChangeSettings = async (next: Settings) => {
+                    setSettings(next);
+                    const saved = await bridge.saveSettings(next);
+                    if (saved.ok) setSettings(saved.value);
+                  };
+                  return (
+                    <>
+                      <section className="panel settings-panel" aria-labelledby="reading-layout-title">
+                        <div className="panel-heading">
+                          <h2 id="reading-layout-title" className="panel-title">Layout</h2>
+                          <p className="panel-note">Default reading flow and page spread used when opening books.</p>
+                        </div>
 
-                    <div className="reader-settings-group" role="group" aria-label="Page layout">
-                      <p className="reader-settings-label">Page layout</p>
-                      <div className="segmented-row">
-                        <button type="button" className={["segmented-btn", normalized.pageLayout === "single" ? "active" : ""].join(" ")} aria-pressed={normalized.pageLayout === "single"} onClick={() => { void onChangeSettings({ ...normalized, pageLayout: "single" }); }}>Single page</button>
-                        <button type="button" className={["segmented-btn", normalized.pageLayout === "double" ? "active" : ""].join(" ")} aria-pressed={normalized.pageLayout === "double"} onClick={() => { void onChangeSettings({ ...normalized, pageLayout: "double" }); }}>Two pages</button>
+                        <div className="reader-settings-group" role="group" aria-label="Reading mode">
+                          <p className="reader-settings-label">Reading mode</p>
+                          <div className="segmented-row">
+                            <button type="button" className={["segmented-btn", normalized.mode === "continuous" ? "active" : ""].join(" ")} aria-pressed={normalized.mode === "continuous"} onClick={() => { void onChangeSettings({ ...normalized, mode: "continuous" }); }}>Continuous scrolling</button>
+                            <button type="button" className={["segmented-btn", normalized.mode === "paginated" ? "active" : ""].join(" ")} aria-pressed={normalized.mode === "paginated"} onClick={() => { void onChangeSettings({ ...normalized, mode: "paginated" }); }}>Page-by-page</button>
+                          </div>
+                        </div>
+
+                        <div className="reader-settings-group" role="group" aria-label="Page layout">
+                          <p className="reader-settings-label">Page layout</p>
+                          <div className="segmented-row">
+                            <button type="button" className={["segmented-btn", normalized.pageLayout === "single" ? "active" : ""].join(" ")} aria-pressed={normalized.pageLayout === "single"} onClick={() => { void onChangeSettings({ ...normalized, pageLayout: "single" }); }}>Single page</button>
+                            <button type="button" className={["segmented-btn", normalized.pageLayout === "double" ? "active" : ""].join(" ")} aria-pressed={normalized.pageLayout === "double"} onClick={() => { void onChangeSettings({ ...normalized, pageLayout: "double" }); }}>Two pages</button>
+                          </div>
+                          {normalized.pageLayout === "double" && (typeof window !== "undefined" ? window.innerWidth : 1024) < 760 ? (
+                            <p className="reader-settings-note">Two pages turns on automatically on wider screens or in landscape.</p>
+                          ) : null}
+                        </div>
+                      </section>
+
+                      <section className="panel settings-panel" aria-labelledby="reading-settings-title">
+                        <div className="panel-heading">
+                          <h2 id="reading-settings-title" className="panel-title">Appearance &amp; fonts</h2>
+                          <p className="panel-note">Stored locally on this device and applied the next time you open a book.</p>
+                        </div>
+
+                        <div className="reader-settings-group" aria-label="Reading appearance preview">
+                          <p className="reader-settings-label">Preview</p>
+                          <div
+                            className="type-preview"
+                            style={{
+                              background: previewColors.background,
+                              color: previewColors.color,
+                              padding: `${previewMargin}px`,
+                              fontFamily: `"${resolved.appearance.fontFamily}", sans-serif`,
+                              fontSize: `${resolved.appearance.fontSize}px`,
+                              lineHeight: String(resolved.appearance.lineHeight),
+                            }}
+                          >
+                            <p style={{ margin: 0, marginBottom: `${resolved.appearance.paragraphSpacing}em` }}>
+                              Leaf keeps your reading place and appearance on this device.
+                            </p>
+                            <p style={{ margin: 0 }}>
+                              This preview shows your font, spacing, and color choices.
+                            </p>
+                          </div>
+                        </div>
+
+                        <AndroidAppearancePanel
+                          idPrefix="settings"
+                          surface="settings"
+                          appearance={normalized.appearance}
+                          fonts={fonts}
+                          downloadingFontId={downloadingFontId}
+                          fontError={fontError}
+                          marginClamped={resolved.marginClamped}
+                          requestedMargin={normalized.appearance.margin}
+                          onChangeAppearance={(appearance) => { void onChangeSettings({ ...normalized, appearance }); }}
+                          onDownloadFont={onDownloadFont}
+                        />
+
+                        <p className="panel-note">Summary: {settingsSummary(settings ?? { ...normalized, appearance: { ...normalized.appearance, fontFamily: normalized.appearance.fontFamily || "Liberation Sans Reader" } })}</p>
+                      </section>
+                    </>
+                  );
+                })() : null}
+
+                {settingsSection === "translation" ? (
+                  <AndroidTranslationPanel
+                    snapshot={translationSnapshot}
+                    onSave={(provider, credentials) => updateTranslationSettings(() => bridge.saveTranslationAccount({ provider, ...credentials }))}
+                    onRemove={(provider) => updateTranslationSettings(() => bridge.removeTranslationAccount(provider))}
+                    onCheck={(provider) => updateTranslationSettings(() => bridge.checkTranslationProvider(provider))}
+                    onChoose={(provider) => updateTranslationSettings(() => bridge.chooseTranslationProvider(provider))}
+                    remoteLiveStatus={remoteLiveStatus}
+                    remoteBusy={remoteBusy}
+                    onLoadRemoteOllama={onLoadRemoteOllama}
+                    onUnloadRemoteOllama={onUnloadRemoteOllama}
+                    error={translationSettingsError}
+                    onReload={() => { void updateTranslationSettings(() => bridge.listTranslationProviders()); }}
+                  />
+                ) : null}
+
+                {settingsSection === "sync" ? (
+                  <AndroidConnectedDevicesPanel
+                    bridge={bridge}
+                    onSyncCompleted={async () => {
+                      const [libRes, setRes, trRes] = await Promise.all([
+                        bridge.listLibrary(),
+                        bridge.getSettings(),
+                        bridge.listTranslationProviders(),
+                      ]);
+                      if (libRes.ok) setBooks(libRes.value);
+                      if (setRes.ok) setSettings(setRes.value);
+                      if (trRes.ok) setTranslationSnapshot(trRes.value);
+                    }}
+                  />
+                ) : null}
+
+                {settingsSection === "app" ? (
+                  <>
+                    <section className="panel settings-panel" aria-labelledby="app-updates-title">
+                      <div className="panel-heading update-panel-head">
+                        <div>
+                          <h2 id="app-updates-title" className="panel-title">App updates</h2>
+                          <p className="panel-note">Verified signed updates from GitHub Releases keep your library, reading positions, and preferences.</p>
+                        </div>
+                        <span className="update-version-badge">
+                          {updateStatus ? `Version ${updateStatus.version}` : "Android"}
+                        </span>
                       </div>
-                      {normalized.pageLayout === "double" && (typeof window !== "undefined" ? window.innerWidth : 1024) < 760 ? (
-                        <p className="reader-settings-note">Two pages turns on automatically on wider screens or in landscape.</p>
+                      <p className="update-status-copy" aria-live="polite">{formatUpdateStatusCopy(updateStatus)}</p>
+                      {updateStatus?.releaseNotes && (updateStatus.state === "ready" || updateStatus.state === "downloading" || updateStatus.state === "permission_required") ? (
+                        <p className="panel-note update-release-notes">{updateStatus.releaseNotes}</p>
                       ) : null}
-                    </div>
-
-                    <div className="reader-settings-group" aria-label="Reading appearance preview">
-                      <p className="reader-settings-label">Reading appearance preview</p>
-                      <div
-                        className="type-preview"
-                        style={{
-                          background: previewColors.background,
-                          color: previewColors.color,
-                          padding: `${previewMargin}px`,
-                          fontFamily: `"${resolved.appearance.fontFamily}", sans-serif`,
-                          fontSize: `${resolved.appearance.fontSize}px`,
-                          lineHeight: String(resolved.appearance.lineHeight),
-                        }}
-                      >
-                        <p style={{ margin: 0, marginBottom: `${resolved.appearance.paragraphSpacing}em` }}>
-                          Leaf keeps your reading place and appearance on this device.
-                        </p>
-                        <p style={{ margin: 0 }}>
-                          This preview shows your font, spacing, and color choices.
-                        </p>
+                      <div className="update-panel-actions">
+                        {(!updateStatus || updateStatus.state === "idle" || updateStatus.state === "current" || updateStatus.state === "error") ? (
+                          <button
+                            type="button"
+                            className="btn-primary"
+                            disabled={updateBusy}
+                            onClick={() => { void onCheckUpdates(); }}
+                          >
+                            Check for updates
+                          </button>
+                        ) : null}
+                        {(updateStatus?.state === "checking" || updateStatus?.state === "downloading") ? (
+                          <button type="button" className="btn-primary" disabled aria-busy="true">
+                            {updateStatus.state === "checking" ? "Checking…" : "Downloading…"}
+                          </button>
+                        ) : null}
+                        {(updateStatus?.state === "ready" || updateStatus?.state === "permission_required" || updateStatus?.state === "installing") ? (
+                          <button
+                            type="button"
+                            className="btn-primary"
+                            disabled={updateBusy}
+                            onClick={() => { void onInstallUpdate(); }}
+                          >
+                            Install update
+                          </button>
+                        ) : null}
                       </div>
-                    </div>
+                    </section>
 
-                    <AndroidAppearancePanel
-                      idPrefix="settings"
-                      surface="settings"
-                      appearance={normalized.appearance}
-                      fonts={fonts}
-                      downloadingFontId={downloadingFontId}
-                      fontError={fontError}
-                      marginClamped={resolved.marginClamped}
-                      requestedMargin={normalized.appearance.margin}
-                      onChangeAppearance={(appearance) => { void onChangeSettings({ ...normalized, appearance }); }}
-                      onDownloadFont={onDownloadFont}
-                    />
-
-                    <p className="panel-note">Summary: {settingsSummary(settings ?? { ...normalized, appearance: { ...normalized.appearance, fontFamily: normalized.appearance.fontFamily || "Liberation Sans Reader" } })}</p>
-                  </section>
-                );
-              })()}
-              <section className="panel settings-panel" aria-labelledby="app-updates-title">
-                <div className="panel-heading update-panel-head">
-                  <div>
-                    <h2 id="app-updates-title" className="panel-title">App updates</h2>
-                    <p className="panel-note">Verified signed updates from GitHub Releases keep your library, reading positions, and preferences.</p>
-                  </div>
-                  <span className="update-version-badge">
-                    {updateStatus ? `Version ${updateStatus.version}` : "Android"}
-                  </span>
-                </div>
-                <p className="update-status-copy" aria-live="polite">{formatUpdateStatusCopy(updateStatus)}</p>
-                {updateStatus?.releaseNotes && (updateStatus.state === "ready" || updateStatus.state === "downloading" || updateStatus.state === "permission_required") ? (
-                  <p className="panel-note update-release-notes">{updateStatus.releaseNotes}</p>
+                    <section className="panel settings-panel" aria-labelledby="diagnostics-title">
+                      <div className="panel-heading diagnostics-heading">
+                        <div>
+                          <h2 id="diagnostics-title" className="panel-title">Host diagnostics</h2>
+                          <p className="panel-note">For development checks. Kept out of the way.</p>
+                        </div>
+                        <button
+                          type="button"
+                          className="btn-secondary"
+                          aria-expanded={diagnosticsOpen}
+                          aria-controls="diagnostics-body"
+                          onClick={() => setDiagnosticsOpen((value) => !value)}
+                        >
+                          {diagnosticsOpen ? "Hide" : "Show"}
+                        </button>
+                      </div>
+                      {diagnosticsOpen ? (
+                        <div id="diagnostics-body" className="diagnostics-body">
+                          <dl className="status-grid">
+                            <div className="status-item">
+                              <dt>Cold launch</dt>
+                              <dd id="launch-state">{launch ? `${launch.coldLaunchOpensLibrary ? "Library" : "Restore"} (${launch.hasSavedInstanceState ? "saved instance" : "cold launch"})` : "Pending"}</dd>
+                            </div>
+                            <div className="status-item">
+                              <dt>Persisted books</dt>
+                              <dd id="book-count">{launch ? String(launch.bookCount) : books.length ? String(books.length) : "0"}</dd>
+                            </div>
+                            <div className="status-item">
+                              <dt>Active settings</dt>
+                              <dd id="settings-state">{settingsSummary(settings)}</dd>
+                            </div>
+                            <div className="status-item">
+                              <dt>Guard counters</dt>
+                              <dd id="guard-state">{guard ? `nav ${guard.blockedNavigations}, res ${guard.blockedResources}, dl ${guard.blockedDownloads}` : "Pending"}</dd>
+                            </div>
+                          </dl>
+                          <div className="diagnostics-actions">
+                            <button id="verify-bridge" type="button" className="btn-secondary" onClick={() => { void onRunSelfCheck(); }}>Verify bridge &amp; store</button>
+                            <p id="verify-result" className={["verify-result", verifyResult.state === "error" ? "is-error" : verifyResult.state === "pass" ? "is-pass" : ""].filter(Boolean).join(" ")} role="status" aria-live="polite" data-state={verifyResult.state === "error" ? "error" : "ok"}>
+                              {verifyResult.message}
+                            </p>
+                          </div>
+                        </div>
+                      ) : null}
+                    </section>
+                  </>
                 ) : null}
-                <div className="update-panel-actions">
-                  {(!updateStatus || updateStatus.state === "idle" || updateStatus.state === "current" || updateStatus.state === "error") ? (
-                    <button
-                      type="button"
-                      className="btn-primary"
-                      disabled={updateBusy}
-                      onClick={() => { void onCheckUpdates(); }}
-                    >
-                      Check for updates
-                    </button>
-                  ) : null}
-                  {(updateStatus?.state === "checking" || updateStatus?.state === "downloading") ? (
-                    <button type="button" className="btn-primary" disabled aria-busy="true">
-                      {updateStatus.state === "checking" ? "Checking…" : "Downloading…"}
-                    </button>
-                  ) : null}
-                  {(updateStatus?.state === "ready" || updateStatus?.state === "permission_required" || updateStatus?.state === "installing") ? (
-                    <button
-                      type="button"
-                      className="btn-primary"
-                      disabled={updateBusy}
-                      onClick={() => { void onInstallUpdate(); }}
-                    >
-                      Install update
-                    </button>
-                  ) : null}
-                </div>
-              </section>
-              <section className="panel settings-panel" aria-labelledby="diagnostics-title">
-                <div className="panel-heading diagnostics-heading">
-                  <div>
-                    <h2 id="diagnostics-title" className="panel-title">Host diagnostics</h2>
-                    <p className="panel-note">For development checks. Kept out of the way.</p>
-                  </div>
-                  <button
-                    type="button"
-                    className="btn-secondary"
-                    aria-expanded={diagnosticsOpen}
-                    aria-controls="diagnostics-body"
-                    onClick={() => setDiagnosticsOpen((value) => !value)}
-                  >
-                    {diagnosticsOpen ? "Hide" : "Show"}
-                  </button>
-                </div>
-                {diagnosticsOpen ? (
-                  <div id="diagnostics-body" className="diagnostics-body">
-                    <dl className="status-grid">
-                      <div className="status-item">
-                        <dt>Cold launch</dt>
-                        <dd id="launch-state">{launch ? `${launch.coldLaunchOpensLibrary ? "Library" : "Restore"} (${launch.hasSavedInstanceState ? "saved instance" : "cold launch"})` : "Pending"}</dd>
-                      </div>
-                      <div className="status-item">
-                        <dt>Persisted books</dt>
-                        <dd id="book-count">{launch ? String(launch.bookCount) : books.length ? String(books.length) : "0"}</dd>
-                      </div>
-                      <div className="status-item">
-                        <dt>Active settings</dt>
-                        <dd id="settings-state">{settingsSummary(settings)}</dd>
-                      </div>
-                      <div className="status-item">
-                        <dt>Guard counters</dt>
-                        <dd id="guard-state">{guard ? `nav ${guard.blockedNavigations}, res ${guard.blockedResources}, dl ${guard.blockedDownloads}` : "Pending"}</dd>
-                      </div>
-                    </dl>
-                    <div className="diagnostics-actions">
-                      <button id="verify-bridge" type="button" className="btn-secondary" onClick={() => { void onRunSelfCheck(); }}>Verify bridge &amp; store</button>
-                      <p id="verify-result" className={["verify-result", verifyResult.state === "error" ? "is-error" : verifyResult.state === "pass" ? "is-pass" : ""].filter(Boolean).join(" ")} role="status" aria-live="polite" data-state={verifyResult.state === "error" ? "error" : "ok"}>
-                        {verifyResult.message}
-                      </p>
-                    </div>
-                  </div>
-                ) : null}
-              </section>
+              </div>
             </div>
           ) : null}
         </main>
