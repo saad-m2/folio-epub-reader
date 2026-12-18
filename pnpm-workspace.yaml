@@ -7,7 +7,9 @@ allowBuilds:
 blockExoticSubdeps: false
 overrides:
   '@xmldom/xmldom': 0.9.12
-  vite: 6.4.5
+  vite: 6.4.6
+  "semver@>=6 <6.3.2": 6.3.2
+  "semver@>=7 <7.8.6": 7.8.6
   http-cache-semantics: 4.3.0
   source-map-js: 1.2.2
   tar: 8.0.2
