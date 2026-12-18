@@ -9,6 +9,7 @@ import type {
   AndroidLaunchState,
   AndroidLibraryBook,
   AndroidOpenSessionResponse,
+  AndroidPeerLiveStatus,
   LeafAndroidBridge,
   LeafBridgeResult,
   LeafBridgePlugin,
@@ -438,13 +439,47 @@ export function LeafApp({ bridge, onRegisterBackHandler, readerAdapterFactory }:
   const [activeSession, setActiveSession] = useState<AndroidOpenSessionResponse | null>(null);
   const [activeBook, setActiveBook] = useState<AndroidLibraryBook | null>(null);
   const [readerError, setReaderError] = useState<string | null>(null);
+  const [remoteLiveStatus, setRemoteLiveStatus] = useState<AndroidPeerLiveStatus | null>(null);
+  const [remoteBusy, setRemoteBusy] = useState(false);
   const isActivelyReading = Boolean(activeSession && activeBook);
+
+  const refreshRemoteStatus = useCallback(async () => {
+    if (typeof bridge.queryPeerLiveStatus !== "function") return;
+    const res = await bridge.queryPeerLiveStatus();
+    if (res.ok) setRemoteLiveStatus(res.value);
+  }, [bridge]);
+
+  const onLoadRemoteOllama = useCallback(async () => {
+    if (typeof bridge.loadRemoteOllama !== "function" || remoteBusy) return;
+    setRemoteBusy(true);
+    try {
+      const res = await bridge.loadRemoteOllama();
+      if (res.ok) setRemoteLiveStatus(res.value);
+    } finally {
+      setRemoteBusy(false);
+    }
+  }, [bridge, remoteBusy]);
+
+  const onUnloadRemoteOllama = useCallback(async () => {
+    if (typeof bridge.unloadRemoteOllama !== "function" || remoteBusy) return;
+    setRemoteBusy(true);
+    try {
+      const res = await bridge.unloadRemoteOllama();
+      if (res.ok) setRemoteLiveStatus(res.value);
+    } finally {
+      setRemoteBusy(false);
+    }
+  }, [bridge, remoteBusy]);
+
   useEffect(() => {
     if (activeTab === "settings" || isActivelyReading) {
       void updateTranslationSettings(() => bridge.listTranslationProviders());
+      if (translationSnapshot?.current === "remote_ollama") {
+        void refreshRemoteStatus();
+      }
     }
     return () => { translationSettingsVersion.current += 1; };
-  }, [activeTab, bridge, isActivelyReading, updateTranslationSettings]);
+  }, [activeTab, bridge, isActivelyReading, refreshRemoteStatus, translationSnapshot?.current, updateTranslationSettings]);
   const [isLoading, setIsLoading] = useState(true);
   const [isRemoving, setIsRemoving] = useState(false);
   const [diagnosticsOpen, setDiagnosticsOpen] = useState(false);
@@ -1567,6 +1602,11 @@ export function LeafApp({ bridge, onRegisterBackHandler, readerAdapterFactory }:
                 translationSnapshot={translationSnapshot}
                 onTranslationSnapshot={setTranslationSnapshot}
                 onChooseTranslationProvider={(provider) => updateTranslationSettings(() => bridge.chooseTranslationProvider(provider))}
+                remoteLiveStatus={remoteLiveStatus}
+                remoteBusy={remoteBusy}
+                onRefreshRemoteStatus={refreshRemoteStatus}
+                onLoadRemoteOllama={onLoadRemoteOllama}
+                onUnloadRemoteOllama={onUnloadRemoteOllama}
                 onRegisterReaderBackHandler={(handler) => { readerBackHandlerRef.current = handler; }}
                 onBack={() => {
                   activeSessionRef.current = null;
@@ -1705,6 +1745,10 @@ export function LeafApp({ bridge, onRegisterBackHandler, readerAdapterFactory }:
                 onRemove={(provider) => updateTranslationSettings(() => bridge.removeTranslationAccount(provider))}
                 onCheck={(provider) => updateTranslationSettings(() => bridge.checkTranslationProvider(provider))}
                 onChoose={(provider) => updateTranslationSettings(() => bridge.chooseTranslationProvider(provider))}
+                remoteLiveStatus={remoteLiveStatus}
+                remoteBusy={remoteBusy}
+                onLoadRemoteOllama={onLoadRemoteOllama}
+                onUnloadRemoteOllama={onUnloadRemoteOllama}
                 error={translationSettingsError}
                 onReload={() => { void updateTranslationSettings(() => bridge.listTranslationProviders()); }}
               />

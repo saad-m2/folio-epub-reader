@@ -7,10 +7,11 @@ import {
   type AndroidFontRecord,
   type AndroidLibraryBook,
   type AndroidOpenSessionResponse,
+  type AndroidPeerLiveStatus,
   type LeafAndroidBridge,
   type Settings,
-  type TranslationProvider,
   type TranslationProvidersSnapshot,
+  type TranslationServiceId,
 } from "./bridge/android-bridge";
 import {
   DEFAULT_ANDROID_APPEARANCE,
@@ -24,7 +25,11 @@ import {
   type NormalizedReaderSettings,
 } from "./reader-layout";
 import { AndroidAppearancePanel } from "./AndroidAppearancePanel";
-import { AndroidTranslationProviderSelect, AndroidTranslationResult } from "./AndroidTranslationPanel";
+import {
+  AndroidTranslationProviderSelect,
+  AndroidTranslationResult,
+  firstAvailableCloudProvider,
+} from "./AndroidTranslationPanel";
 import { useReaderTranslation } from "./use-reader-translation";
 import { appearanceColors } from "../../../src/renderer/appearance";
 
@@ -68,7 +73,12 @@ export interface AndroidReaderViewProps {
   fontProvider?: ReaderFontProvider;
   translationSnapshot: TranslationProvidersSnapshot | null;
   onTranslationSnapshot: (snapshot: TranslationProvidersSnapshot) => void;
-  onChooseTranslationProvider: (provider: TranslationProvider) => Promise<boolean>;
+  onChooseTranslationProvider: (provider: TranslationServiceId) => Promise<boolean>;
+  remoteLiveStatus?: AndroidPeerLiveStatus | null;
+  remoteBusy?: boolean;
+  onRefreshRemoteStatus?: () => Promise<void>;
+  onLoadRemoteOllama?: () => Promise<void>;
+  onUnloadRemoteOllama?: () => Promise<void>;
 }
 
 const SAVE_DEBOUNCE_MS = 500;
@@ -164,7 +174,16 @@ export function AndroidReaderView(props: AndroidReaderViewProps): JSX.Element {
     translationSnapshot,
     onTranslationSnapshot,
     onChooseTranslationProvider,
+    remoteLiveStatus = null,
+    remoteBusy = false,
+    onRefreshRemoteStatus,
+    onLoadRemoteOllama,
+    onUnloadRemoteOllama,
   } = props;
+  const fallbackCloudProvider = useMemo(
+    () => firstAvailableCloudProvider(translationSnapshot),
+    [translationSnapshot],
+  );
   const translation = useReaderTranslation(bridge, session.sessionId, translationSnapshot, onTranslationSnapshot);
   const { resultRef: translationResultRef, close: closeTranslation, clearSelection: clearTranslationSelection } = translation;
   const normalized = useMemo(() => normalizeReaderSettings(settings), [settings]);
@@ -260,6 +279,11 @@ export function AndroidReaderView(props: AndroidReaderViewProps): JSX.Element {
   useEffect(() => { sessionRef.current = session; }, [session]);
   useEffect(() => { settingsRef.current = localSettings; }, [localSettings]);
   useEffect(() => { activeSheetRef.current = activeSheet; }, [activeSheet]);
+  useEffect(() => {
+    if (activeSheet === "settings" && translationSnapshot?.current === "remote_ollama" && onRefreshRemoteStatus) {
+      void onRefreshRemoteStatus();
+    }
+  }, [activeSheet, translationSnapshot?.current, onRefreshRemoteStatus]);
   useEffect(() => { snapshotRef.current = snapshot; }, [snapshot]);
   useEffect(() => {
     const next = normalizeReaderSettings(settings);
@@ -822,6 +846,8 @@ export function AndroidReaderView(props: AndroidReaderViewProps): JSX.Element {
                 onClose={dismissTranslation}
                 onRetry={() => { void translation.translate(); }}
                 onCopy={translation.copy}
+                fallbackCloudProvider={fallbackCloudProvider}
+                onSwitchToCloud={(provider) => onChooseTranslationProvider(provider)}
               />
             </div>
           </div>
@@ -910,6 +936,10 @@ export function AndroidReaderView(props: AndroidReaderViewProps): JSX.Element {
                   closeTranslation();
                   return onChooseTranslationProvider(provider);
                 }}
+                remoteLiveStatus={remoteLiveStatus}
+                remoteBusy={remoteBusy}
+                onLoadRemoteOllama={onLoadRemoteOllama}
+                onUnloadRemoteOllama={onUnloadRemoteOllama}
               />
               <div className="reader-settings-group" role="group" aria-label="Reading mode">
                 <p className="reader-settings-label">Reading mode</p>
