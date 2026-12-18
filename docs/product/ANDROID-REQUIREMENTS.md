@@ -83,7 +83,7 @@ Preserve German-to-English selected-text translation and the desktop provider be
 
 **Local translation:** deferred, with room for smaller on-device models later. The initial Android app exposes only the implemented cloud services. Desktop Ollama remains supported. Future local work needs separate product/quality qualification and explicit model download/load and Translate actions.
 
-**Bluetooth transfer:** deferred until after the first Android release. The requested scope is settings, book progress and optional cloud-provider credentials over Bluetooth, without Wi-Fi sync or EPUB transfer. Device pairs (Windows/Android and/or Android/Android), manual versus automatic operation, conflict handling and credential-transfer consent still need agreement.
+**Cross-device sync and remote laptop translation:** superseded on 2026-12-18 (replacing the earlier Bluetooth-only transfer note) by [E08: Iroh peer-to-peer sync and remote laptop translation](epics/E08-iroh-sync-and-remote-translation.md), covering encrypted Iroh peer-to-peer sync of reading positions, settings, and opt-in cloud-provider credentials (still without transferring EPUBs), plus optional remote selected-text translation through the owner's paired Windows laptop running Ollama.
 
 The other [desktop MVP exclusions](PRODUCT.md#12-mvp-boundaries), such as bookmarks, highlights, notes, search, read-aloud and additional formats, are not brought into the initial Android release by desktop feature parity. Android's three approved book entry points are defined above independently of Windows file-association/import exclusions.
 
@@ -91,6 +91,6 @@ The other [desktop MVP exclusions](PRODUCT.md#12-mvp-boundaries), such as bookma
 
 - **Android frontend details:** refine mobile control placement, post-Share navigation and initial defaults for the optional reading conveniences as those stories are implemented.
 - **Personal updates:** decide manual APK updates versus an explicit in-app check/download flow before release.
-- **Future Bluetooth work:** device combinations, initiation, conflict handling and credential transfer remain deferred decisions, not blockers for the initial reader.
+- **Cross-device sync and remote Ollama (`E08`):** tracked separately in [E08: Iroh peer-to-peer sync and remote laptop translation](epics/E08-iroh-sync-and-remote-translation.md); not a blocker for the initial standalone reader release.
 
 The architecture proposal owns technical feasibility questions and evidence. Splitting these documents does not approve unresolved product choices or qualify an Android build.

@@ -26,7 +26,7 @@ Scope update, 2026-10-25: the owner removed Amazon Translate after the free-acco
 
 The [Android architecture proposal](../architecture/ANDROID-PROPOSAL.md) and [spike plan](../architecture/ANDROID-SPIKE.md) start with Capacitor/epub.js isolation and define the checks for alternatives. A [synthetic bridge diagnostic](../../android/candidate-a/README.md) is the first slice of the feasibility work. Host choice, reader reuse, archive handling and the test device matrix remain open. The first personal APK release requires all five cloud translation services. Google Play and public distribution are outside the current scope.
 
-Bluetooth-only transfer is requested for later, not for the initial release: settings, book progress and optional cloud-provider credentials, without transferring EPUBs or using Wi-Fi sync. Device combinations, initiation, conflicts and credential-transfer behavior need separate scope and feasibility work. On-device inference remains separately deferred.
+2026-12-18 sync and remote translation plan: supersedes the earlier deferred Bluetooth-only transfer request with [E08: Iroh peer-to-peer sync and remote laptop translation](epics/E08-iroh-sync-and-remote-translation.md), covering encrypted Windows/Android sync (reading positions, settings, and opt-in cloud credentials without transferring EPUBs) across local Wi-Fi, mobile networks, and port-443 campus relays, plus optional streaming remote laptop Ollama translation. On-device Android local inference remains separately deferred.
 
 ## Additional formats: scope needed
 
