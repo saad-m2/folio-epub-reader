@@ -491,7 +491,28 @@ export function LeafApp({ bridge, onRegisterBackHandler, readerAdapterFactory }:
   const [readerError, setReaderError] = useState<string | null>(null);
   const [remoteLiveStatus, setRemoteLiveStatus] = useState<AndroidPeerLiveStatus | null>(null);
   const [remoteBusy, setRemoteBusy] = useState(false);
+  const [remoteError, setRemoteError] = useState<string | null>(null);
   const isActivelyReading = Boolean(activeSession && activeBook);
+
+  const remoteOllamaErrorText = useCallback((code: string): string => {
+    switch (code) {
+      case "SERVICE_UNAVAILABLE":
+        return "Ollama isn't running on your laptop, or 'Host remote Ollama translation' is turned off in Windows Leaf Settings.";
+      case "MODEL_MISSING":
+        return "The supported translation model isn't installed in Ollama on your laptop.";
+      case "MODEL_OUT_OF_MEMORY":
+        return "Your laptop ran out of memory while loading the translation model.";
+      case "MODEL_TIMEOUT":
+      case "PEER_TIMEOUT":
+        return "Loading the model on your laptop timed out. Try again.";
+      case "PEER_OFFLINE":
+        return "Paired laptop is offline or asleep. Make sure Windows Leaf is open.";
+      case "MODEL_CANCELLED":
+        return "Model request was cancelled.";
+      default:
+        return "Couldn't update the translation model on your laptop. Check Ollama and try again.";
+    }
+  }, []);
 
   const handlePeerSyncCompleted = useCallback(async () => {
     const [libRes, setRes, trRes] = await Promise.all([
@@ -513,24 +534,36 @@ export function LeafApp({ bridge, onRegisterBackHandler, readerAdapterFactory }:
   const onLoadRemoteOllama = useCallback(async () => {
     if (typeof bridge.loadRemoteOllama !== "function" || remoteBusy) return;
     setRemoteBusy(true);
+    setRemoteError(null);
     try {
       const res = await bridge.loadRemoteOllama();
-      if (res.ok) setRemoteLiveStatus(res.value);
+      if (res.ok) {
+        setRemoteLiveStatus(res.value);
+      } else {
+        setRemoteError(remoteOllamaErrorText(res.error.code));
+        void refreshRemoteStatus();
+      }
     } finally {
       setRemoteBusy(false);
     }
-  }, [bridge, remoteBusy]);
+  }, [bridge, remoteBusy, remoteOllamaErrorText, refreshRemoteStatus]);
 
   const onUnloadRemoteOllama = useCallback(async () => {
     if (typeof bridge.unloadRemoteOllama !== "function" || remoteBusy) return;
     setRemoteBusy(true);
+    setRemoteError(null);
     try {
       const res = await bridge.unloadRemoteOllama();
-      if (res.ok) setRemoteLiveStatus(res.value);
+      if (res.ok) {
+        setRemoteLiveStatus(res.value);
+      } else {
+        setRemoteError(remoteOllamaErrorText(res.error.code));
+        void refreshRemoteStatus();
+      }
     } finally {
       setRemoteBusy(false);
     }
-  }, [bridge, remoteBusy]);
+  }, [bridge, remoteBusy, remoteOllamaErrorText, refreshRemoteStatus]);
 
   useEffect(() => {
     if (activeTab === "settings" || isActivelyReading) {
@@ -1665,6 +1698,7 @@ export function LeafApp({ bridge, onRegisterBackHandler, readerAdapterFactory }:
                 onChooseTranslationProvider={(provider) => updateTranslationSettings(() => bridge.chooseTranslationProvider(provider))}
                 remoteLiveStatus={remoteLiveStatus}
                 remoteBusy={remoteBusy}
+                remoteError={remoteError}
                 onRefreshRemoteStatus={refreshRemoteStatus}
                 onLoadRemoteOllama={onLoadRemoteOllama}
                 onUnloadRemoteOllama={onUnloadRemoteOllama}
@@ -1936,6 +1970,7 @@ export function LeafApp({ bridge, onRegisterBackHandler, readerAdapterFactory }:
                     onChoose={(provider) => updateTranslationSettings(() => bridge.chooseTranslationProvider(provider))}
                     remoteLiveStatus={remoteLiveStatus}
                     remoteBusy={remoteBusy}
+                    remoteError={remoteError}
                     onLoadRemoteOllama={onLoadRemoteOllama}
                     onUnloadRemoteOllama={onUnloadRemoteOllama}
                     error={translationSettingsError}

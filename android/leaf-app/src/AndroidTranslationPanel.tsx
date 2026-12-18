@@ -188,6 +188,7 @@ export interface AndroidTranslationPanelProps {
   onChoose: (provider: TranslationServiceId) => Promise<boolean>;
   remoteLiveStatus?: AndroidPeerLiveStatus | null;
   remoteBusy?: boolean;
+  remoteError?: string | null;
   onLoadRemoteOllama?: () => Promise<void>;
   onUnloadRemoteOllama?: () => Promise<void>;
   /** Load or bridge error supplied by the parent settings screen. */
@@ -206,10 +207,11 @@ export function AndroidTranslationProviderSelect(props: {
   onChoose: (provider: TranslationServiceId) => Promise<boolean>;
   remoteLiveStatus?: AndroidPeerLiveStatus | null;
   remoteBusy?: boolean;
+  remoteError?: string | null;
   onLoadRemoteOllama?: () => Promise<void>;
   onUnloadRemoteOllama?: () => Promise<void>;
 }): JSX.Element {
-  const { snapshot, onChoose, remoteLiveStatus = null, remoteBusy = false, onLoadRemoteOllama, onUnloadRemoteOllama } = props;
+  const { snapshot, onChoose, remoteLiveStatus = null, remoteBusy = false, remoteError = null, onLoadRemoteOllama, onUnloadRemoteOllama } = props;
   const baseId = safeIdPart(useId());
   const selectId = `android-translation-service-${baseId}`;
   const mounted = useRef(true);
@@ -293,10 +295,15 @@ export function AndroidTranslationProviderSelect(props: {
           <p className="android-translation-note">
             {remoteLiveStatus
               ? remoteOnline
-                ? `Laptop online (${remoteLiveStatus.pathType === "direct" ? "Direct" : "Relayed"}) · Model ${remoteLoaded ? "loaded" : "not loaded"}`
+                ? remoteLiveStatus.ollamaState === "unavailable"
+                  ? `Laptop online (${remoteLiveStatus.pathType === "direct" ? "Direct" : "Relayed"}) · Ollama isn't running on your laptop`
+                  : remoteLiveStatus.ollamaState === "missing"
+                    ? `Laptop online (${remoteLiveStatus.pathType === "direct" ? "Direct" : "Relayed"}) · Translation model not installed in Ollama`
+                    : `Laptop online (${remoteLiveStatus.pathType === "direct" ? "Direct" : "Relayed"}) · Model ${remoteLoaded ? "loaded" : "not loaded"}`
                 : "Laptop offline · Paired Laptop (Ollama) never falls back to cloud providers automatically."
               : "Paired Laptop (Ollama) uses your laptop's local model and never falls back to cloud providers automatically."}
           </p>
+          {remoteError ? <p className="android-translation-alert" role="alert">{remoteError}</p> : null}
           {onLoadRemoteOllama || onUnloadRemoteOllama ? (
             <div className="android-translation-actions">
               {onLoadRemoteOllama ? (
@@ -339,6 +346,7 @@ export function AndroidTranslationPanel(props: AndroidTranslationPanelProps): JS
     onChoose,
     remoteLiveStatus = null,
     remoteBusy = false,
+    remoteError = null,
     onLoadRemoteOllama,
     onUnloadRemoteOllama,
     error = null,
@@ -494,6 +502,7 @@ export function AndroidTranslationPanel(props: AndroidTranslationPanelProps): JS
         onChoose={onChoose}
         remoteLiveStatus={remoteLiveStatus}
         remoteBusy={remoteBusy}
+        remoteError={remoteError}
         onLoadRemoteOllama={onLoadRemoteOllama}
         onUnloadRemoteOllama={onUnloadRemoteOllama}
       />

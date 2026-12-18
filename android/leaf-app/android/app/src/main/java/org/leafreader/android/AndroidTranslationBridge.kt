@@ -616,6 +616,7 @@ class AndroidTranslationBridge(
         put("librarySyncCapable", snap.librarySyncCapable)
         put("credentialSyncCapable", snap.credentialSyncCapable)
         put("remoteOllamaCapable", snap.remoteOllamaCapable)
+        put("remoteAnkiCapable", snap.remoteAnkiCapable)
         snap.ollamaState?.let { put("ollamaState", it) }
         snap.ollamaReason?.let { put("ollamaReason", it) }
         snap.ollamaPinOwner?.let { put("ollamaPinOwner", it) }

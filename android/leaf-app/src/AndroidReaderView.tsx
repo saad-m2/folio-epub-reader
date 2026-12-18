@@ -77,6 +77,7 @@ export interface AndroidReaderViewProps {
   onChooseTranslationProvider: (provider: TranslationServiceId) => Promise<boolean>;
   remoteLiveStatus?: AndroidPeerLiveStatus | null;
   remoteBusy?: boolean;
+  remoteError?: string | null;
   onRefreshRemoteStatus?: () => Promise<void>;
   onLoadRemoteOllama?: () => Promise<void>;
   onUnloadRemoteOllama?: () => Promise<void>;
@@ -177,6 +178,7 @@ export function AndroidReaderView(props: AndroidReaderViewProps): JSX.Element {
     onChooseTranslationProvider,
     remoteLiveStatus = null,
     remoteBusy = false,
+    remoteError = null,
     onRefreshRemoteStatus,
     onLoadRemoteOllama,
     onUnloadRemoteOllama,
@@ -1085,6 +1087,7 @@ export function AndroidReaderView(props: AndroidReaderViewProps): JSX.Element {
                 }}
                 remoteLiveStatus={remoteLiveStatus}
                 remoteBusy={remoteBusy}
+                remoteError={remoteError}
                 onLoadRemoteOllama={onLoadRemoteOllama}
                 onUnloadRemoteOllama={onUnloadRemoteOllama}
               />
