@@ -279,10 +279,39 @@ describe("Android Remote Ollama streaming translation UX", () => {
     expect(container.textContent).not.toContain("PROVISIONAL_WIPED_ON_HIDE");
   });
 
-  it("renders explicit Load on Laptop / Unload on Laptop controls when Paired Laptop (Ollama) is selected", async () => {
+  it("renders Load on Laptop when unloaded and only Unload on Laptop once loaded", async () => {
     const loadSpy = vi.fn(async () => {});
     const unloadSpy = vi.fn(async () => {});
     const snapshot = makeSnapshot("remote_ollama");
+
+    await act(async () =>
+      root.render(
+        React.createElement(AndroidTranslationProviderSelect, {
+          snapshot,
+          onChoose: vi.fn(async () => true),
+          remoteLiveStatus: {
+            online: true,
+            pathType: "direct",
+            librarySyncCapable: true,
+            credentialSyncCapable: false,
+            remoteOllamaCapable: true,
+            ollamaState: "unloaded",
+          },
+          onLoadRemoteOllama: loadSpy,
+          onUnloadRemoteOllama: unloadSpy,
+        }),
+      ),
+    );
+
+    expect(container.textContent).toContain("Laptop online (Direct) · Model not loaded");
+    const loadBtn = Array.from(container.querySelectorAll<HTMLButtonElement>("button"))
+      .find((b) => b.textContent === "Load on Laptop");
+    const hiddenUnloadBtn = Array.from(container.querySelectorAll<HTMLButtonElement>("button"))
+      .find((b) => b.textContent === "Unload on Laptop");
+    expect(loadBtn).toBeTruthy();
+    expect(hiddenUnloadBtn).toBeUndefined();
+    await act(async () => loadBtn!.click());
+    expect(loadSpy).toHaveBeenCalledOnce();
 
     await act(async () =>
       root.render(
@@ -304,13 +333,13 @@ describe("Android Remote Ollama streaming translation UX", () => {
     );
 
     expect(container.textContent).toContain("Laptop online (Direct) · Model loaded");
-    const loadBtn = Array.from(container.querySelectorAll<HTMLButtonElement>("button"))
-      .find((b) => b.textContent === "Load on Laptop")!;
+    const hiddenLoadBtn = Array.from(container.querySelectorAll<HTMLButtonElement>("button"))
+      .find((b) => b.textContent === "Load on Laptop");
     const unloadBtn = Array.from(container.querySelectorAll<HTMLButtonElement>("button"))
-      .find((b) => b.textContent === "Unload on Laptop")!;
-    await act(async () => loadBtn.click());
-    await act(async () => unloadBtn.click());
-    expect(loadSpy).toHaveBeenCalledOnce();
+      .find((b) => b.textContent === "Unload on Laptop");
+    expect(hiddenLoadBtn).toBeUndefined();
+    expect(unloadBtn).toBeTruthy();
+    await act(async () => unloadBtn!.click());
     expect(unloadSpy).toHaveBeenCalledOnce();
   });
 });

@@ -304,26 +304,26 @@ export function AndroidTranslationProviderSelect(props: {
               : "Paired Laptop (Ollama) uses your laptop's local model and never falls back to cloud providers automatically."}
           </p>
           {remoteError ? <p className="android-translation-alert" role="alert">{remoteError}</p> : null}
-          {onLoadRemoteOllama || onUnloadRemoteOllama ? (
+          {(!remoteLoaded && onLoadRemoteOllama) || (remoteLoaded && onUnloadRemoteOllama) ? (
             <div className="android-translation-actions">
-              {onLoadRemoteOllama ? (
+              {!remoteLoaded && onLoadRemoteOllama ? (
                 <button
                   type="button"
                   className="btn-secondary"
                   disabled={busy || remoteBusy || !remoteAvailable}
                   onClick={() => { void onLoadRemoteOllama(); }}
                 >
-                  {remoteBusy ? "Working…" : "Load on Laptop"}
+                  {remoteBusy ? "Loading…" : "Load on Laptop"}
                 </button>
               ) : null}
-              {onUnloadRemoteOllama && remoteLoaded ? (
+              {remoteLoaded && onUnloadRemoteOllama ? (
                 <button
                   type="button"
-                  className="btn-ghost"
+                  className="btn-secondary"
                   disabled={busy || remoteBusy}
                   onClick={() => { void onUnloadRemoteOllama(); }}
                 >
-                  Unload on Laptop
+                  {remoteBusy ? "Unloading…" : "Unload on Laptop"}
                 </button>
               ) : null}
             </div>
