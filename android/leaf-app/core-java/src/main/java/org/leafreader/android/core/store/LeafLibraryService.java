@@ -343,7 +343,10 @@ public final class LeafLibraryService {
                             normalizedCoverKey,
                             replacement.addedAtEpochMs(),
                             replacement.lastOpenedAtEpochMs(),
-                            replacement.updatedAtEpochMs());
+                            replacement.updatedAtEpochMs(),
+                            replacement.positionUpdatedAtEpochMs(),
+                            replacement.positionUpdatedBy(),
+                            replacement.positionSyncInitialized());
                 }
                 UriBindingRecord binding = new UriBindingRecord(
                         bookId,
@@ -504,11 +507,24 @@ public final class LeafLibraryService {
             String locatorJson,
             double progress,
             long nowMs) {
+        return saveLocator(sessionId, bookId, locatorJson, progress, nowMs, null);
+    }
+
+    public BridgeResult<LibraryBookRecord> saveLocator(
+            String sessionId,
+            String bookId,
+            String locatorJson,
+            double progress,
+            long nowMs,
+            String localDeviceId) {
         synchronized (lock) {
             String cid = newCorrelationId();
             try {
                 requireUuid(sessionId, "sessionId");
                 requireUuid(bookId, "bookId");
+                if (localDeviceId != null) {
+                    requireUuid(localDeviceId, "localDeviceId");
+                }
                 if (Double.isNaN(progress) || progress < 0.0 || progress > 1.0) {
                     return BridgeResult.error(SafeErrorCode.INVALID_REQUEST, cid);
                 }
@@ -534,7 +550,7 @@ public final class LeafLibraryService {
                     return BridgeResult.error(SafeErrorCode.UNAUTHORIZED, cid);
                 }
 
-                LibraryBookRecord updated = book.withLocatorAndProgress(normalizedLocator, progress, nowMs);
+                LibraryBookRecord updated = book.withLocatorAndProgress(normalizedLocator, progress, nowMs, localDeviceId);
                 LeafStoreBackend.Transaction tx = store.beginTransaction();
                 try {
                     ReaderSession active = sessionsById.get(sessionId);
@@ -552,7 +568,8 @@ public final class LeafLibraryService {
                         tx.rollback();
                         return BridgeResult.error(SafeErrorCode.UNAUTHORIZED, cid);
                     }
-                    tx.putBook(current.withLocatorAndProgress(normalizedLocator, progress, nowMs));
+                    updated = current.withLocatorAndProgress(normalizedLocator, progress, nowMs, localDeviceId);
+                    tx.putBook(updated);
                     tx.commit();
                 } catch (RuntimeException e) {
                     safeRollback(tx);
@@ -562,6 +579,108 @@ public final class LeafLibraryService {
             } catch (IllegalArgumentException e) {
                 return BridgeResult.error(SafeErrorCode.INVALID_REQUEST, cid);
             }
+        }
+    }
+
+    /**
+     * Session-independent synced position update for E08 peer sync.
+     * Validates locator bounds and progress without invalidating active reader sessions.
+     */
+    public BridgeResult<LibraryBookRecord> applySyncedLocator(
+            String bookId,
+            String locatorJson,
+            double progress,
+            long positionUpdatedAtMs,
+            String positionUpdatedBy,
+            long remoteLastOpenedAtMs,
+            long nowMs) {
+        synchronized (lock) {
+            String cid = newCorrelationId();
+            try {
+                requireUuid(bookId, "bookId");
+                if (positionUpdatedBy != null) {
+                    requireUuid(positionUpdatedBy, "positionUpdatedBy");
+                }
+                if (Double.isNaN(progress) || progress < 0.0 || progress > 1.0) {
+                    return BridgeResult.error(SafeErrorCode.INVALID_REQUEST, cid);
+                }
+                if (positionUpdatedAtMs < 0L || remoteLastOpenedAtMs < 0L || nowMs < 0L) {
+                    return BridgeResult.error(SafeErrorCode.INVALID_REQUEST, cid);
+                }
+                String normalizedLocator = normalizeNullableBoundedJson(locatorJson, "locatorJson");
+                LibraryBookRecord existing = store.getBook(bookId);
+                if (existing == null) {
+                    return BridgeResult.error(SafeErrorCode.NOT_FOUND, cid);
+                }
+                LeafStoreBackend.Transaction tx = store.beginTransaction();
+                LibraryBookRecord updated;
+                try {
+                    LibraryBookRecord current = store.getBook(bookId);
+                    if (current == null) {
+                        tx.rollback();
+                        return BridgeResult.error(SafeErrorCode.NOT_FOUND, cid);
+                    }
+                    updated = current.withSyncedPosition(
+                            normalizedLocator,
+                            progress,
+                            positionUpdatedAtMs,
+                            positionUpdatedBy,
+                            remoteLastOpenedAtMs,
+                            nowMs);
+                    tx.putBook(updated);
+                    tx.commit();
+                } catch (RuntimeException e) {
+                    safeRollback(tx);
+                    throw e;
+                }
+                return BridgeResult.ok(updated, cid);
+            } catch (IllegalArgumentException e) {
+                return BridgeResult.error(SafeErrorCode.INVALID_REQUEST, cid);
+            }
+        }
+    }
+
+    public BridgeResult<LibraryBookRecord> markPositionKeepFresh(
+            String bookId,
+            String localDeviceId,
+            long nowMs) {
+        synchronized (lock) {
+            String cid = newCorrelationId();
+            try {
+                requireUuid(bookId, "bookId");
+                requireUuid(localDeviceId, "localDeviceId");
+                if (nowMs < 0L) {
+                    return BridgeResult.error(SafeErrorCode.INVALID_REQUEST, cid);
+                }
+                LibraryBookRecord existing = store.getBook(bookId);
+                if (existing == null) {
+                    return BridgeResult.error(SafeErrorCode.NOT_FOUND, cid);
+                }
+                LeafStoreBackend.Transaction tx = store.beginTransaction();
+                LibraryBookRecord updated;
+                try {
+                    LibraryBookRecord current = store.getBook(bookId);
+                    if (current == null) {
+                        tx.rollback();
+                        return BridgeResult.error(SafeErrorCode.NOT_FOUND, cid);
+                    }
+                    updated = current.withPositionKeepFresh(localDeviceId, nowMs);
+                    tx.putBook(updated);
+                    tx.commit();
+                } catch (RuntimeException e) {
+                    safeRollback(tx);
+                    throw e;
+                }
+                return BridgeResult.ok(updated, cid);
+            } catch (IllegalArgumentException e) {
+                return BridgeResult.error(SafeErrorCode.INVALID_REQUEST, cid);
+            }
+        }
+    }
+
+    public BridgeResult<List<LibraryBookRecord>> listBooks() {
+        synchronized (lock) {
+            return BridgeResult.ok(store.listBooksOrderedByLastOpened(), newCorrelationId());
         }
     }
 
@@ -745,6 +864,16 @@ public final class LeafLibraryService {
             String pageLayout,
             String appearanceJson,
             long nowMs) {
+        return saveSettings(mode, pageLayout, appearanceJson, nowMs, null, null);
+    }
+
+    public BridgeResult<AppSettingsRecord> saveSettings(
+            String mode,
+            String pageLayout,
+            String appearanceJson,
+            long nowMs,
+            String updatedBy,
+            String preferredFontFamily) {
         synchronized (lock) {
             String cid = newCorrelationId();
             try {
@@ -757,7 +886,18 @@ public final class LeafLibraryService {
                 if (nowMs < 0L) {
                     return BridgeResult.error(SafeErrorCode.INVALID_REQUEST, cid);
                 }
-                AppSettingsRecord record = new AppSettingsRecord(mode, pageLayout, normalizedAppearance, nowMs);
+                String normalizedUpdatedBy = normalizeOptional(updatedBy);
+                if (normalizedUpdatedBy != null) {
+                    requireUuid(normalizedUpdatedBy, "updatedBy");
+                }
+                String normalizedPrefFont = normalizeOptional(preferredFontFamily);
+                AppSettingsRecord record = new AppSettingsRecord(
+                        mode,
+                        pageLayout,
+                        normalizedAppearance,
+                        nowMs,
+                        normalizedUpdatedBy,
+                        normalizedPrefFont);
                 LeafStoreBackend.Transaction tx = store.beginTransaction();
                 try {
                     tx.putSettings(record);

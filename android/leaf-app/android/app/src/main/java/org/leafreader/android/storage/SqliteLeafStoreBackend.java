@@ -45,7 +45,7 @@ public final class SqliteLeafStoreBackend implements LeafStoreBackend {
             initBindingsHelper.setWriteAheadLoggingEnabled(false);
             SQLiteDatabase initBindingsDb = initBindingsHelper.getWritableDatabase();
             configureDatabase(initBindingsDb);
-            verifySchemaVersion(initBindingsDb);
+            verifySchemaVersion(initBindingsDb, LeafDatabaseMigrations.BINDINGS_SCHEMA_VERSION);
             initBindingsDb.close();
         } finally {
             initBindingsHelper.close();
@@ -54,7 +54,7 @@ public final class SqliteLeafStoreBackend implements LeafStoreBackend {
         this.mainHelper.setWriteAheadLoggingEnabled(false);
         this.libraryDb = mainHelper.getWritableDatabase();
         configureDatabase(this.libraryDb);
-        verifySchemaVersion(this.libraryDb);
+        verifySchemaVersion(this.libraryDb, LeafDatabaseMigrations.MAIN_SCHEMA_VERSION);
         // Attach the backup-excluded bindings DB onto the main SQLite connection so a single
         // SQLite transaction atomically commits or rolls back both files via master journal.
         String escapedPath = bindingsFile.getAbsolutePath().replace("'", "''");
@@ -75,10 +75,10 @@ public final class SqliteLeafStoreBackend implements LeafStoreBackend {
         }
     }
 
-    private static void verifySchemaVersion(SQLiteDatabase db) {
+    private static void verifySchemaVersion(SQLiteDatabase db, int expectedVersion) {
         int version = LeafDatabaseMigrations.currentVersion(db);
-        if (version != LeafDatabaseMigrations.SCHEMA_VERSION) {
-            throw new IllegalStateException("Unexpected schema version: " + version);
+        if (version != expectedVersion) {
+            throw new IllegalStateException("Unexpected schema version: " + version + " (expected " + expectedVersion + ")");
         }
     }
 
@@ -199,7 +199,9 @@ public final class SqliteLeafStoreBackend implements LeafStoreBackend {
                 String pageLayout = c.getString(c.getColumnIndexOrThrow("page_layout"));
                 String appearanceJson = getNullableString(c, "appearance_json");
                 long updatedAt = c.getLong(c.getColumnIndexOrThrow("updated_at_epoch_ms"));
-                return new AppSettingsRecord(mode, pageLayout, appearanceJson, updatedAt);
+                String updatedBy = getNullableString(c, "updated_by");
+                String preferredFontFamily = getNullableString(c, "preferred_font_family");
+                return new AppSettingsRecord(mode, pageLayout, appearanceJson, updatedAt, updatedBy, preferredFontFamily);
             } finally {
                 c.close();
             }
@@ -285,6 +287,9 @@ public final class SqliteLeafStoreBackend implements LeafStoreBackend {
         long addedAt = c.getLong(c.getColumnIndexOrThrow("added_at_epoch_ms"));
         long lastOpenedAt = c.getLong(c.getColumnIndexOrThrow("last_opened_at_epoch_ms"));
         long updatedAt = c.getLong(c.getColumnIndexOrThrow("updated_at_epoch_ms"));
+        long posUpdatedAt = c.getLong(c.getColumnIndexOrThrow("position_updated_at_epoch_ms"));
+        String posUpdatedBy = getNullableString(c, "position_updated_by");
+        boolean posSyncInit = c.getInt(c.getColumnIndexOrThrow("position_sync_initialized")) != 0;
         BookAvailability availability = BookAvailability.valueOf(availabilityRaw);
         return new LibraryBookRecord(
                 bookId,
@@ -301,7 +306,10 @@ public final class SqliteLeafStoreBackend implements LeafStoreBackend {
                 coverKey,
                 addedAt,
                 lastOpenedAt,
-                updatedAt);
+                updatedAt,
+                posUpdatedAt,
+                posUpdatedBy,
+                posSyncInit);
     }
 
     private static UriBindingRecord readBinding(Cursor c) {
@@ -386,6 +394,13 @@ public final class SqliteLeafStoreBackend implements LeafStoreBackend {
                 v.put("added_at_epoch_ms", Long.valueOf(record.addedAtEpochMs()));
                 v.put("last_opened_at_epoch_ms", Long.valueOf(record.lastOpenedAtEpochMs()));
                 v.put("updated_at_epoch_ms", Long.valueOf(record.updatedAtEpochMs()));
+                v.put("position_updated_at_epoch_ms", Long.valueOf(record.positionUpdatedAtEpochMs()));
+                if (record.positionUpdatedBy() == null) {
+                    v.putNull("position_updated_by");
+                } else {
+                    v.put("position_updated_by", record.positionUpdatedBy());
+                }
+                v.put("position_sync_initialized", record.positionSyncInitialized() ? Integer.valueOf(1) : Integer.valueOf(0));
                 libraryDb.insertOrThrow(T_BOOKS, null, v);
             }
         }
@@ -441,6 +456,16 @@ public final class SqliteLeafStoreBackend implements LeafStoreBackend {
                     v.put("appearance_json", record.appearanceJson());
                 }
                 v.put("updated_at_epoch_ms", Long.valueOf(record.updatedAtEpochMs()));
+                if (record.updatedBy() == null) {
+                    v.putNull("updated_by");
+                } else {
+                    v.put("updated_by", record.updatedBy());
+                }
+                if (record.preferredFontFamily() == null) {
+                    v.putNull("preferred_font_family");
+                } else {
+                    v.put("preferred_font_family", record.preferredFontFamily());
+                }
                 libraryDb.insertOrThrow(T_SETTINGS, null, v);
             }
         }
@@ -508,7 +533,7 @@ public final class SqliteLeafStoreBackend implements LeafStoreBackend {
 
     private static final class MainDbHelper extends SQLiteOpenHelper {
         MainDbHelper(Context context) {
-            super(context, MAIN_DB_NAME, null, LeafDatabaseMigrations.SCHEMA_VERSION);
+            super(context, MAIN_DB_NAME, null, LeafDatabaseMigrations.MAIN_SCHEMA_VERSION);
         }
 
         @Override
@@ -585,14 +610,35 @@ public final class SqliteLeafStoreBackend implements LeafStoreBackend {
                                             + "installed_at_epoch_ms INTEGER NOT NULL"
                                             + ")");
                         }
+                    },
+                    new LeafDatabaseMigrations.Migration() {
+                        @Override
+                        public int version() {
+                            return 2;
+                        }
+
+                        @Override
+                        public void apply(SQLiteDatabase database) {
+                            database.execSQL("ALTER TABLE library_books ADD COLUMN position_updated_at_epoch_ms INTEGER NOT NULL DEFAULT 0");
+                            database.execSQL("ALTER TABLE library_books ADD COLUMN position_updated_by TEXT NULL");
+                            database.execSQL("ALTER TABLE library_books ADD COLUMN position_sync_initialized INTEGER NOT NULL DEFAULT 0");
+                            database.execSQL(
+                                    "UPDATE library_books "
+                                            + "SET position_updated_at_epoch_ms = last_opened_at_epoch_ms, "
+                                            + "position_updated_by = NULL, "
+                                            + "position_sync_initialized = 1 "
+                                            + "WHERE locator_json IS NOT NULL");
+                            database.execSQL("ALTER TABLE app_settings ADD COLUMN updated_by TEXT NULL");
+                            database.execSQL("ALTER TABLE app_settings ADD COLUMN preferred_font_family TEXT NULL");
+                        }
                     }
-            }, nowMs);
+            }, LeafDatabaseMigrations.MAIN_SCHEMA_VERSION, nowMs);
         }
     }
 
     private static final class BindingsDbHelper extends SQLiteOpenHelper {
         BindingsDbHelper(Context context, String absolutePath) {
-            super(context, absolutePath, null, LeafDatabaseMigrations.SCHEMA_VERSION);
+            super(context, absolutePath, null, LeafDatabaseMigrations.BINDINGS_SCHEMA_VERSION);
         }
 
         @Override

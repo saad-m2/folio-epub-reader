@@ -9,7 +9,8 @@ public enum CredentialPurpose {
     APPLICATION_ID("application-id"),
     ACCESS_KEY_ID("access-key-id"),
     ACCOUNT_REGION("account-region"),
-    ACCOUNT_PAYLOAD("account-payload");
+    ACCOUNT_PAYLOAD("account-payload"),
+    PEER_IDENTITY("peer-identity");
 
     private final String wireName;
 

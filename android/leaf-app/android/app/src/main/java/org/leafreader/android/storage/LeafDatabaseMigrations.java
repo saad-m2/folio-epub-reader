@@ -14,6 +14,8 @@ import java.util.Objects;
 public final class LeafDatabaseMigrations {
 
     public static final int SCHEMA_VERSION = 1;
+    public static final int MAIN_SCHEMA_VERSION = 2;
+    public static final int BINDINGS_SCHEMA_VERSION = 1;
 
     private LeafDatabaseMigrations() {
     }
@@ -48,6 +50,10 @@ public final class LeafDatabaseMigrations {
     }
 
     public static void applyMigrations(SQLiteDatabase db, Migration[] migrations, long nowMs) {
+        applyMigrations(db, migrations, SCHEMA_VERSION, nowMs);
+    }
+
+    public static void applyMigrations(SQLiteDatabase db, Migration[] migrations, int targetSchemaVersion, long nowMs) {
         Objects.requireNonNull(db, "db");
         Objects.requireNonNull(migrations, "migrations");
         if (nowMs < 0L) {
@@ -74,10 +80,10 @@ public final class LeafDatabaseMigrations {
                     new Object[] { Integer.valueOf(version), Long.valueOf(nowMs) });
             current = version;
         }
-        if (current != SCHEMA_VERSION) {
+        if (current != targetSchemaVersion) {
             throw new IllegalStateException(String.format(Locale.US,
                     "Schema version mismatch after migration: current=%d target=%d",
-                    Integer.valueOf(current), Integer.valueOf(SCHEMA_VERSION)));
+                    Integer.valueOf(current), Integer.valueOf(targetSchemaVersion)));
         }
     }
 }

@@ -60,3 +60,7 @@ if ($LASTEXITCODE -ne 0) {
 if ($LASTEXITCODE -ne 0) {
     throw "PeerProtocolConformanceTest failed with exit code $LASTEXITCODE"
 }
+& $java -cp $out org.leafreader.android.core.PeerStorageCoreTest
+if ($LASTEXITCODE -ne 0) {
+    throw "PeerStorageCoreTest failed with exit code $LASTEXITCODE"
+}

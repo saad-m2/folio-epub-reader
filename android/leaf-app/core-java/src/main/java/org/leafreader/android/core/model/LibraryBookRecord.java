@@ -1,6 +1,7 @@
 package org.leafreader.android.core.model;
 
 import java.util.Objects;
+import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
 /**
@@ -13,6 +14,8 @@ public final class LibraryBookRecord {
     private static final Pattern UUID_PATTERN = Pattern.compile(
             "^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$");
     private static final Pattern SHA256_PATTERN = Pattern.compile("^[0-9a-f]{64}$");
+    private static final Pattern HREF_JSON_PATTERN = Pattern.compile("\"href\"\\s*:\\s*\"([^\"]+)\"");
+    private static final double MEANINGFUL_PROGRESS_DELTA = 0.001;
 
     private final String bookId;
     private final String title;
@@ -29,6 +32,9 @@ public final class LibraryBookRecord {
     private final long addedAtEpochMs;
     private final long lastOpenedAtEpochMs;
     private final long updatedAtEpochMs;
+    private final long positionUpdatedAtEpochMs;
+    private final String positionUpdatedBy;
+    private final boolean positionSyncInitialized;
 
     public LibraryBookRecord(
             String bookId,
@@ -46,6 +52,46 @@ public final class LibraryBookRecord {
             long addedAtEpochMs,
             long lastOpenedAtEpochMs,
             long updatedAtEpochMs) {
+        this(
+                bookId,
+                title,
+                author,
+                packageIdHint,
+                contentSha256,
+                byteLength,
+                progress,
+                availability,
+                accessGeneration,
+                locatorJson,
+                coverMime,
+                coverKey,
+                addedAtEpochMs,
+                lastOpenedAtEpochMs,
+                updatedAtEpochMs,
+                0L,
+                null,
+                false);
+    }
+
+    public LibraryBookRecord(
+            String bookId,
+            String title,
+            String author,
+            String packageIdHint,
+            String contentSha256,
+            long byteLength,
+            double progress,
+            BookAvailability availability,
+            int accessGeneration,
+            String locatorJson,
+            String coverMime,
+            String coverKey,
+            long addedAtEpochMs,
+            long lastOpenedAtEpochMs,
+            long updatedAtEpochMs,
+            long positionUpdatedAtEpochMs,
+            String positionUpdatedBy,
+            boolean positionSyncInitialized) {
         this.bookId = requireUuid(bookId, "bookId");
         this.title = requireBoundedText(title, "title", 500);
         this.author = requireBoundedText(author, "author", 500);
@@ -79,6 +125,13 @@ public final class LibraryBookRecord {
             throw new IllegalArgumentException("updatedAtEpochMs must be >= 0");
         }
         this.updatedAtEpochMs = updatedAtEpochMs;
+        if (positionUpdatedAtEpochMs < 0L) {
+            throw new IllegalArgumentException("positionUpdatedAtEpochMs must be >= 0");
+        }
+        this.positionUpdatedAtEpochMs = positionUpdatedAtEpochMs;
+        String normalizedPosBy = normalizeNullable(positionUpdatedBy);
+        this.positionUpdatedBy = normalizedPosBy == null ? null : requireUuid(normalizedPosBy, "positionUpdatedBy");
+        this.positionSyncInitialized = positionSyncInitialized;
     }
 
     public String bookId() {
@@ -141,28 +194,77 @@ public final class LibraryBookRecord {
         return updatedAtEpochMs;
     }
 
+    public long positionUpdatedAtEpochMs() {
+        return positionUpdatedAtEpochMs;
+    }
+
+    public String positionUpdatedBy() {
+        return positionUpdatedBy;
+    }
+
+    public boolean positionSyncInitialized() {
+        return positionSyncInitialized;
+    }
+
     public LibraryBookRecord withAvailability(BookAvailability newAvailability, long nowMs) {
         return new LibraryBookRecord(bookId, title, author, packageIdHint, contentSha256, byteLength,
                 progress, newAvailability, accessGeneration, locatorJson, coverMime, coverKey,
-                addedAtEpochMs, lastOpenedAtEpochMs, nowMs);
+                addedAtEpochMs, lastOpenedAtEpochMs, nowMs,
+                positionUpdatedAtEpochMs, positionUpdatedBy, positionSyncInitialized);
     }
 
     public LibraryBookRecord withLocatorAndProgress(String newLocatorJson, double newProgress, long nowMs) {
+        return withLocatorAndProgress(newLocatorJson, newProgress, nowMs, positionUpdatedBy);
+    }
+
+    public LibraryBookRecord withLocatorAndProgress(
+            String newLocatorJson,
+            double newProgress,
+            long nowMs,
+            String localDeviceId) {
+        boolean meaningful = isMeaningfulPositionChange(this.locatorJson, this.progress, newLocatorJson, newProgress);
+        long nextPosUpdatedAt = meaningful ? nowMs : this.positionUpdatedAtEpochMs;
+        String nextPosUpdatedBy = meaningful ? localDeviceId : this.positionUpdatedBy;
+        boolean nextSyncInit = meaningful || this.positionSyncInitialized;
         return new LibraryBookRecord(bookId, title, author, packageIdHint, contentSha256, byteLength,
                 newProgress, availability, accessGeneration, newLocatorJson, coverMime, coverKey,
-                addedAtEpochMs, lastOpenedAtEpochMs, nowMs);
+                addedAtEpochMs, lastOpenedAtEpochMs, nowMs,
+                nextPosUpdatedAt, nextPosUpdatedBy, nextSyncInit);
+    }
+
+    public LibraryBookRecord withSyncedPosition(
+            String newLocatorJson,
+            double newProgress,
+            long syncedPositionUpdatedAtMs,
+            String syncedPositionUpdatedBy,
+            long remoteLastOpenedAtMs,
+            long nowMs) {
+        long mergedLastOpened = Math.max(this.lastOpenedAtEpochMs, Math.max(0L, remoteLastOpenedAtMs));
+        return new LibraryBookRecord(bookId, title, author, packageIdHint, contentSha256, byteLength,
+                newProgress, availability, accessGeneration, newLocatorJson, coverMime, coverKey,
+                addedAtEpochMs, mergedLastOpened, nowMs,
+                syncedPositionUpdatedAtMs, syncedPositionUpdatedBy, true);
+    }
+
+    public LibraryBookRecord withPositionKeepFresh(String localDeviceId, long nowMs) {
+        return new LibraryBookRecord(bookId, title, author, packageIdHint, contentSha256, byteLength,
+                0.0, availability, accessGeneration, null, coverMime, coverKey,
+                addedAtEpochMs, lastOpenedAtEpochMs, nowMs,
+                nowMs, localDeviceId, true);
     }
 
     public LibraryBookRecord withLastOpened(long nowMs) {
         return new LibraryBookRecord(bookId, title, author, packageIdHint, contentSha256, byteLength,
                 progress, availability, accessGeneration, locatorJson, coverMime, coverKey,
-                addedAtEpochMs, nowMs, nowMs);
+                addedAtEpochMs, Math.max(lastOpenedAtEpochMs, nowMs), nowMs,
+                positionUpdatedAtEpochMs, positionUpdatedBy, positionSyncInitialized);
     }
 
     public LibraryBookRecord withRelinkedBindingPreservedProgress(int newAccessGeneration, long nowMs) {
         return new LibraryBookRecord(bookId, title, author, packageIdHint, contentSha256, byteLength,
                 progress, BookAvailability.READABLE, newAccessGeneration, locatorJson, coverMime, coverKey,
-                addedAtEpochMs, lastOpenedAtEpochMs, nowMs);
+                addedAtEpochMs, lastOpenedAtEpochMs, nowMs,
+                positionUpdatedAtEpochMs, positionUpdatedBy, positionSyncInitialized);
     }
 
     public LibraryBookRecord withReplacement(
@@ -175,9 +277,37 @@ public final class LibraryBookRecord {
             double preservedProgress,
             int newAccessGeneration,
             long nowMs) {
+        boolean explicitReset = preservedLocatorJson == null;
+        long nextPosUpdatedAt = explicitReset ? nowMs : positionUpdatedAtEpochMs;
+        boolean nextSyncInit = explicitReset || positionSyncInitialized;
         return new LibraryBookRecord(bookId, newTitle, newAuthor, newPackageIdHint, newSha256,
                 newByteLength, preservedProgress, BookAvailability.READABLE, newAccessGeneration,
-                preservedLocatorJson, coverMime, coverKey, addedAtEpochMs, lastOpenedAtEpochMs, nowMs);
+                preservedLocatorJson, coverMime, coverKey, addedAtEpochMs, lastOpenedAtEpochMs, nowMs,
+                nextPosUpdatedAt, positionUpdatedBy, nextSyncInit);
+    }
+
+    public static boolean isMeaningfulPositionChange(
+            String oldLocatorJson,
+            double oldProgress,
+            String newLocatorJson,
+            double newProgress) {
+        if (oldLocatorJson == null && newLocatorJson == null) {
+            return Math.abs(newProgress - oldProgress) > MEANINGFUL_PROGRESS_DELTA;
+        }
+        if (oldLocatorJson == null || newLocatorJson == null) {
+            return true;
+        }
+        String oldHref = extractHref(oldLocatorJson);
+        String newHref = extractHref(newLocatorJson);
+        if (!Objects.equals(oldHref, newHref)) {
+            return true;
+        }
+        return Math.abs(newProgress - oldProgress) > MEANINGFUL_PROGRESS_DELTA;
+    }
+
+    private static String extractHref(String locatorJson) {
+        Matcher m = HREF_JSON_PATTERN.matcher(locatorJson);
+        return m.find() ? m.group(1) : null;
     }
 
     @Override
@@ -198,6 +328,8 @@ public final class LibraryBookRecord {
                 + ", addedAtEpochMs=" + addedAtEpochMs
                 + ", lastOpenedAtEpochMs=" + lastOpenedAtEpochMs
                 + ", updatedAtEpochMs=" + updatedAtEpochMs
+                + ", positionUpdatedAtEpochMs=" + positionUpdatedAtEpochMs
+                + ", positionSyncInitialized=" + positionSyncInitialized
                 + "}";
     }
 
