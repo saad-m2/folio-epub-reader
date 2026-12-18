@@ -13,19 +13,24 @@ function Resolve-LeafSpikeRoot {
   return (Join-Path $env:LOCALAPPDATA 'LeafAndroidSpike')
 }
 
-function Resolve-Aapt2 {
-  param([string]$SdkRoot)
-  $cmd = Get-Command aapt2 -ErrorAction SilentlyContinue
-  if ($cmd) { return $cmd.Source }
+function Resolve-BuildTool {
+  param([string]$SdkRoot, [string]$ToolName)
   $buildTools = Join-Path $SdkRoot 'build-tools'
   if (Test-Path -LiteralPath $buildTools) {
     $candidate = Get-ChildItem -LiteralPath $buildTools -Directory | Sort-Object Name -Descending |
-      ForEach-Object { Join-Path $_.FullName 'aapt2.exe' } |
+      ForEach-Object { Join-Path $_.FullName $ToolName } |
       Where-Object { Test-Path -LiteralPath $_ } |
       Select-Object -First 1
     if ($candidate) { return $candidate }
   }
-  throw 'aapt2 not found. Install Android build-tools or add aapt2 to PATH.'
+  throw "$ToolName not found in Android SDK build-tools under $SdkRoot."
+}
+
+function Resolve-Aapt2 {
+  param([string]$SdkRoot)
+  $cmd = Get-Command aapt2 -ErrorAction SilentlyContinue
+  if ($cmd) { return $cmd.Source }
+  return Resolve-BuildTool -SdkRoot $SdkRoot -ToolName 'aapt2.exe'
 }
 
 $appRoot = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..')).Path
@@ -122,6 +127,33 @@ foreach ($pattern in $forbiddenManifestPatterns) {
     throw "Manifest contains forbidden permission/reference: $pattern"
   }
 }
+
+# Exact uses-permission allowlist (prevents transitive AAR manifest merges from adding network/multicast/camera/storage permissions)
+$allowedPermissions = @(
+  'android.permission.INTERNET',
+  'android.permission.REQUEST_INSTALL_PACKAGES',
+  'org.leafreader.android.DYNAMIC_RECEIVER_NOT_EXPORTED_PERMISSION'
+)
+$declaredPermissions = & $aapt2 dump permissions $apk | ForEach-Object {
+  if ($_ -match "uses-permission: name='([^']+)'") { $Matches[1] }
+} | Sort-Object -Unique
+foreach ($perm in $declaredPermissions) {
+  if ($allowedPermissions -notcontains $perm) {
+    throw "APK manifest contains non-allowlisted uses-permission: $perm"
+  }
+}
+
+# Verify 16 KB (0x4000) ELF PT_LOAD alignment on every native .so inside the APK
+Write-Host '==> Verifying 16 KB ELF alignment of native .so libraries'
+$repoRoot = (Resolve-Path -LiteralPath (Join-Path $appRoot '..\..')).Path
+$elfCheckScript = Join-Path $PSScriptRoot 'verify-apk-elf16k.cjs'
+& node $elfCheckScript $apk
+if ($LASTEXITCODE -ne 0) { throw "16 KB ELF alignment check failed with exit code $LASTEXITCODE" }
+
+$zipalign = Resolve-BuildTool -SdkRoot $sdkRoot -ToolName 'zipalign.exe'
+Write-Host '==> Verifying APK 16 KB page alignment (zipalign -c -P 16 -v 4)'
+& $zipalign -c -P 16 -v 4 $apk | Out-Null
+if ($LASTEXITCODE -ne 0) { throw "zipalign -c -P 16 -v 4 verification failed with exit code $LASTEXITCODE" }
 
 $packageLine = ($badging | Where-Object { $_ -match "package: name=" } | Select-Object -First 1)
 $sdkLine = ($badging | Where-Object { $_ -match 'sdkVersion:' } | Select-Object -First 1)

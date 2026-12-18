@@ -40,6 +40,12 @@ internal class AndroidTranslationStore(context: Context) : TranslationStateStore
                     is_current INTEGER NOT NULL DEFAULT 0
                 )
             """.trimIndent())
+            execSQL("""
+                CREATE TABLE IF NOT EXISTS service_selection (
+                    id INTEGER PRIMARY KEY CHECK (id = 1),
+                    selected_mode TEXT NOT NULL DEFAULT 'cloud'
+                )
+            """.trimIndent())
         }
     }
     private val db by database
@@ -66,6 +72,32 @@ internal class AndroidTranslationStore(context: Context) : TranslationStateStore
             )
         }
 
+    fun isRemoteOllamaSelected(): Boolean =
+        db.rawQuery("SELECT selected_mode FROM service_selection WHERE id = 1", null).use {
+            it.moveToFirst() && it.getString(0) == "remote_ollama"
+        }
+
+    fun setRemoteOllamaSelected(selected: Boolean) {
+        val mode = if (selected) "remote_ollama" else "cloud"
+        db.execSQL(
+            "INSERT INTO service_selection (id, selected_mode) VALUES (1, ?) ON CONFLICT(id) DO UPDATE SET selected_mode = excluded.selected_mode",
+            arrayOf(mode),
+        )
+    }
+
+    fun clearSelectedServiceToNone() {
+        db.beginTransaction()
+        try {
+            db.execSQL("UPDATE accounts SET is_current = 0 WHERE is_current = 1")
+            db.execSQL(
+                "INSERT INTO service_selection (id, selected_mode) VALUES (1, 'none') ON CONFLICT(id) DO UPDATE SET selected_mode = 'none'",
+            )
+            db.setTransactionSuccessful()
+        } finally {
+            db.endTransaction()
+        }
+    }
+
     override fun getCurrent(): CloudProvider? =
         db.rawQuery("SELECT provider FROM accounts WHERE is_current = 1", null).use {
             if (it.moveToFirst()) CloudProvider.fromWireId(it.getString(0)) else null
@@ -83,6 +115,9 @@ internal class AndroidTranslationStore(context: Context) : TranslationStateStore
             db.execSQL("UPDATE accounts SET is_current = 0 WHERE is_current = 1")
             if (provider != null) {
                 db.execSQL("UPDATE accounts SET is_current = 1 WHERE provider = ?", arrayOf(provider.wireId))
+                db.execSQL(
+                    "INSERT INTO service_selection (id, selected_mode) VALUES (1, 'cloud') ON CONFLICT(id) DO UPDATE SET selected_mode = 'cloud'",
+                )
             }
             db.setTransactionSuccessful()
         } finally {
@@ -107,12 +142,13 @@ internal class AndroidTranslationStore(context: Context) : TranslationStateStore
             val hadEnvelope = isConfigured(provider)
             var keys = keyResolver(provider)
             val binding = binding(provider)
-            if (!hadEnvelope && keys.resolveExisting(binding).status() == CredentialKeyLookup.Status.INVALIDATED) {
+            val keyStatus = keys.resolveExisting(binding).status()
+            if (keyStatus == CredentialKeyLookup.Status.INVALIDATED) {
                 deleteKey(provider)
                 keys = keyResolver(provider)
             }
             val cipher = CredentialCipher(keys)
-            val sealed = if (hadEnvelope) {
+            val sealed = if (hadEnvelope && keyStatus != CredentialKeyLookup.Status.INVALIDATED) {
                 cipher.seal(binding, payload)
             } else {
                 cipher.sealInitialRecord(binding, payload) { Decision.ALLOW_NO_PRIOR_ENVELOPES }
@@ -176,6 +212,11 @@ internal class AndroidTranslationStore(context: Context) : TranslationStateStore
     fun credentials(provider: CloudProvider): ProviderCredentials {
         val envelope = account(provider).envelope ?: throw CloudTranslationFailure(CloudFailureCode.NOT_CONFIGURED)
         return storedCredentials(provider, envelope) ?: throw CloudTranslationFailure(CloudFailureCode.STORAGE)
+    }
+
+    fun tryCredentials(provider: CloudProvider): ProviderCredentials? {
+        val envelope = account(provider).envelope ?: return null
+        return storedCredentials(provider, envelope)
     }
 
     private fun storedCredentials(provider: CloudProvider, envelope: ByteArray): ProviderCredentials? {

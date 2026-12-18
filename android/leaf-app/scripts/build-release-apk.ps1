@@ -96,8 +96,8 @@ $alignedApk = Join-Path $releaseDir "app-release-aligned.apk"
 $signedApk = Join-Path $OutputDir $apkFileName
 $sumsFile = Join-Path $OutputDir 'SHA256SUMS.txt'
 
-Write-Host '==> Aligning release APK'
-& $zipalign -p -f 4 $unsignedApk $alignedApk
+Write-Host '==> Aligning release APK (16 KB page alignment)'
+& $zipalign -p -P 16 -f 4 $unsignedApk $alignedApk
 if ($LASTEXITCODE -ne 0) { throw "zipalign failed with exit code $LASTEXITCODE" }
 
 $passFile = Join-Path $env:TEMP ("leaf-sign-" + [Guid]::NewGuid().ToString('N') + '.tmp')
@@ -184,5 +184,29 @@ foreach ($pattern in $forbiddenManifestPatterns) {
     throw "Manifest contains forbidden permission/reference: $pattern"
   }
 }
+
+# Exact uses-permission allowlist
+$allowedPermissions = @(
+  'android.permission.INTERNET',
+  'android.permission.REQUEST_INSTALL_PACKAGES',
+  'org.leafreader.android.DYNAMIC_RECEIVER_NOT_EXPORTED_PERMISSION'
+)
+$declaredPermissions = & $aapt2 dump permissions $signedApk | ForEach-Object {
+  if ($_ -match "uses-permission: name='([^']+)'") { $Matches[1] }
+} | Sort-Object -Unique
+foreach ($perm in $declaredPermissions) {
+  if ($allowedPermissions -notcontains $perm) {
+    throw "Release APK manifest contains non-allowlisted uses-permission: $perm"
+  }
+}
+
+Write-Host '==> Verifying 16 KB ELF alignment and arm64-v8a-only release ABIs'
+$elfCheckScript = Join-Path $PSScriptRoot 'verify-apk-elf16k.cjs'
+& node $elfCheckScript $signedApk --release-arm64-only
+if ($LASTEXITCODE -ne 0) { throw "Release 16 KB ELF alignment check failed with exit code $LASTEXITCODE" }
+
+Write-Host '==> Verifying signed release APK 16 KB zipalign'
+& $zipalign -c -P 16 -v 4 $signedApk | Out-Null
+if ($LASTEXITCODE -ne 0) { throw "zipalign -c -P 16 -v 4 failed on release APK with exit code $LASTEXITCODE" }
 
 Write-Host '==> Release APK verification passed'

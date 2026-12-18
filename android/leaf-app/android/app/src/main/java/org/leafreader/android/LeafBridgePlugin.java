@@ -70,6 +70,8 @@ import org.leafreader.android.core.revalidation.SourceProbeSignal;
 import org.leafreader.android.core.revalidation.SourceRevalidationCoordinator;
 import org.leafreader.android.core.revalidation.ValidatedEpubSupplier;
 import org.leafreader.android.core.store.LeafLibraryService;
+import org.leafreader.android.peer.AndroidPeerBridgeFacade;
+import org.leafreader.android.peer.AndroidPeerClient;
 import org.leafreader.android.storage.AndroidCoverStore;
 import org.leafreader.android.storage.AndroidFontHttpsDownloader;
 import org.leafreader.android.storage.AndroidFontStore;
@@ -122,6 +124,8 @@ public class LeafBridgePlugin extends Plugin {
     private FontCatalogManager fontCatalogManager;
     private ExecutorService ioExecutor;
     private AndroidTranslationBridge translation;
+    private AndroidPeerClient peerClient;
+    private AndroidPeerBridgeFacade peerFacade;
     private AndroidAppUpdater appUpdater;
 
     @Override
@@ -136,7 +140,20 @@ public class LeafBridgePlugin extends Plugin {
             ioExecutor = Executors.newSingleThreadExecutor();
             libraryService.reconcileRestoredRecords(System.currentTimeMillis());
             LeafLibraryService sessionOwner = libraryService;
-            translation = new AndroidTranslationBridge(getContext(), id -> sessionOwner.getActiveSession(id).ok());
+            translation = new AndroidTranslationBridge(
+                    getContext(),
+                    id -> sessionOwner.getActiveSession(id).ok(),
+                    (sessionId, requestId, delta) -> {
+                        JSObject data = new JSObject();
+                        data.put("sessionId", sessionId);
+                        data.put("requestId", requestId);
+                        data.put("delta", delta);
+                        notifyListeners("remoteTranslationDelta", data, false);
+                        return kotlin.Unit.INSTANCE;
+                    });
+            peerClient = new AndroidPeerClient(getContext(), libraryService, fontCatalogManager, translation);
+            translation.attachPeerClient(peerClient);
+            peerFacade = new AndroidPeerBridgeFacade(peerClient);
             appUpdater = new AndroidAppUpdater(getContext());
         }
     }
@@ -144,6 +161,9 @@ public class LeafBridgePlugin extends Plugin {
     @Override
     protected void handleOnResume() {
         translation.resume();
+        if (peerClient != null) {
+            peerClient.onResume();
+        }
         if (appUpdater != null) {
             appUpdater.onResume();
         }
@@ -153,6 +173,9 @@ public class LeafBridgePlugin extends Plugin {
     @Override
     protected void handleOnPause() {
         translation.pause();
+        if (peerClient != null) {
+            peerClient.onPause();
+        }
         super.handleOnPause();
     }
 
@@ -160,6 +183,9 @@ public class LeafBridgePlugin extends Plugin {
     protected void handleOnDestroy() {
         setReaderSelectionMenuSuppressed(false);
         translation.destroy();
+        if (peerClient != null) {
+            peerClient.onDestroy();
+        }
         if (appUpdater != null) {
             appUpdater.destroy();
         }
@@ -249,8 +275,220 @@ public class LeafBridgePlugin extends Plugin {
 
     @PluginMethod
     public void chooseTranslationProvider(PluginCall call) {
-        String provider = translationProviderRequest(call);
-        if (provider != null) translation.choose(call, provider);
+        if (!authorize(call) || !rejectUnknownKeys(call, new String[] { "provider" })) return;
+        Object candidate = call.getData().opt("provider");
+        if (candidate instanceof String && switch ((String) candidate) {
+            case "microsoft", "zpk", "lara", "traduck", "deepl", "remote_ollama" -> true;
+            default -> false;
+        }) {
+            translation.choose(call, (String) candidate);
+            return;
+        }
+        resolveInvalidRequest(call);
+    }
+
+    @PluginMethod
+    public void loadRemoteOllama(PluginCall call) {
+        if (!authorize(call) || !requireEmptyRequest(call)) return;
+        translation.loadRemoteOllama(call);
+    }
+
+    @PluginMethod
+    public void unloadRemoteOllama(PluginCall call) {
+        if (!authorize(call) || !requireEmptyRequest(call)) return;
+        translation.unloadRemoteOllama(call);
+    }
+
+    @PluginMethod
+    public void getPeerStatus(PluginCall call) {
+        if (!authorize(call) || !requireEmptyRequest(call)) return;
+        if (peerFacade == null) {
+            resolveServiceUnavailable(call);
+            return;
+        }
+        resolveOk(call, peerFacade.getStatusJson());
+    }
+
+    @PluginMethod
+    public void updatePeerSettings(PluginCall call) {
+        if (!authorize(call) || !rejectUnknownKeys(call, new String[] {
+                "librarySyncEnabled", "credentialSyncEnabled", "customRelayUrl", "deviceName" })) return;
+        if (peerFacade == null) {
+            resolveServiceUnavailable(call);
+            return;
+        }
+        Boolean libSync = call.getData().has("librarySyncEnabled") ? call.getBoolean("librarySyncEnabled") : null;
+        Boolean credSync = call.getData().has("credentialSyncEnabled") ? call.getBoolean("credentialSyncEnabled") : null;
+        boolean hasRelay = call.getData().has("customRelayUrl");
+        boolean clearRelay = hasRelay && (call.getData().isNull("customRelayUrl") || call.getString("customRelayUrl", "").isBlank());
+        String customRelay = (hasRelay && !clearRelay) ? call.getString("customRelayUrl") : null;
+        String deviceName = call.getData().has("deviceName") && !call.getData().isNull("deviceName")
+                ? call.getString("deviceName") : null;
+        peerFacade.updateSettings(call, libSync, credSync, customRelay, clearRelay, deviceName);
+    }
+
+    @PluginMethod
+    public void startPeerPairing(PluginCall call) {
+        if (!authorize(call) || !rejectUnknownKeys(call, new String[] { "ticket" })) return;
+        if (peerFacade == null) {
+            resolveServiceUnavailable(call);
+            return;
+        }
+        String ticket = call.getString("ticket");
+        if (ticket == null || ticket.isBlank() || ticket.length() > 420) {
+            resolveInvalidRequest(call);
+            return;
+        }
+        peerFacade.startPairing(call, ticket);
+    }
+
+    @PluginMethod
+    public void confirmPeerPairing(PluginCall call) {
+        if (!authorize(call) || !rejectUnknownKeys(call, new String[] { "accepted" })) return;
+        if (peerFacade == null) {
+            resolveServiceUnavailable(call);
+            return;
+        }
+        Boolean accepted = call.getBoolean("accepted");
+        if (accepted == null) {
+            resolveInvalidRequest(call);
+            return;
+        }
+        peerFacade.confirmPairing(call, accepted.booleanValue());
+    }
+
+    @PluginMethod
+    public void cancelPeerPairing(PluginCall call) {
+        if (!authorize(call) || !requireEmptyRequest(call)) return;
+        if (peerFacade == null) {
+            resolveServiceUnavailable(call);
+            return;
+        }
+        peerFacade.cancelPairing(call);
+    }
+
+    @PluginMethod
+    public void unpairPeer(PluginCall call) {
+        if (!authorize(call) || !rejectUnknownKeys(call, new String[] { "endpointId" })) return;
+        if (peerFacade == null) {
+            resolveServiceUnavailable(call);
+            return;
+        }
+        String endpointId = call.getString("endpointId");
+        if (endpointId == null || !endpointId.matches("^[0-9a-f]{64}$")) {
+            resolveInvalidRequest(call);
+            return;
+        }
+        peerFacade.unpairPeer(call, endpointId);
+    }
+
+    @PluginMethod
+    public void resetPeerIdentity(PluginCall call) {
+        if (!authorize(call) || !requireEmptyRequest(call)) return;
+        if (peerFacade == null) {
+            resolveServiceUnavailable(call);
+            return;
+        }
+        peerFacade.resetIdentity(call);
+    }
+
+    @PluginMethod
+    public void queryPeerLiveStatus(PluginCall call) {
+        if (!authorize(call) || !rejectUnknownKeys(call, new String[] { "endpointId" })) return;
+        if (peerFacade == null) {
+            resolveServiceUnavailable(call);
+            return;
+        }
+        String endpointId = call.getString("endpointId");
+        if (endpointId != null && !endpointId.matches("^[0-9a-f]{64}$")) {
+            resolveInvalidRequest(call);
+            return;
+        }
+        peerFacade.queryLiveStatus(call, endpointId);
+    }
+
+    @PluginMethod
+    public void syncPeerNow(PluginCall call) {
+        if (!authorize(call) || !rejectUnknownKeys(call, new String[] { "endpointId", "allowClockSkewOverride" })) return;
+        if (peerFacade == null) {
+            resolveServiceUnavailable(call);
+            return;
+        }
+        String endpointId = call.getString("endpointId");
+        if (endpointId != null && !endpointId.matches("^[0-9a-f]{64}$")) {
+            resolveInvalidRequest(call);
+            return;
+        }
+        boolean allowOverride = Boolean.TRUE.equals(call.getBoolean("allowClockSkewOverride", false));
+        peerFacade.syncNow(call, endpointId, allowOverride);
+    }
+
+    @PluginMethod
+    public void resolvePeerFreshImport(PluginCall call) {
+        if (!authorize(call) || !rejectUnknownKeys(call, new String[] { "bookId", "applyRemote" })) return;
+        if (peerFacade == null) {
+            resolveServiceUnavailable(call);
+            return;
+        }
+        String bookId = requireUuidField(call, "bookId");
+        if (bookId == null) return;
+        Boolean applyRemote = call.getBoolean("applyRemote");
+        if (applyRemote == null) {
+            resolveInvalidRequest(call);
+            return;
+        }
+        peerFacade.resolveFreshImport(call, bookId, applyRemote.booleanValue());
+    }
+
+    @PluginMethod
+    public void resolvePeerLegacyConflict(PluginCall call) {
+        if (!authorize(call) || !rejectUnknownKeys(call, new String[] { "bookId", "choice" })) return;
+        if (peerFacade == null) {
+            resolveServiceUnavailable(call);
+            return;
+        }
+        String bookId = requireUuidField(call, "bookId");
+        if (bookId == null) return;
+        String choice = call.getString("choice");
+        if (!"local".equals(choice) && !"remote".equals(choice)) {
+            resolveInvalidRequest(call);
+            return;
+        }
+        peerFacade.resolveLegacyConflict(call, bookId, choice);
+    }
+
+    @PluginMethod
+    public void resolvePeerEditionCandidate(PluginCall call) {
+        if (!authorize(call) || !rejectUnknownKeys(call, new String[] { "bookId", "apply" })) return;
+        if (peerFacade == null) {
+            resolveServiceUnavailable(call);
+            return;
+        }
+        String bookId = requireUuidField(call, "bookId");
+        if (bookId == null) return;
+        Boolean apply = call.getBoolean("apply");
+        if (apply == null) {
+            resolveInvalidRequest(call);
+            return;
+        }
+        peerFacade.resolveEditionCandidate(call, bookId, apply.booleanValue());
+    }
+
+    @PluginMethod
+    public void resolvePeerActiveSessionUpdate(PluginCall call) {
+        if (!authorize(call) || !rejectUnknownKeys(call, new String[] { "bookId", "jumpToRemote" })) return;
+        if (peerFacade == null) {
+            resolveServiceUnavailable(call);
+            return;
+        }
+        String bookId = requireUuidField(call, "bookId");
+        if (bookId == null) return;
+        Boolean jumpToRemote = call.getBoolean("jumpToRemote");
+        if (jumpToRemote == null) {
+            resolveInvalidRequest(call);
+            return;
+        }
+        peerFacade.resolveActiveSessionUpdate(call, bookId, jumpToRemote.booleanValue());
     }
 
     @PluginMethod
@@ -853,12 +1091,14 @@ public class LeafBridgePlugin extends Plugin {
             return;
         }
         try {
+            String localDeviceId = peerClient != null ? peerClient.getDeviceId() : null;
             BridgeResult<LibraryBookRecord> result = service.saveLocator(
                     sessionId,
                     bookId,
                     locatorJson,
                     progress,
-                    System.currentTimeMillis());
+                    System.currentTimeMillis(),
+                    localDeviceId);
             if (!result.ok()) {
                 resolveBridgeError(call, result);
                 return;
@@ -1031,11 +1271,21 @@ public class LeafBridgePlugin extends Plugin {
             }
         }
         try {
+            String localDeviceId = peerClient != null ? peerClient.getDeviceId() : null;
+            String preferredFont = existing.preferredFontFamily();
+            if (call.getData().has("appearance") && !call.getData().isNull("appearance")) {
+                JSObject appObj = call.getObject("appearance");
+                if (appObj != null && appObj.has("fontFamily") && !appObj.isNull("fontFamily")) {
+                    preferredFont = appObj.getString("fontFamily");
+                }
+            }
             BridgeResult<AppSettingsRecord> result = service.saveSettings(
                     mode,
                     pageLayout,
                     appearanceJson,
-                    System.currentTimeMillis());
+                    System.currentTimeMillis(),
+                    localDeviceId,
+                    preferredFont);
             if (!result.ok()) {
                 resolveBridgeError(call, result);
                 return;
@@ -2601,14 +2851,14 @@ public class LeafBridgePlugin extends Plugin {
         }
     }
 
-    static void resolveOk(PluginCall call, Object value) {
+    public static void resolveOk(PluginCall call, Object value) {
         JSObject out = new JSObject();
         out.put("ok", true);
         out.put("value", value);
         call.resolve(out);
     }
 
-    static void resolveError(PluginCall call, SafeErrorCode code) {
+    public static void resolveError(PluginCall call, SafeErrorCode code) {
         JSObject err = new JSObject();
         err.put("code", code.name());
         err.put("correlationId", UUID.randomUUID().toString());
