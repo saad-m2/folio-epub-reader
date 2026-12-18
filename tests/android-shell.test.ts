@@ -1440,8 +1440,23 @@ describe("Android shell (A09)", () => {
     expect(banner).not.toBeNull();
     expect(text(banner)).toContain("Leaf 0.1.4-alpha is ready");
 
-    // Settings shows App updates panel with version badge, summary, and Install update button.
+    // Settings groups sections into Reading, Translation, Sync, and App tabs.
     await act(async () => { (container.querySelector('button[data-nav="settings"]') as HTMLButtonElement).click(); });
+    expect(container.querySelector('#settings-tab-reading')?.getAttribute("aria-selected")).toBe("true");
+    expect(container.textContent).toContain("Appearance & fonts");
+    expect(container.textContent).not.toContain("App updates");
+
+    // Switching to Translation and Sync shows only their grouped content.
+    await act(async () => { (container.querySelector('#settings-tab-translation') as HTMLButtonElement).click(); });
+    expect(container.textContent).toContain("Cloud translation");
+    expect(container.textContent).not.toContain("Connected Devices");
+
+    await act(async () => { (container.querySelector('#settings-tab-sync') as HTMLButtonElement).click(); });
+    expect(container.textContent).toContain("Connected Devices");
+    expect(container.textContent).not.toContain("Cloud translation");
+
+    // App tab shows App updates panel with version badge, summary, and Install update button.
+    await act(async () => { (container.querySelector('#settings-tab-app') as HTMLButtonElement).click(); });
     expect(container.textContent).toContain("App updates");
     expect(container.textContent).toContain("Version 0.1.3-alpha");
     expect(container.textContent).toContain("Faster page turning and cleaner chrome.");
