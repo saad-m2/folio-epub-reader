@@ -573,3 +573,41 @@ select {
   margin: 0 0 6px;
   overflow-wrap: anywhere;
 }
+.form-row code,
+.card p code {
+  display: inline;
+  padding: 2px 6px;
+  margin: 0;
+  border-radius: 4px;
+}
+.peer-conflict-group {
+  margin-top: 20px;
+  padding-top: 16px;
+  border-top: 1px solid var(--line);
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+.peer-conflict-group h4 {
+  margin: 0;
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--text);
+}
+.peer-conflict-item {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.peer-conflict-item + .peer-conflict-item {
+  padding-top: 12px;
+  border-top: 1px solid var(--line);
+}
+.peer-conflict-item p {
+  margin: 0;
+}
+.peer-conflict-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}

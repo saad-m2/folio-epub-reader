@@ -928,6 +928,13 @@ code {
 }
 
 /* Settings */
+.settings-panel,
+.settings-connected-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+
 .settings-panel {
   margin-bottom: 20px;
 }
@@ -941,6 +948,17 @@ code {
 
 .panel-heading {
   margin-bottom: 16px;
+}
+
+.settings-panel > .panel-heading,
+.settings-connected-panel > .panel-heading,
+.android-translation-panel > .panel-heading {
+  margin-bottom: 0;
+}
+
+.settings-panel > .panel-note,
+.settings-connected-panel > .panel-note {
+  margin-top: 0;
 }
 
 .panel-title {
@@ -998,7 +1016,10 @@ code {
 }
 
 .diagnostics-body {
-  margin-top: 8px;
+  margin-top: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
 }
 
 .status-grid {
@@ -1029,7 +1050,7 @@ code {
 }
 
 .diagnostics-actions {
-  margin-top: 16px;
+  margin-top: 0;
   display: flex;
   gap: 14px;
   align-items: flex-start;
@@ -1350,13 +1371,13 @@ code {
   white-space: nowrap;
 }
 .update-status-copy {
-  margin: 0 0 12px;
+  margin: 0;
   font-size: 14px;
   line-height: 1.5;
   color: var(--text);
 }
 .update-release-notes {
-  margin: 0 0 14px;
+  margin: 0;
 }
 .update-panel-actions {
   display: flex;
@@ -2070,7 +2091,7 @@ code {
 }
 .custom-color-picker .small,
 .android-appearance-panel .small {
-  margin: 0 0 10px;
+  margin: 0;
   color: var(--muted);
   font-size: 13px;
   line-height: 1.45;
@@ -2177,7 +2198,7 @@ code {
 .android-translation-panel {
   display: flex;
   flex-direction: column;
-  gap: 14px;
+  gap: 16px;
 }
 .android-translation-copy {
   margin: 0;
@@ -2198,16 +2219,32 @@ code {
 .android-translation-provider-list {
   display: flex;
   flex-direction: column;
-  gap: 12px;
+  gap: 14px;
 }
 .android-translation-provider {
   display: flex;
   flex-direction: column;
-  gap: 10px;
-  padding: 14px;
+  gap: 12px;
+  padding: 16px;
   border: 1px solid var(--line);
   border-radius: 12px;
   background: var(--panel-2);
+}
+.peer-item,
+.peer-conflict-item {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+.peer-item + .peer-item,
+.peer-conflict-item + .peer-conflict-item {
+  padding-top: 12px;
+  border-top: 1px solid var(--line);
+}
+.peer-item-meta {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
 }
 .android-translation-provider[data-state="credential-error"],
 .android-translation-provider[data-state="exhausted"] {
@@ -2261,7 +2298,7 @@ code {
 .android-translation-actions {
   display: flex;
   flex-wrap: wrap;
-  gap: 8px;
+  gap: 10px;
 }
 .android-translation-actions .btn-secondary,
 .android-translation-actions .btn-ghost,
@@ -2273,9 +2310,9 @@ code {
   display: flex;
   flex-direction: column;
   align-items: flex-start;
-  gap: 8px;
+  gap: 10px;
   margin: 0;
-  padding: 10px 12px;
+  padding: 12px 14px;
   border-radius: 10px;
   border: 1px solid rgba(231, 167, 152, 0.35);
   background: rgba(231, 167, 152, 0.1);
@@ -2325,7 +2362,7 @@ code {
 .android-translation-form-actions {
   display: flex;
   flex-wrap: wrap;
-  gap: 8px;
+  gap: 10px;
 }
 .android-translation-form-actions .btn-primary,
 .android-translation-form-actions .btn-secondary {
@@ -2373,6 +2410,13 @@ code {
 .reader-selection-toast {
   pointer-events: none;
 }
+.reader-sync-banner {
+  pointer-events: auto;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 8px;
+}
 .reader-floating-bottombar[data-chrome-visible="true"] + .reader-translation-action,
 .reader-floating-bottombar[data-chrome-visible="true"] + .reader-selection-toast {
   bottom: calc(96px + var(--safe-bottom));
@@ -2412,9 +2456,9 @@ code {
 }
 .anki-status-row {
   display: flex;
-  align-items: flex-start;
+  align-items: center;
   justify-content: space-between;
-  gap: 8px;
+  gap: 12px;
 }
 .anki-connection-note {
   margin: 0;
@@ -2476,10 +2520,10 @@ code {
 }
 .anki-section {
   border-top: 1px solid var(--line);
-  padding-top: 12px;
+  padding-top: 14px;
   display: flex;
   flex-direction: column;
-  gap: 8px;
+  gap: 10px;
 }
 .anki-section-head h4 {
   margin: 0;
@@ -2492,16 +2536,16 @@ code {
   padding: 0;
   display: flex;
   flex-direction: column;
-  gap: 8px;
+  gap: 10px;
 }
 .anki-card-item {
   border: 1px solid var(--line);
   border-radius: 10px;
-  padding: 10px 12px;
+  padding: 12px;
   background: rgba(255, 255, 255, 0.03);
   display: flex;
   flex-direction: column;
-  gap: 6px;
+  gap: 8px;
 }
 .anki-card-head {
   display: flex;
@@ -2547,7 +2591,12 @@ code {
 }
 .anki-card-actions {
   display: flex;
-  gap: 8px;
+  flex-wrap: wrap;
+  gap: 10px;
+}
+.anki-card-actions .btn-secondary {
+  min-height: 40px;
+  font-size: 13px;
 }
 .reader-translation-action p,
 .reader-selection-toast p {
@@ -2804,19 +2853,20 @@ code {
 }
 
 .settings-section-stack .settings-panel,
+.settings-section-stack .settings-connected-panel,
 .settings-section-stack .android-translation-panel {
   margin-bottom: 0;
 }
 
 .android-remote-ollama-controls {
-  margin-top: 10px;
-  padding: 12px 14px;
+  margin-top: 4px;
+  padding: 14px;
   border: 1px solid var(--line);
   border-radius: 10px;
   background: #1a1e1c;
   display: flex;
   flex-direction: column;
-  gap: 10px;
+  gap: 12px;
 }
 
 .settings-toggle-row {
@@ -2840,7 +2890,7 @@ code {
 }
 
 .settings-sas-code {
-  margin: 10px 0;
+  margin: 4px 0;
   padding: 10px 14px;
   border: 1px solid var(--line-soft);
   border-radius: 10px;
@@ -2861,10 +2911,10 @@ code {
 }
 
 .settings-disclosure-body {
-  margin-top: 12px;
+  margin-top: 0;
   display: flex;
   flex-direction: column;
-  gap: 10px;
+  gap: 12px;
 }
 
 @media (min-width: 640px) {

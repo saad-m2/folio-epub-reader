@@ -313,7 +313,7 @@ export function ConnectedDevicesSettings(): React.ReactElement {
           </Button>
         </div>
 
-        <div className="form-row" style={{ gap: 8, alignItems: "center", marginTop: 8 }}>
+        <div className="form-row" style={{ gap: 8, alignItems: "center" }}>
           <label className="small" htmlFor="peer-custom-relay">
             Custom relay URL (optional)
           </label>
@@ -455,14 +455,14 @@ export function ConnectedDevicesSettings(): React.ReactElement {
         )}
 
         {pendingSync.freshImportPrompts.length > 0 && (
-          <div style={{ marginTop: 16 }}>
+          <div className="peer-conflict-group">
             <h4>Saved progress from paired device</h4>
             {pendingSync.freshImportPrompts.map((item) => (
-              <div key={item.bookId} style={{ marginTop: 8 }}>
+              <div key={item.bookId} className="peer-conflict-item">
                 <p className="small">
                   Paired device has saved progress for <strong>{item.title}</strong> ({formatProgressPercent(item.remoteProgress)}).
                 </p>
-                <div style={{ display: "flex", gap: 8 }}>
+                <div className="peer-conflict-actions">
                   <Button
                     onClick={() => void window.readerApi.resolvePeerFreshImport(item.bookId, true).then(() => loadStatus(false))}
                   >
@@ -480,15 +480,15 @@ export function ConnectedDevicesSettings(): React.ReactElement {
         )}
 
         {pendingSync.legacyConflicts.length > 0 && (
-          <div style={{ marginTop: 16 }}>
+          <div className="peer-conflict-group">
             <h4>First-sync position differences</h4>
             {pendingSync.legacyConflicts.map((item) => (
-              <div key={item.bookId} style={{ marginTop: 8 }}>
+              <div key={item.bookId} className="peer-conflict-item">
                 <p className="small">
                   <strong>{item.title}</strong>: Laptop {formatProgressPercent(item.localProgress)} vs Phone{" "}
                   {formatProgressPercent(item.remoteProgress)}
                 </p>
-                <div style={{ display: "flex", gap: 8 }}>
+                <div className="peer-conflict-actions">
                   <Button
                     onClick={() => void window.readerApi.resolvePeerLegacyConflict(item.bookId, "local").then(() => loadStatus(false))}
                   >
@@ -506,14 +506,14 @@ export function ConnectedDevicesSettings(): React.ReactElement {
         )}
 
         {pendingSync.editionMatchCandidates.length > 0 && (
-          <div style={{ marginTop: 16 }}>
+          <div className="peer-conflict-group">
             <h4>Possible edition matches</h4>
             {pendingSync.editionMatchCandidates.map((item) => (
-              <div key={item.localBookId} style={{ marginTop: 8 }}>
+              <div key={item.localBookId} className="peer-conflict-item">
                 <p className="small">
                   <strong>{item.localTitle}</strong> ({formatProgressPercent(item.remoteProgress)} on paired device, different EPUB bytes).
                 </p>
-                <div style={{ display: "flex", gap: 8 }}>
+                <div className="peer-conflict-actions">
                   <Button
                     onClick={() => void window.readerApi.resolvePeerEditionCandidate(item.localBookId, true).then(() => loadStatus(false))}
                   >

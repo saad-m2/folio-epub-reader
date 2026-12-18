@@ -353,9 +353,9 @@ export function AnkiSettings(): React.ReactElement {
               style={{ width: "100%" }}
             />
           </div>
-          <details style={{ marginTop: 10 }}>
+          <details style={{ margin: "12px 0" }}>
             <summary className="small muted">Profile options</summary>
-            <div className="form-row" style={{ gap: 8, alignItems: "center", marginTop: 8 }}>
+            <div className="form-row" style={{ gap: 8, alignItems: "center", marginTop: 10 }}>
               <label className="small" htmlFor="anki-onboard-id">Profile ID</label>
               <input
                 id="anki-onboard-id"
@@ -378,7 +378,7 @@ export function AnkiSettings(): React.ReactElement {
               />
             </div>
           </details>
-          <div className="form-row" style={{ marginTop: 8 }}>
+          <div className="form-row">
             <label className="small" htmlFor="anki-onboard-samples">
               Share up to 4 example notes with Codex
             </label>

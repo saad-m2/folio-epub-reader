@@ -1001,7 +1001,7 @@ export function AndroidReaderView(props: AndroidReaderViewProps): JSX.Element {
             <p>{selectionCopyNotice}</p>
           </div>
         ) : syncBanner ? (
-          <div className="reader-selection-toast" role="status" aria-live="polite" data-testid="android-sync-banner">
+          <div className="reader-selection-toast reader-sync-banner" role="status" aria-live="polite" data-testid="android-sync-banner">
             <p>Newer position from paired laptop ({Math.round(syncBanner.overallProgress * 100)}%)</p>
             <div className="reader-selection-bar">
               <button

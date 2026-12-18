@@ -245,7 +245,7 @@ export function AndroidConnectedDevicesPanel(props: AndroidConnectedDevicesPanel
   const pending = status?.pendingSync;
 
   return (
-    <section className="panel" aria-labelledby={headingId} aria-busy={busy}>
+    <section className="panel settings-connected-panel" aria-labelledby={headingId} aria-busy={busy}>
       <div className="panel-heading">
         <h2 id={headingId} className="panel-title">Connected Devices</h2>
         <p className="panel-note">
@@ -269,21 +269,23 @@ export function AndroidConnectedDevicesPanel(props: AndroidConnectedDevicesPanel
       {error ? <p className="android-translation-alert" role="alert">{error}</p> : null}
 
       {peers.length > 0 ? (
-        <div className="android-translation-provider" style={{ marginBottom: 12 }}>
+        <div className="android-translation-provider">
           <div className="android-translation-provider-head">
             <h3 className="android-translation-provider-title">Paired laptop</h3>
             <span className="android-translation-badge">{liveStatusLabel(status?.liveStatus)}</span>
           </div>
           {peers.map((peer) => (
-            <div key={peer.endpointId} style={{ marginTop: 8 }}>
-              <p className="android-translation-note">
-                <strong>{peer.deviceName}</strong> ({shortEndpointId(peer.endpointId)})
-              </p>
-              {status?.liveStatus?.online ? (
+            <div key={peer.endpointId} className="peer-item">
+              <div className="peer-item-meta">
                 <p className="android-translation-note">
-                  Remote Anki: {status.liveStatus.remoteAnkiCapable ? "Ready" : "Off on laptop"}
+                  <strong>{peer.deviceName}</strong> ({shortEndpointId(peer.endpointId)})
                 </p>
-              ) : null}
+                {status?.liveStatus?.online ? (
+                  <p className="android-translation-note">
+                    Remote Anki: {status.liveStatus.remoteAnkiCapable ? "Ready" : "Off on laptop"}
+                  </p>
+                ) : null}
+              </div>
               <div className="android-translation-actions">
                 <button type="button" className="btn-primary" disabled={busy} onClick={() => void syncNow(false)}>
                   Sync now
@@ -300,7 +302,7 @@ export function AndroidConnectedDevicesPanel(props: AndroidConnectedDevicesPanel
         </div>
       ) : null}
 
-      <div className="android-translation-provider" style={{ marginBottom: 12 }}>
+      <div className="android-translation-provider">
         <div className="settings-disclosure-head">
           <h3 className="android-translation-provider-title">
             {peers.length > 0 ? "Pair another laptop" : "Pair laptop"}
@@ -336,9 +338,11 @@ export function AndroidConnectedDevicesPanel(props: AndroidConnectedDevicesPanel
         ) : pairing?.state === "connecting" ? (
           <div className="settings-disclosure-body">
             <p className="android-translation-note" role="status">Connecting to Desktop Leaf…</p>
-            <button type="button" className="btn-ghost" onClick={() => void cancelPairing()}>
-              Cancel
-            </button>
+            <div className="android-translation-actions">
+              <button type="button" className="btn-ghost" onClick={() => void cancelPairing()}>
+                Cancel
+              </button>
+            </div>
           </div>
         ) : peers.length === 0 || pairFormExpanded ? (
           <div className="settings-disclosure-body">
@@ -374,7 +378,7 @@ export function AndroidConnectedDevicesPanel(props: AndroidConnectedDevicesPanel
       </div>
 
       {settings ? (
-        <div className="android-translation-provider" style={{ marginBottom: 12 }}>
+        <div className="android-translation-provider">
           <h3 className="android-translation-provider-title">Sync preferences</h3>
           <label className="settings-toggle-row">
             <span>Enable library sync</span>
@@ -397,7 +401,7 @@ export function AndroidConnectedDevicesPanel(props: AndroidConnectedDevicesPanel
           <p className="android-translation-note">
             Credentials sync only when enabled on both paired devices. Turning this off or unpairing never deletes saved local credentials.
           </p>
-          <label className="android-translation-field" style={{ marginTop: 10 }}>
+          <label className="android-translation-field">
             <span>Device name</span>
             <input
               type="text"
@@ -407,7 +411,7 @@ export function AndroidConnectedDevicesPanel(props: AndroidConnectedDevicesPanel
               onChange={(e) => setDeviceNameDraft(e.target.value)}
             />
           </label>
-          <div className="settings-disclosure-head" style={{ marginTop: 10 }}>
+          <div className="settings-disclosure-head">
             <span className="android-translation-note">Advanced relay &amp; privacy details</span>
             <button
               type="button"
@@ -435,7 +439,7 @@ export function AndroidConnectedDevicesPanel(props: AndroidConnectedDevicesPanel
               </p>
             </div>
           ) : null}
-          <div className="android-translation-actions" style={{ marginTop: 10 }}>
+          <div className="android-translation-actions">
             <button
               type="button"
               className="btn-secondary"
@@ -465,10 +469,10 @@ export function AndroidConnectedDevicesPanel(props: AndroidConnectedDevicesPanel
       ) : null}
 
       {pending && pending.freshImportPrompts.length > 0 ? (
-        <div className="android-translation-provider" style={{ marginTop: 8 }}>
+        <div className="android-translation-provider">
           <h3 className="android-translation-provider-title">Saved progress from laptop</h3>
           {pending.freshImportPrompts.map((item) => (
-            <div key={item.bookId} style={{ marginTop: 8 }}>
+            <div key={item.bookId} className="peer-conflict-item">
               <p className="android-translation-note">
                 Paired device has saved progress for <strong>{item.title}</strong> ({pct(item.remoteProgress)}).
               </p>
@@ -504,10 +508,10 @@ export function AndroidConnectedDevicesPanel(props: AndroidConnectedDevicesPanel
       ) : null}
 
       {pending && pending.legacyConflicts.length > 0 ? (
-        <div className="android-translation-provider" style={{ marginTop: 8 }}>
+        <div className="android-translation-provider">
           <h3 className="android-translation-provider-title">First-sync position differences</h3>
           {pending.legacyConflicts.map((item) => (
-            <div key={item.bookId} style={{ marginTop: 8 }}>
+            <div key={item.bookId} className="peer-conflict-item">
               <p className="android-translation-note">
                 <strong>{item.title}</strong>: Phone {pct(item.localProgress)} vs Laptop {pct(item.remoteProgress)}
               </p>
@@ -543,10 +547,10 @@ export function AndroidConnectedDevicesPanel(props: AndroidConnectedDevicesPanel
       ) : null}
 
       {pending && pending.editionMatchCandidates.length > 0 ? (
-        <div className="android-translation-provider" style={{ marginTop: 8 }}>
+        <div className="android-translation-provider">
           <h3 className="android-translation-provider-title">Possible edition matches</h3>
           {pending.editionMatchCandidates.map((item) => (
-            <div key={item.localBookId} style={{ marginTop: 8 }}>
+            <div key={item.localBookId} className="peer-conflict-item">
               <p className="android-translation-note">
                 <strong>{item.localTitle}</strong> ({pct(item.remoteProgress)} on laptop, different EPUB bytes).
               </p>
