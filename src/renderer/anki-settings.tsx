@@ -1,6 +1,7 @@
-import React, { useCallback, useEffect, useState } from "react";
+import React, { useCallback, useEffect, useMemo, useState } from "react";
 import {
   ankiJobStatusLabel,
+  CODEX_REASONING_EFFORT_FALLBACKS,
   isActiveAnkiJob,
   type AnkiCardJob,
   type AnkiHealthView,
@@ -46,6 +47,7 @@ export function AnkiSettings(): React.ReactElement {
   // Settings drafts
   const [ankiUrlDraft, setAnkiUrlDraft] = useState("http://127.0.0.1:8765");
   const [codexModelDraft, setCodexModelDraft] = useState("");
+  const [codexReasoningDraft, setCodexReasoningDraft] = useState("");
   const [autoSyncDraft, setAutoSyncDraft] = useState(true);
 
   // Onboarding form
@@ -64,6 +66,7 @@ export function AnkiSettings(): React.ReactElement {
         if (syncDrafts) {
           setAnkiUrlDraft(result.value.config.ankiConnectUrl);
           setCodexModelDraft(result.value.config.codexModel ?? "");
+          setCodexReasoningDraft(result.value.config.codexReasoningEffort ?? "");
           setAutoSyncDraft(result.value.config.autoSync);
         }
       } else {
@@ -103,7 +106,23 @@ export function AnkiSettings(): React.ReactElement {
   useEffect(() => {
     if (!hasActiveJobs) return;
     const timer = window.setInterval(() => void loadStatus(false), 2_000);
-    return () => window.clearInterval(timer);
+    const availableModels = health?.codex.availableModels ?? [];
+  const selectedModelMeta = useMemo(
+    () => availableModels.find((m) => m.slug === codexModelDraft.trim()),
+    [availableModels, codexModelDraft],
+  );
+  const reasoningOptions = useMemo(() => {
+    const base = selectedModelMeta?.supportedReasoningLevels && selectedModelMeta.supportedReasoningLevels.length > 0
+      ? selectedModelMeta.supportedReasoningLevels
+      : [...CODEX_REASONING_EFFORT_FALLBACKS];
+    const current = codexReasoningDraft.trim();
+    if (current && !base.includes(current)) {
+      return [...base, current];
+    }
+    return base;
+  }, [selectedModelMeta, codexReasoningDraft]);
+
+  return () => window.clearInterval(timer);
   }, [hasActiveJobs, loadStatus]);
 
   async function selectActiveDeck(nextDeckId: string): Promise<void> {
@@ -134,12 +153,14 @@ export function AnkiSettings(): React.ReactElement {
       const result = (await window.readerApi.updateAnkiSettings({
         ankiConnectUrl: ankiUrlDraft.trim(),
         codexModel: codexModelDraft.trim() || null,
+        codexReasoningEffort: codexReasoningDraft.trim() || null,
         autoSync: autoSyncDraft,
       })) as Result<AnkiStatusView>;
       if (result.ok) {
         setStatus(result.value);
         setAnkiUrlDraft(result.value.config.ankiConnectUrl);
         setCodexModelDraft(result.value.config.codexModel ?? "");
+        setCodexReasoningDraft(result.value.config.codexReasoningEffort ?? "");
         setAutoSyncDraft(result.value.config.autoSync);
         setNotice("Anki settings saved.");
       } else {
@@ -194,6 +215,22 @@ export function AnkiSettings(): React.ReactElement {
     }
   }
 
+  const availableModels = health?.codex.availableModels ?? [];
+  const selectedModelMeta = useMemo(
+    () => availableModels.find((m) => m.slug === codexModelDraft.trim()),
+    [availableModels, codexModelDraft],
+  );
+  const reasoningOptions = useMemo(() => {
+    const base = selectedModelMeta?.supportedReasoningLevels && selectedModelMeta.supportedReasoningLevels.length > 0
+      ? selectedModelMeta.supportedReasoningLevels
+      : [...CODEX_REASONING_EFFORT_FALLBACKS];
+    const current = codexReasoningDraft.trim();
+    if (current && !base.includes(current)) {
+      return [...base, current];
+    }
+    return base;
+  }, [selectedModelMeta, codexReasoningDraft]);
+
   return (
     <div className="settings-grid">
       <section className="card" aria-labelledby="anki-connection-title">
@@ -216,6 +253,20 @@ export function AnkiSettings(): React.ReactElement {
         {health && !health.codex.available && health.codex.error && (
           <p className="small muted" style={{ marginTop: -6, marginBottom: 10 }}>{health.codex.error}</p>
         )}
+
+        <div className="form-row">
+          <span className="small">Configured model</span>
+          <span className="badge" data-testid="anki-active-model">
+            {status?.config.codexModel ?? "Default Codex model"}
+          </span>
+        </div>
+
+        <div className="form-row">
+          <span className="small">Reasoning effort</span>
+          <span className="badge" data-testid="anki-active-reasoning">
+            {status?.config.codexReasoningEffort ?? "Model default"}
+          </span>
+        </div>
 
         <div className="form-row">
           <span className="small">AnkiConnect</span>
@@ -251,15 +302,61 @@ export function AnkiSettings(): React.ReactElement {
             />
           </div>
           <div className="form-row" style={{ gap: 8, alignItems: "center" }}>
-            <label className="small" htmlFor="anki-codex-model">Codex model (optional)</label>
+            <label className="small" htmlFor="anki-codex-model">Codex model</label>
             <input
               id="anki-codex-model"
               type="text"
+              list="anki-codex-models-list"
               value={codexModelDraft}
               onChange={(e) => setCodexModelDraft(e.target.value)}
               placeholder="Default Codex model"
               style={{ flex: 1, minWidth: 180 }}
             />
+            <datalist id="anki-codex-models-list">
+              {availableModels.map((m) => (
+                <option key={m.slug} value={m.slug}>
+                  {m.displayName ? `${m.displayName} (${m.slug})` : m.slug}
+                </option>
+              ))}
+            </datalist>
+          </div>
+          {availableModels.length > 0 && (
+            <div className="form-row" style={{ gap: 8, alignItems: "center" }}>
+              <label className="small" htmlFor="anki-codex-model-preset">Available models</label>
+              <select
+                id="anki-codex-model-preset"
+                className="reader-provider-picker"
+                value={availableModels.some((m) => m.slug === codexModelDraft.trim()) ? codexModelDraft.trim() : ""}
+                onChange={(e) => setCodexModelDraft(e.target.value)}
+                style={{ flex: 1 }}
+              >
+                <option value="">Default Codex model (or custom above)</option>
+                {availableModels.map((m) => (
+                  <option key={m.slug} value={m.slug}>
+                    {m.slug}{m.defaultReasoningLevel ? ` (default: ${m.defaultReasoningLevel})` : ""}
+                  </option>
+                ))}
+              </select>
+            </div>
+          )}
+          <div className="form-row" style={{ gap: 8, alignItems: "center" }}>
+            <label className="small" htmlFor="anki-codex-reasoning">Reasoning effort</label>
+            <select
+              id="anki-codex-reasoning"
+              className="reader-provider-picker"
+              value={codexReasoningDraft}
+              onChange={(e) => setCodexReasoningDraft(e.target.value)}
+              style={{ flex: 1 }}
+            >
+              <option value="">
+                Model default{selectedModelMeta?.defaultReasoningLevel ? ` (${selectedModelMeta.defaultReasoningLevel})` : ""}
+              </option>
+              {reasoningOptions.map((level) => (
+                <option key={level} value={level}>
+                  {level}
+                </option>
+              ))}
+            </select>
           </div>
           <div className="form-row">
             <label className="small" htmlFor="anki-auto-sync">Request AnkiWeb sync after adding</label>
@@ -411,7 +508,15 @@ export function AnkiSettings(): React.ReactElement {
                   </span>
                 </div>
                 <div className="small muted">
-                  {job.targetDeckName ?? job.deckId} · {job.source}
+                  {[
+                    job.targetDeckName ?? job.deckId,
+                    job.source,
+                    job.generated?.usedModel
+                      ? `${job.generated.usedModel}${job.generated.usedReasoningEffort ? ` (${job.generated.usedReasoningEffort})` : ""}`
+                      : "",
+                  ]
+                    .filter(Boolean)
+                    .join(" · ")}
                 </div>
                 {job.error && <p className="small" role="alert">{job.error}</p>}
                 {job.generated && (

@@ -285,7 +285,12 @@ export function AndroidAnkiSheet(props: AndroidAnkiSheetProps): JSX.Element {
                   {job.error ? <p className="anki-error">{job.error}</p> : null}
                   {job.generated ? (
                     <details className="anki-fields-details">
-                      <summary>{job.generated.lemma}</summary>
+                      <summary>
+                        {job.generated.lemma}
+                        {job.generated.usedModel
+                          ? ` · ${job.generated.usedModel}${job.generated.usedReasoningEffort ? ` (${job.generated.usedReasoningEffort})` : ""}`
+                          : ""}
+                      </summary>
                       <dl className="anki-fields-dl">
                         {Object.entries(job.generated.fields).map(([field, val]) => (
                           <div key={field} className="anki-field-pair">

@@ -4,7 +4,7 @@ import path from "node:path";
 import { randomUUID } from "node:crypto";
 import { afterEach, describe, expect, it } from "vitest";
 import { AnkiConnectError, validateLoopbackAnkiUrl, type AddNoteParams, type AnkiCardInfo, type AnkiClient, type AnkiNoteInfo } from "../src/main/anki/anki-client";
-import type { CodexRunner } from "../src/main/anki/codex-runner";
+import { parseCodexRunMetadata, readCachedCodexModels, type CodexRunner } from "../src/main/anki/codex-runner";
 import { AnkiService, AnkiServiceError } from "../src/main/anki/anki-service";
 
 class FakeAnkiClient implements AnkiClient {
@@ -279,5 +279,88 @@ describe("Embedded Auto-Anki service", () => {
     expect(waiting?.status).toBe("ready_for_anki");
     expect(waiting?.generated?.lemma).toBe("Fenster");
     expect(waiting?.retryAt).toBeGreaterThan(Date.now());
+  });
+
+  it("persists codexModel and codexReasoningEffort, parses run metadata, and reads cached Codex models", async () => {
+    const dir = makeTempDir();
+    const anki = new FakeAnkiClient();
+    const observedConfigs: Array<{ model: string | null; reasoning: string | null }> = [];
+    const codex: CodexRunner = {
+      async checkAvailable() {
+        return { available: true, version: "codex-cli 0.179.0" };
+      },
+      async runStructured<T>(options: { prompt: string; onMetadata?: (meta: { model?: string; reasoningEffort?: string }) => void }): Promise<T> {
+        options.onMetadata?.({ model: "gpt-6.3-astra", reasoningEffort: "high" });
+        if (options.prompt.includes("Write a reusable Markdown guide")) {
+          return { keyField: "Front", guide: "# German guide" } as T;
+        }
+        return {
+          lemma: "spät dran sein",
+          fields: { Front: "spät dran sein", Back: "to be running late" },
+          tags: ["phrase"],
+        } as T;
+      },
+    };
+    const service = new AnkiService({
+      dataDir: dir,
+      createAnkiClient: () => anki,
+      createCodexRunner: (cfg) => {
+        observedConfigs.push({ model: cfg.codexModel, reasoning: cfg.codexReasoningEffort });
+        return codex;
+      },
+      startWorker: false,
+    });
+    services.push(service);
+
+    const updated = service.updateSettings({
+      codexModel: "gpt-6.3-astra",
+      codexReasoningEffort: "high",
+    });
+    expect(updated.config.codexModel).toBe("gpt-6.3-astra");
+    expect(updated.config.codexReasoningEffort).toBe("high");
+
+    await service.onboardDeck({ deckName: "German" });
+    service.submitWord({ word: "spät dran sein", context: "running late" });
+    const done = await service.step();
+    expect(done?.status).toBe("completed");
+    expect(done?.generated?.usedModel).toBe("gpt-6.3-astra");
+    expect(done?.generated?.usedReasoningEffort).toBe("high");
+    expect(observedConfigs.at(-1)).toEqual({ model: "gpt-6.3-astra", reasoning: "high" });
+
+    // Metadata parser extracts model and reasoning effort from Codex CLI stderr
+    expect(parseCodexRunMetadata("OpenAI Codex\nmodel: gpt-6.3-astra\nreasoning effort: high\n")).toEqual({
+      model: "gpt-6.3-astra",
+      reasoningEffort: "high",
+    });
+
+    // Cached models parser reads list-visible slugs and reasoning levels
+    const fakeCache = path.join(dir, "models_cache.json");
+    fs.writeFileSync(
+      fakeCache,
+      JSON.stringify({
+        models: [
+          {
+            slug: "gpt-6.3-astra",
+            display_name: "GPT-6.3-Astra",
+            visibility: "list",
+            default_reasoning_level: "low",
+            supported_reasoning_levels: [{ effort: "low" }, { effort: "high" }],
+          },
+          {
+            slug: "hidden-internal",
+            visibility: "hide",
+          },
+        ],
+      }),
+      "utf8",
+    );
+    expect(readCachedCodexModels(fakeCache)).toEqual([
+      {
+        slug: "gpt-6.3-astra",
+        displayName: "GPT-6.3-Astra",
+        defaultReasoningLevel: "low",
+        supportedReasoningLevels: ["low", "high"],
+      },
+    ]);
   });
 });

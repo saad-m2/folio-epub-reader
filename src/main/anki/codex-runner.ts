@@ -1,7 +1,9 @@
 import crypto from "node:crypto";
 import fs from "node:fs";
+import { homedir } from "node:os";
 import path from "node:path";
 import { spawn } from "node:child_process";
+import type { CodexModelOption } from "../../shared/anki";
 
 export class CodexError extends Error {
   readonly exitCode: number | null;
@@ -18,14 +20,22 @@ export class CodexError extends Error {
 export interface CodexAvailability {
   available: boolean;
   version?: string;
+  availableModels?: CodexModelOption[];
   error?: string;
+}
+
+export interface CodexRunMetadata {
+  model?: string;
+  reasoningEffort?: string;
 }
 
 export interface RunStructuredOptions {
   prompt: string;
   schemaPath: string;
   model?: string | null;
+  reasoningEffort?: string | null;
   timeoutMs?: number;
+  onMetadata?: (meta: CodexRunMetadata) => void;
 }
 
 export interface CodexRunner {
@@ -38,7 +48,68 @@ export interface CodexCliRunnerOptions {
   sandboxDir: string;
   tmpDir: string;
   defaultModel?: string | null;
+  defaultReasoningEffort?: string | null;
   defaultTimeoutMs?: number;
+}
+
+export function parseCodexRunMetadata(stderr: string): CodexRunMetadata {
+  const modelMatch = stderr.match(/^\s*model:\s*([^\r\n]+)$/im);
+  const reasoningMatch = stderr.match(/^\s*reasoning effort:\s*([^\r\n]+)$/im);
+  const model = modelMatch?.[1]?.trim();
+  const reasoningEffort = reasoningMatch?.[1]?.trim();
+  return {
+    ...(model ? { model: model.slice(0, 128) } : {}),
+    ...(reasoningEffort ? { reasoningEffort: reasoningEffort.slice(0, 32) } : {}),
+  };
+}
+
+export function readCachedCodexModels(cachePath = path.join(homedir(), ".codex", "models_cache.json")): CodexModelOption[] {
+  try {
+    if (!fs.existsSync(cachePath)) return [];
+    const stat = fs.statSync(cachePath);
+    if (!stat.isFile() || stat.size > 8 * 1024 * 1024) return [];
+    const parsed = JSON.parse(fs.readFileSync(cachePath, "utf8")) as {
+      models?: Array<{
+        slug?: unknown;
+        display_name?: unknown;
+        visibility?: unknown;
+        default_reasoning_level?: unknown;
+        supported_reasoning_levels?: Array<{ effort?: unknown }>;
+      }>;
+    };
+    if (!Array.isArray(parsed.models)) return [];
+    const seen = new Set<string>();
+    const out: CodexModelOption[] = [];
+    for (const entry of parsed.models) {
+      if (out.length >= 64) break;
+      if (typeof entry.slug !== "string") continue;
+      const slug = entry.slug.trim();
+      if (!slug || slug.length > 128 || seen.has(slug)) continue;
+      if (entry.visibility !== undefined && entry.visibility !== "list") continue;
+      seen.add(slug);
+      const displayName = typeof entry.display_name === "string" && entry.display_name.trim()
+        ? entry.display_name.trim().slice(0, 128)
+        : undefined;
+      const defaultReasoningLevel = typeof entry.default_reasoning_level === "string" && entry.default_reasoning_level.trim()
+        ? entry.default_reasoning_level.trim().slice(0, 32)
+        : undefined;
+      const supportedReasoningLevels = Array.isArray(entry.supported_reasoning_levels)
+        ? entry.supported_reasoning_levels
+            .map((lvl) => (typeof lvl?.effort === "string" ? lvl.effort.trim().slice(0, 32) : ""))
+            .filter((lvl) => /^[a-z0-9_-]+$/.test(lvl))
+            .slice(0, 16)
+        : undefined;
+      out.push({
+        slug,
+        ...(displayName ? { displayName } : {}),
+        ...(defaultReasoningLevel ? { defaultReasoningLevel } : {}),
+        ...(supportedReasoningLevels && supportedReasoningLevels.length > 0 ? { supportedReasoningLevels } : {}),
+      });
+    }
+    return out;
+  } catch {
+    return [];
+  }
 }
 
 export function extractJsonFromText(raw: string): string {
@@ -53,6 +124,7 @@ export class CodexCliRunner implements CodexRunner {
   readonly sandboxDir: string;
   readonly tmpDir: string;
   readonly defaultModel: string | null;
+  readonly defaultReasoningEffort: string | null;
   readonly defaultTimeoutMs: number;
 
   constructor(options: CodexCliRunnerOptions) {
@@ -60,6 +132,7 @@ export class CodexCliRunner implements CodexRunner {
     this.sandboxDir = options.sandboxDir;
     this.tmpDir = options.tmpDir;
     this.defaultModel = options.defaultModel ?? null;
+    this.defaultReasoningEffort = options.defaultReasoningEffort ?? null;
     this.defaultTimeoutMs = options.defaultTimeoutMs ?? 180_000;
   }
 
@@ -73,9 +146,11 @@ export class CodexCliRunner implements CodexRunner {
         };
       }
       await this.requireLogin();
+      const availableModels = readCachedCodexModels();
       return {
         available: true,
         version: stdout.trim(),
+        ...(availableModels.length > 0 ? { availableModels } : {}),
       };
     } catch (err) {
       return {
@@ -122,6 +197,10 @@ export class CodexCliRunner implements CodexRunner {
     if (model) {
       args.push("-m", model);
     }
+    const reasoningEffort = options.reasoningEffort ?? this.defaultReasoningEffort;
+    if (reasoningEffort && /^[a-z0-9_-]+$/.test(reasoningEffort)) {
+      args.push("-c", `model_reasoning_effort="${reasoningEffort}"`);
+    }
     args.push("-");
 
     try {
@@ -134,6 +213,8 @@ export class CodexCliRunner implements CodexRunner {
           stderr,
         );
       }
+
+      options.onMetadata?.(parseCodexRunMetadata(stderr));
 
       const rawOutput = fs.existsSync(outPath) ? fs.readFileSync(outPath, "utf8") : stdout;
       const cleaned = extractJsonFromText(rawOutput);

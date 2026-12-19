@@ -50,10 +50,29 @@ export const AnkiDeckProfileSummarySchema = z.object({
 }).strict();
 export type AnkiDeckProfileSummary = z.infer<typeof AnkiDeckProfileSummarySchema>;
 
+export const CODEX_REASONING_EFFORT_FALLBACKS = ["none", "minimal", "low", "medium", "high", "xhigh"] as const;
+export const CodexReasoningEffortSchema = z
+  .string()
+  .trim()
+  .min(1)
+  .max(32)
+  .regex(/^[a-z0-9_-]+$/);
+export type CodexReasoningEffort = z.infer<typeof CodexReasoningEffortSchema>;
+
+export const CodexModelOptionSchema = z.object({
+  slug: z.string().min(1).max(128),
+  displayName: z.string().min(1).max(128).optional(),
+  defaultReasoningLevel: z.string().min(1).max(32).optional(),
+  supportedReasoningLevels: z.array(z.string().min(1).max(32)).max(16).optional(),
+}).strict();
+export type CodexModelOption = z.infer<typeof CodexModelOptionSchema>;
+
 export const AnkiGeneratedCardSchema = z.object({
   lemma: z.string().min(1).max(300),
   fields: z.record(z.string(), z.string().max(12_000)),
   tags: z.array(AnkiTagSchema).max(32),
+  usedModel: z.string().min(1).max(128).nullable().optional(),
+  usedReasoningEffort: z.string().min(1).max(32).nullable().optional(),
 }).strict();
 export type AnkiGeneratedCard = z.infer<typeof AnkiGeneratedCardSchema>;
 
@@ -85,6 +104,7 @@ export const AnkiSettingsConfigSchema = z.object({
   ankiConnectUrl: z.string().min(1).max(256),
   codexCommand: z.string().min(1).max(256),
   codexModel: z.string().min(1).max(128).nullable(),
+  codexReasoningEffort: CodexReasoningEffortSchema.nullable(),
   codexTimeoutMs: z.number().int().min(10_000).max(600_000),
   autoSync: z.boolean(),
   workerPollIntervalMs: z.number().int().min(500).max(60_000),
@@ -105,6 +125,7 @@ export const AnkiHealthViewSchema = z.object({
   codex: z.object({
     available: z.boolean(),
     version: z.string().optional(),
+    availableModels: z.array(CodexModelOptionSchema).max(64).optional(),
     error: z.string().optional(),
   }).strict(),
   anki: z.object({
@@ -145,6 +166,7 @@ export const UpdateAnkiSettingsInputSchema = z.object({
   ankiConnectUrl: z.string().trim().min(1).max(256).optional(),
   codexCommand: z.string().trim().min(1).max(256).optional(),
   codexModel: z.string().trim().max(128).nullable().optional(),
+  codexReasoningEffort: CodexReasoningEffortSchema.nullable().optional(),
   autoSync: z.boolean().optional(),
 }).strict();
 export type UpdateAnkiSettingsInput = z.infer<typeof UpdateAnkiSettingsInputSchema>;

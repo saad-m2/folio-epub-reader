@@ -81,6 +81,7 @@ export class AnkiService {
           sandboxDir: paths.sandboxDir,
           tmpDir: paths.tmpDir,
           defaultModel: config.codexModel,
+          defaultReasoningEffort: config.codexReasoningEffort,
           defaultTimeoutMs: config.codexTimeoutMs,
         }));
     if (options.startWorker !== false) {
@@ -254,6 +255,9 @@ export class AnkiService {
     }
     if (patch.codexModel !== undefined) {
       nextPatch.codexModel = patch.codexModel ? patch.codexModel.trim() : null;
+    }
+    if (patch.codexReasoningEffort !== undefined) {
+      nextPatch.codexReasoningEffort = patch.codexReasoningEffort ? patch.codexReasoningEffort.trim() : null;
     }
     if (patch.autoSync !== undefined) {
       nextPatch.autoSync = patch.autoSync;

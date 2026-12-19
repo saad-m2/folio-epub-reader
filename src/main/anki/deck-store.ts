@@ -47,6 +47,7 @@ export const DEFAULT_ANKI_CONFIG: AnkiSettingsConfig & { serverPort: number } = 
   ankiConnectUrl: "http://127.0.0.1:8765",
   codexCommand: "codex",
   codexModel: null,
+  codexReasoningEffort: null,
   codexTimeoutMs: 180_000,
   serverPort: 4821,
   autoSync: true,
@@ -89,6 +90,10 @@ export function loadAnkiConfig(paths: AnkiWorkspacePaths): AnkiSettingsConfig {
     ankiConnectUrl: validateLoopbackAnkiUrl(parsed.ankiConnectUrl ?? defaults.ankiConnectUrl),
     codexCommand: (parsed.codexCommand ?? defaults.codexCommand).trim() || defaults.codexCommand,
     codexModel: parsed.codexModel ? parsed.codexModel.trim() : null,
+    codexReasoningEffort:
+      typeof parsed.codexReasoningEffort === "string" && /^[a-z0-9_-]{1,32}$/.test(parsed.codexReasoningEffort.trim())
+        ? parsed.codexReasoningEffort.trim()
+        : null,
     codexTimeoutMs: parsed.codexTimeoutMs ?? defaults.codexTimeoutMs,
     autoSync: typeof parsed.autoSync === "boolean" ? parsed.autoSync : defaults.autoSync,
     workerPollIntervalMs: parsed.workerPollIntervalMs ?? defaults.workerPollIntervalMs,
@@ -521,6 +526,18 @@ For cloze cards use Anki {{c1::...}} syntax. Only plain text and attribute-free 
 Use up to four short tags with letters, digits or underscores, or an empty array.
 Input JSON:
 ${JSON.stringify({ word: job.word, context: job.context, preferences: job.notes })}`;
-  const result = await runner.runStructured({ prompt, schemaPath });
-  return validateGeneratedCardPayload(result, profile.fields, profile.keyField);
+  let runMeta: { model?: string; reasoningEffort?: string } = {};
+  const result = await runner.runStructured({
+    prompt,
+    schemaPath,
+    onMetadata: (meta) => {
+      runMeta = meta;
+    },
+  });
+  const validated = validateGeneratedCardPayload(result, profile.fields, profile.keyField);
+  return {
+    ...validated,
+    ...(runMeta.model ? { usedModel: runMeta.model } : {}),
+    ...(runMeta.reasoningEffort ? { usedReasoningEffort: runMeta.reasoningEffort } : {}),
+  };
 }
