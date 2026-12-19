@@ -2246,6 +2246,65 @@ code {
   flex-direction: column;
   gap: 4px;
 }
+.peer-device-pills {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.peer-device-pill {
+  padding: 6px 12px;
+  border-radius: 999px;
+  border: 1px solid var(--line);
+  background: transparent;
+  color: var(--ink);
+  font: inherit;
+  font-size: 13px;
+  cursor: pointer;
+}
+.peer-device-pill.is-active {
+  border-color: var(--accent, #bfd3ab);
+  background: rgba(191, 211, 171, 0.14);
+}
+.peer-catalog-controls {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.peer-catalog-list {
+  display: flex;
+  flex-direction: column;
+}
+.peer-catalog-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 10px 0;
+  border-top: 1px solid var(--line);
+}
+.peer-catalog-meta {
+  min-width: 0;
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.peer-catalog-title {
+  margin: 0;
+  font-size: 14px;
+  font-weight: 500;
+  color: var(--ink);
+  word-break: break-word;
+}
+.peer-catalog-action {
+  flex-shrink: 0;
+}
+.peer-ticket-box {
+  font-family: monospace;
+  font-size: 12px;
+  word-break: break-all;
+  resize: none;
+}
 .android-translation-provider[data-state="credential-error"],
 .android-translation-provider[data-state="exhausted"] {
   border-color: #5a3d39;

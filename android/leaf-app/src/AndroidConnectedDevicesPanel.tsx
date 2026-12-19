@@ -1,5 +1,6 @@
-import { useCallback, useEffect, useId, useRef, useState } from "react";
+import { useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
 import type {
+  AndroidPeerBookCatalog,
   AndroidPeerLiveStatus,
   AndroidPeerStatus,
   LeafAndroidBridge,
@@ -19,9 +20,39 @@ function pct(progress: number): string {
   return `${Math.round(Math.max(0, Math.min(1, progress)) * 100)}%`;
 }
 
+function formatFileSize(bytes?: number): string {
+  if (bytes === undefined || bytes < 0) return "";
+  if (bytes < 1024) return `${bytes} B`;
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
+  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+}
+
 function liveStatusLabel(live?: AndroidPeerLiveStatus): string {
   if (!live || !live.online) return "Offline";
   return live.pathType === "direct" ? "Online · Direct" : "Online · Relayed";
+}
+
+function peerBookErrorMessage(code: string, deviceName: string): string {
+  switch (code) {
+    case "UNAUTHORIZED":
+      return `Library sync is turned off on ${deviceName}. Enable Library Sync on that device and try again.`;
+    case "PEER_OFFLINE":
+    case "PEER_TIMEOUT":
+      return `${deviceName} is offline or asleep. Make sure Leaf is open on ${deviceName} and try again.`;
+    case "NOT_FOUND":
+      return `That book is no longer available on ${deviceName}. Refresh the list to update.`;
+    case "SOURCE_UNREADABLE":
+      return `${deviceName} could not read the book file.`;
+    case "SOURCE_CHANGED":
+      return "The received file did not match its expected checksum. Try requesting it again.";
+    case "QUOTA_EXCEEDED":
+      return "This book exceeds Android Leaf's 64 MB EPUB size limit.";
+    case "INVALID_EPUB":
+    case "UNSUPPORTED_EPUB":
+      return "The received file is not a supported EPUB.";
+    default:
+      return `Could not complete the request with ${deviceName}. Try again.`;
+  }
 }
 
 export function AndroidConnectedDevicesPanel(props: AndroidConnectedDevicesPanelProps): JSX.Element {
@@ -36,6 +67,14 @@ export function AndroidConnectedDevicesPanel(props: AndroidConnectedDevicesPanel
   const [deviceNameDraft, setDeviceNameDraft] = useState("");
   const [pairFormExpanded, setPairFormExpanded] = useState(false);
   const [advancedOpen, setAdvancedOpen] = useState(false);
+  const [selectedPeerId, setSelectedPeerId] = useState<string | null>(null);
+  const [catalog, setCatalog] = useState<AndroidPeerBookCatalog | null>(null);
+  const [catalogLoading, setCatalogLoading] = useState(false);
+  const [catalogNotice, setCatalogNotice] = useState("");
+  const [catalogError, setCatalogError] = useState("");
+  const [catalogFilter, setCatalogFilter] = useState("");
+  const [onlyMissing, setOnlyMissing] = useState(false);
+  const [requestingHash, setRequestingHash] = useState<string | null>(null);
 
   const loadStatus = useCallback(async (syncDrafts = false): Promise<void> => {
     if (!bridge.getPeerStatus) return;
@@ -55,12 +94,42 @@ export function AndroidConnectedDevicesPanel(props: AndroidConnectedDevicesPanel
 
   const pairingState = status?.pairing.state ?? "idle";
   useEffect(() => {
-    if (pairingState !== "connecting" && pairingState !== "awaiting_confirmation") return;
+    if (pairingState !== "connecting" && pairingState !== "waiting_for_peer" && pairingState !== "awaiting_confirmation") return;
     const timer = window.setInterval(() => {
       void loadStatus(false);
     }, 800);
     return () => window.clearInterval(timer);
   }, [pairingState, loadStatus]);
+
+  const peerList = status?.peers ?? [];
+  const effectiveSelectedPeerId = useMemo(() => {
+    if (peerList.length === 0) return null;
+    if (selectedPeerId && peerList.some((p) => p.endpointId === selectedPeerId)) return selectedPeerId;
+    return peerList[0].endpointId;
+  }, [peerList, selectedPeerId]);
+
+  const selectedPeer = useMemo(
+    () => peerList.find((p) => p.endpointId === effectiveSelectedPeerId) ?? null,
+    [peerList, effectiveSelectedPeerId],
+  );
+
+  const loadCachedCatalog = useCallback(async (endpointId: string): Promise<void> => {
+    if (!bridge.getPeerBookCatalog) return;
+    const res = await bridge.getPeerBookCatalog(endpointId);
+    if (res.ok) {
+      setCatalog(res.value);
+    }
+  }, [bridge]);
+
+  useEffect(() => {
+    if (!effectiveSelectedPeerId) {
+      setCatalog(null);
+      return;
+    }
+    setCatalogNotice("");
+    setCatalogError("");
+    void loadCachedCatalog(effectiveSelectedPeerId);
+  }, [effectiveSelectedPeerId, loadCachedCatalog]);
 
   const onSyncCompletedRef = useRef(onSyncCompleted);
   useEffect(() => {
@@ -167,27 +236,58 @@ export function AndroidConnectedDevicesPanel(props: AndroidConnectedDevicesPanel
     });
   }
 
-  async function checkLiveStatus(): Promise<void> {
+  async function startHostingPairing(): Promise<void> {
+    if (!bridge.startPeerHostingPairing) return;
+    await runAction(async () => {
+      const res = await bridge.startPeerHostingPairing!();
+      if (res.ok) {
+        setStatus(res.value);
+        setNotice("Pairing ticket ready for 3 minutes. Paste it on your other Android device.");
+      } else {
+        setError("Could not start pairing session.");
+      }
+    });
+  }
+
+  async function copyHostedTicket(ticket: string): Promise<void> {
+    try {
+      if (navigator.clipboard && typeof navigator.clipboard.writeText === "function") {
+        await navigator.clipboard.writeText(ticket);
+        setNotice("Pairing ticket copied.");
+        return;
+      }
+    } catch {
+      // Fallback below
+    }
+    setNotice("Select and copy the ticket text above.");
+  }
+
+  async function checkLiveStatus(endpointId?: string, deviceName?: string): Promise<void> {
     if (!bridge.queryPeerLiveStatus) return;
     await runAction(async () => {
-      const res = await bridge.queryPeerLiveStatus!();
+      const res = await bridge.queryPeerLiveStatus!(endpointId);
+      const label = deviceName || "Paired device";
       if (res.ok) {
         setNotice(
           res.value.online
-            ? `Laptop is online (${res.value.pathType === "direct" ? "direct" : "relayed"}).`
-            : "Paired laptop is offline or asleep. Desktop Leaf must be open to sync.",
+            ? `${label} is online (${res.value.pathType === "direct" ? "direct" : "relayed"}).`
+            : `${label} is offline or asleep. Leaf must be open on that device to sync.`,
         );
       } else {
-        setError("Could not reach paired laptop.");
+        setError(`Could not reach ${label}.`);
       }
       await loadStatus(false);
     });
   }
 
-  async function syncNow(allowClockSkewOverride = false): Promise<void> {
+  async function syncNow(allowClockSkewOverride = false, endpointId?: string, deviceName?: string): Promise<void> {
     if (!bridge.syncPeerNow) return;
     await runAction(async () => {
-      const res = await bridge.syncPeerNow!({ allowClockSkewOverride });
+      const res = await bridge.syncPeerNow!({
+        ...(endpointId ? { endpointId } : {}),
+        allowClockSkewOverride,
+      });
+      const label = deviceName || "paired device";
       if (res.ok) {
         setStatus(res.value);
         const skipped = res.value.pendingSync.lastSyncSkippedCount;
@@ -195,18 +295,65 @@ export function AndroidConnectedDevicesPanel(props: AndroidConnectedDevicesPanel
           res.value.pendingSync.clockSkewWarningMs !== null
             ? "Clock skew detected (>60s). Review the warning below before applying merges."
             : skipped > 0
-              ? `Sync complete. Skipped ${skipped} book${skipped === 1 ? "" : "s"} not in this library.`
+              ? `Sync complete. ${skipped} book${skipped === 1 ? "" : "s"} on ${label} are not on this device — browse below to request them.`
               : "Sync complete.",
         );
         await onSyncCompleted?.();
+        if (effectiveSelectedPeerId) {
+          await loadCachedCatalog(effectiveSelectedPeerId);
+        }
       } else if (res.error.code === "UNAUTHORIZED") {
-        setError("Library sync is turned off on your laptop. Enable 'Enable library sync' in Windows Leaf → Settings → Connected Devices.");
+        setError(`Library sync is turned off on ${label}. Enable 'Enable library sync' in Settings → Connected Devices on that device.`);
       } else if (res.error.code === "PEER_OFFLINE" || res.error.code === "PEER_TIMEOUT") {
-        setError("Paired laptop is offline or asleep. Make sure Desktop Leaf is open.");
+        setError(`${label} is offline or asleep. Make sure Leaf is open on that device.`);
       } else {
-        setError("Could not sync with paired laptop. Try again.");
+        setError(`Could not sync with ${label}. Try again.`);
       }
     });
+  }
+
+  async function refreshRemoteCatalog(endpointId: string, deviceName: string): Promise<void> {
+    if (catalogLoading || requestingHash || !bridge.refreshPeerBookCatalog) return;
+    setCatalogLoading(true);
+    setCatalogNotice("");
+    setCatalogError("");
+    try {
+      const res = await bridge.refreshPeerBookCatalog(endpointId);
+      if (res.ok) {
+        setCatalog(res.value);
+        setCatalogNotice(
+          `Updated ${res.value.books.length} book${res.value.books.length === 1 ? "" : "s"} from ${res.value.deviceName}.`,
+        );
+        await loadStatus(false);
+      } else {
+        setCatalogError(peerBookErrorMessage(res.error.code, deviceName));
+      }
+    } finally {
+      setCatalogLoading(false);
+    }
+  }
+
+  async function requestBook(endpointId: string, contentHash: string, deviceName: string): Promise<void> {
+    if (requestingHash || catalogLoading || !bridge.requestPeerBook) return;
+    setRequestingHash(contentHash);
+    setCatalogNotice("");
+    setCatalogError("");
+    try {
+      const res = await bridge.requestPeerBook(endpointId, contentHash);
+      if (res.ok) {
+        setCatalogNotice(
+          res.value.outcome === "already_present"
+            ? `"${res.value.title}" is already in your library.`
+            : `Downloaded "${res.value.title}" from ${deviceName} to your library.`,
+        );
+        await loadCachedCatalog(endpointId);
+        await onSyncCompleted?.();
+      } else {
+        setCatalogError(peerBookErrorMessage(res.error.code, deviceName));
+      }
+    } finally {
+      setRequestingHash(null);
+    }
   }
 
   async function unpair(endpointId: string): Promise<void> {
@@ -249,7 +396,7 @@ export function AndroidConnectedDevicesPanel(props: AndroidConnectedDevicesPanel
       <div className="panel-heading">
         <h2 id={headingId} className="panel-title">Connected Devices</h2>
         <p className="panel-note">
-          Sync reading positions, reader settings, and opt-in cloud credentials with Windows Desktop Leaf over encrypted Iroh peer-to-peer connections, or use your laptop&apos;s Ollama model for translation. Original EPUB files are never copied.
+          Sync reading positions, reader settings, and opt-in cloud credentials over encrypted Iroh peer-to-peer connections, browse books on your other paired devices, and explicitly request individual titles.
         </p>
       </div>
 
@@ -271,26 +418,37 @@ export function AndroidConnectedDevicesPanel(props: AndroidConnectedDevicesPanel
       {peers.length > 0 ? (
         <div className="android-translation-provider">
           <div className="android-translation-provider-head">
-            <h3 className="android-translation-provider-title">Paired laptop</h3>
+            <h3 className="android-translation-provider-title">Paired devices</h3>
             <span className="android-translation-badge">{liveStatusLabel(status?.liveStatus)}</span>
           </div>
           {peers.map((peer) => (
             <div key={peer.endpointId} className="peer-item">
               <div className="peer-item-meta">
                 <p className="android-translation-note">
-                  <strong>{peer.deviceName}</strong> ({shortEndpointId(peer.endpointId)})
+                  <strong>{peer.deviceName}</strong> · {peer.platform} ({shortEndpointId(peer.endpointId)})
                 </p>
-                {status?.liveStatus?.online ? (
+                {status?.liveStatus?.online && peer.platform === "windows" ? (
                   <p className="android-translation-note">
                     Remote Anki: {status.liveStatus.remoteAnkiCapable ? "Ready" : "Off on laptop"}
                   </p>
                 ) : null}
               </div>
               <div className="android-translation-actions">
-                <button type="button" className="btn-primary" disabled={busy} onClick={() => void syncNow(false)}>
+                <button type="button" className="btn-primary" disabled={busy} onClick={() => void syncNow(false, peer.endpointId, peer.deviceName)}>
                   Sync now
                 </button>
-                <button type="button" className="btn-secondary" disabled={busy} onClick={() => void checkLiveStatus()}>
+                <button
+                  type="button"
+                  className="btn-secondary"
+                  disabled={busy || catalogLoading || requestingHash !== null}
+                  onClick={() => {
+                    setSelectedPeerId(peer.endpointId);
+                    void refreshRemoteCatalog(peer.endpointId, peer.deviceName);
+                  }}
+                >
+                  Books
+                </button>
+                <button type="button" className="btn-secondary" disabled={busy} onClick={() => void checkLiveStatus(peer.endpointId, peer.deviceName)}>
                   Check status
                 </button>
                 <button type="button" className="btn-ghost" disabled={busy} onClick={() => void unpair(peer.endpointId)}>
@@ -302,12 +460,146 @@ export function AndroidConnectedDevicesPanel(props: AndroidConnectedDevicesPanel
         </div>
       ) : null}
 
+      {peers.length > 0 && selectedPeer ? (
+        <div className="android-translation-provider" aria-labelledby={`${headingId}-remote-books`}>
+          <div className="android-translation-provider-head">
+            <h3 id={`${headingId}-remote-books`} className="android-translation-provider-title">
+              Books on other devices
+            </h3>
+            <button
+              type="button"
+              className="btn-secondary"
+              disabled={catalogLoading || requestingHash !== null}
+              onClick={() => void refreshRemoteCatalog(selectedPeer.endpointId, selectedPeer.deviceName)}
+            >
+              {catalogLoading ? "Refreshing…" : "Refresh list"}
+            </button>
+          </div>
+          <p className="android-translation-note">
+            Pick a paired device to see its library and request individual books to download onto this device.
+          </p>
+
+          {peers.length > 1 ? (
+            <div className="peer-device-pills" role="tablist" aria-label="Paired devices">
+              {peers.map((peer) => (
+                <button
+                  key={peer.endpointId}
+                  type="button"
+                  role="tab"
+                  aria-selected={peer.endpointId === selectedPeer.endpointId}
+                  className={`peer-device-pill${peer.endpointId === selectedPeer.endpointId ? " is-active" : ""}`}
+                  onClick={() => setSelectedPeerId(peer.endpointId)}
+                >
+                  {peer.deviceName}
+                </button>
+              ))}
+            </div>
+          ) : null}
+
+          <div className="peer-catalog-controls">
+            <input
+              type="search"
+              className="select-input"
+              placeholder={`Search books on ${selectedPeer.deviceName}…`}
+              aria-label={`Search books on ${selectedPeer.deviceName}`}
+              value={catalogFilter}
+              onChange={(e) => setCatalogFilter(e.target.value)}
+            />
+            <label className="settings-toggle-row">
+              <span>Only books not on this device</span>
+              <input
+                type="checkbox"
+                checked={onlyMissing}
+                onChange={(e) => setOnlyMissing(e.target.checked)}
+              />
+            </label>
+          </div>
+
+          {catalog?.lastSyncedAt ? (
+            <p className="android-translation-note">
+              {catalog.books.length} title{catalog.books.length === 1 ? "" : "s"} on{" "}
+              <strong>{selectedPeer.deviceName}</strong> · Updated{" "}
+              {new Date(catalog.lastSyncedAt).toLocaleString()}
+            </p>
+          ) : null}
+
+          {catalogNotice ? <p className="android-translation-notice" role="status">{catalogNotice}</p> : null}
+          {catalogError ? <p className="android-translation-alert" role="alert">{catalogError}</p> : null}
+
+          {(() => {
+            const query = catalogFilter.trim().toLowerCase();
+            const visibleBooks = (catalog?.books ?? []).filter((b) => {
+              if (onlyMissing && b.onThisDevice) return false;
+              if (!query) return true;
+              return b.title.toLowerCase().includes(query) || b.author.toLowerCase().includes(query);
+            });
+            if (!catalog || catalog.books.length === 0) {
+              return (
+                <p className="android-translation-note">
+                  No book list cached for {selectedPeer.deviceName} yet. Open Leaf on{" "}
+                  {selectedPeer.deviceName} and tap <strong>Refresh list</strong>.
+                </p>
+              );
+            }
+            if (visibleBooks.length === 0) {
+              return (
+                <p className="android-translation-note">
+                  {onlyMissing
+                    ? `All books from ${selectedPeer.deviceName} are already on this device.`
+                    : "No matching books found."}
+                </p>
+              );
+            }
+            return (
+              <div className="peer-catalog-list">
+                {visibleBooks.map((book) => {
+                  const sizeText = formatFileSize(book.fileSizeBytes);
+                  const isDownloading = requestingHash === book.contentHash;
+                  return (
+                    <div key={book.contentHash} className="peer-catalog-row">
+                      <div className="peer-catalog-meta">
+                        <p className="peer-catalog-title">{book.title}</p>
+                        <p className="android-translation-note">
+                          {[
+                            book.author || "Unknown author",
+                            sizeText,
+                            book.overallProgress > 0 ? `${pct(book.overallProgress)} read` : "",
+                          ]
+                            .filter(Boolean)
+                            .join(" · ")}
+                        </p>
+                      </div>
+                      <div className="peer-catalog-action">
+                        {book.onThisDevice ? (
+                          <span className="android-translation-badge">On this device</span>
+                        ) : !book.available ? (
+                          <span className="android-translation-badge">Unavailable</span>
+                        ) : (
+                          <button
+                            type="button"
+                            className="btn-primary"
+                            disabled={requestingHash !== null || catalogLoading}
+                            onClick={() => void requestBook(selectedPeer.endpointId, book.contentHash, selectedPeer.deviceName)}
+                          >
+                            {isDownloading ? "Downloading…" : "Request book"}
+                          </button>
+                        )}
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            );
+          })()}
+        </div>
+      ) : null}
+
       <div className="android-translation-provider">
         <div className="settings-disclosure-head">
           <h3 className="android-translation-provider-title">
-            {peers.length > 0 ? "Pair another laptop" : "Pair laptop"}
+            {peers.length > 0 ? "Pair another device" : "Pair device"}
           </h3>
-          {peers.length > 0 && pairing?.state !== "awaiting_confirmation" && pairing?.state !== "connecting" ? (
+          {peers.length > 0 && pairing?.state !== "awaiting_confirmation" && pairing?.state !== "connecting" && pairing?.state !== "waiting_for_peer" ? (
             <button
               type="button"
               className="btn-ghost"
@@ -318,7 +610,28 @@ export function AndroidConnectedDevicesPanel(props: AndroidConnectedDevicesPanel
             </button>
           ) : null}
         </div>
-        {pairing?.state === "awaiting_confirmation" ? (
+        {pairing?.state === "waiting_for_peer" && pairing.ticket ? (
+          <div className="settings-disclosure-body">
+            <p className="android-translation-note">
+              Copy this 3-minute pairing ticket and paste it into Leaf on your other Android device:
+            </p>
+            <textarea
+              className="select-input peer-ticket-box"
+              readOnly
+              rows={3}
+              value={pairing.ticket}
+              aria-label="Pairing ticket for another device"
+            />
+            <div className="android-translation-actions">
+              <button type="button" className="btn-primary" disabled={busy} onClick={() => void copyHostedTicket(pairing.ticket!)}>
+                Copy ticket
+              </button>
+              <button type="button" className="btn-ghost" disabled={busy} onClick={() => void cancelPairing()}>
+                Cancel
+              </button>
+            </div>
+          </div>
+        ) : pairing?.state === "awaiting_confirmation" ? (
           <div role="group" aria-label="Verify 6-digit pairing code" className="settings-disclosure-body">
             <p className="android-translation-note">
               Confirm that <strong>{pairing.peerDeviceName ?? "Desktop Leaf"}</strong> displays the exact same 6-digit code:
@@ -337,7 +650,7 @@ export function AndroidConnectedDevicesPanel(props: AndroidConnectedDevicesPanel
           </div>
         ) : pairing?.state === "connecting" ? (
           <div className="settings-disclosure-body">
-            <p className="android-translation-note" role="status">Connecting to Desktop Leaf…</p>
+            <p className="android-translation-note" role="status">Connecting to peer device…</p>
             <div className="android-translation-actions">
               <button type="button" className="btn-ghost" onClick={() => void cancelPairing()}>
                 Cancel
@@ -352,7 +665,7 @@ export function AndroidConnectedDevicesPanel(props: AndroidConnectedDevicesPanel
               </p>
             ) : null}
             <p className="android-translation-note">
-              In Desktop Leaf → Settings → Connected Devices, press Pair device, scan the QR code with your phone&apos;s camera (or copy the ticket), and paste it here:
+              Paste a pairing ticket from Desktop Leaf (or another Android Leaf device), or generate a ticket below so another Android device can connect to this one:
             </p>
             <label className="android-translation-field">
               <span>Pairing ticket</span>
@@ -370,8 +683,13 @@ export function AndroidConnectedDevicesPanel(props: AndroidConnectedDevicesPanel
             </label>
             <div className="android-translation-actions">
               <button type="button" className="btn-primary" disabled={busy} onClick={() => void startPairing()}>
-                Pair laptop
+                Pair device
               </button>
+              {bridge.startPeerHostingPairing ? (
+                <button type="button" className="btn-secondary" disabled={busy} onClick={() => void startHostingPairing()}>
+                  Generate pairing ticket
+                </button>
+              ) : null}
             </div>
           </div>
         ) : null}
