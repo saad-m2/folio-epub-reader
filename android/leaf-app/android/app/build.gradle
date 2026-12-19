@@ -32,8 +32,8 @@ android {
         applicationId "org.leafreader.android"
         minSdkVersion rootProject.ext.minSdkVersion
         targetSdkVersion rootProject.ext.targetSdkVersion
-        versionCode 12
-        versionName "0.3.2-alpha"
+        versionCode 13
+        versionName "0.4.0-alpha"
         buildConfigField "String", "LEAF_FAULT_INJECT_MODE", "\"${leafFaultInjectMode}\""
         aaptOptions {
             ignoreAssetsPattern = '!.svn:!.git:!.ds_store:!*.scc:.*:!CVS:!thumbs.db:!picasa.ini:!*~'
