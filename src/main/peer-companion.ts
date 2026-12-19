@@ -1,7 +1,13 @@
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
+import fs from "node:fs/promises";
+import os from "node:os";
+import path from "node:path";
 import {
   ALPN_PAIR,
   ALPN_RPC,
+  BookCatalogResponseSchema,
+  BookTransferErrorSchema,
+  BookTransferStartSchema,
   decodeUtf8JsonPayload,
   encodeFramedJson,
   formatPairingTicket,
@@ -14,7 +20,9 @@ import {
   readFramedJsonFromStream,
   readFrameLengthHeader,
   RpcRequestSchema,
+  type BookTransferErrorCode,
   type PairRejectCode,
+  type PeerBookCatalogItem,
   type PeerPlatform,
   type RpcErrorCode,
   type SyncBookEntry,
@@ -30,7 +38,7 @@ import {
 } from "../shared/peer-sync";
 import { CLOUD_PROVIDERS } from "../shared/translation";
 import { DEFAULT_FONT, type FontManager } from "./fonts";
-import type { LibraryRepository, PairedPeerRecord } from "./library";
+import type { LibraryRepository, PairedPeerRecord, PeerCatalogBookRecord } from "./library";
 import {
   computeInitiatorProof,
   computeResponderProof,
@@ -40,6 +48,7 @@ import {
 } from "./peer-crypto";
 import { PeerIdentityManager, type PeerCompanionSettings } from "./peer-identity";
 import { generateQrSvgDataUri } from "./qr-svg";
+import { finalizeReceivedEpubFile, ReceivedEpubError, sanitizeReceivedEpubFileName } from "./received-book";
 import { TranslationFailure, type LocalTranslationGateway } from "./translation";
 import type { TranslationCoordinator } from "./translation-coordinator";
 import type { TranslationStore } from "./translation-store";
@@ -89,12 +98,48 @@ export type PendingSyncItems = {
   clockSkewWarningMs: number | null;
 };
 
+export type PeerBookCatalogView = {
+  endpointId: string;
+  deviceName: string;
+  platform: PeerPlatform;
+  lastSyncedAt: number | null;
+  books: PeerCatalogBookRecord[];
+};
+
+export type PeerBookRequestResult = {
+  outcome: "imported" | "relinked" | "already_present";
+  bookId: string;
+  title: string;
+  author: string;
+  filePath: string;
+};
+
+export class PeerRpcClientError extends Error {
+  constructor(
+    readonly code:
+      | "NOT_FOUND"
+      | "PEER_OFFLINE"
+      | "PEER_TIMEOUT"
+      | "UNAUTHORIZED"
+      | "SOURCE_UNREADABLE"
+      | "SOURCE_CHANGED"
+      | "QUOTA_EXCEEDED"
+      | "INVALID_EPUB"
+      | "UNSUPPORTED_EPUB"
+      | "SERVICE_UNAVAILABLE",
+  ) {
+    super(code);
+    this.name = "PeerRpcClientError";
+  }
+}
+
 export type PeerCompanionStatusView = {
   running: boolean;
   disabledByQualification: boolean;
   identityError: boolean;
   endpointId?: string;
   relayUrl?: string;
+  receivedBooksDir: string;
   settings: PeerCompanionSettings;
   peers: PairedPeerRecord[];
   pairing: PairingSessionView;
@@ -154,6 +199,7 @@ export type IrohEndpointLike = {
   addr(): { relayUrl(): string | null };
   online(): Promise<void>;
   acceptNext(): Promise<IrohIncomingLike | null>;
+  connectToPeer?(endpointId: string, relayUrlHint: string | null, alpn: number[]): Promise<IrohConnectionLike>;
   close(): Promise<void>;
   isClosed(): boolean;
 };
@@ -173,6 +219,7 @@ export type PeerCompanionHostOptions = {
   getFontManager: () => FontManager | undefined;
   getAnkiService?: () => AnkiService | undefined;
   getActiveOpenBookId?: () => string | undefined;
+  getDefaultReceivedBooksDir?: () => string;
   powerAdapter?: PeerPowerAdapter;
   endpointFactory?: IrohEndpointFactory;
   onSyncApplied?: () => void;
@@ -203,7 +250,19 @@ async function defaultEndpointFactory(options: {
     builder.relayMode(iroh.RelayMode.customFromUrls([options.customRelayUrl]));
   }
   const ep = await builder.bind();
-  return ep as unknown as IrohEndpointLike;
+  return {
+    id: () => ep.id(),
+    addr: () => ep.addr(),
+    online: () => ep.online(),
+    acceptNext: () => ep.acceptNext() as Promise<IrohIncomingLike | null>,
+    connectToPeer: async (endpointId, relayUrlHint, alpn) => {
+      const remoteId = iroh.EndpointId.fromString(endpointId);
+      const addr = new iroh.EndpointAddr(remoteId, relayUrlHint, []);
+      return (await ep.connect(addr, alpn)) as unknown as IrohConnectionLike;
+    },
+    close: () => ep.close(),
+    isClosed: () => ep.isClosed(),
+  };
 }
 
 export function isPeerDisabledByQualificationEnv(env: NodeJS.ProcessEnv = process.env): boolean {
@@ -274,6 +333,15 @@ export class PeerCompanionHost {
     return this.getStatusView();
   }
 
+  getEffectiveReceivedBooksDir(): string {
+    const custom = this.options.identityManager.getSettings().receivedBooksDir;
+    if (custom) return path.resolve(custom);
+    if (this.options.getDefaultReceivedBooksDir) {
+      return path.resolve(this.options.getDefaultReceivedBooksDir());
+    }
+    return path.join(os.homedir(), "Documents", "Leaf Books");
+  }
+
   getStatusView(): PeerCompanionStatusView {
     const settings = this.options.identityManager.getSettings();
     return {
@@ -284,6 +352,7 @@ export class PeerCompanionHost {
       ...(this.endpoint && !this.endpoint.isClosed() && this.endpoint.addr().relayUrl()
         ? { relayUrl: this.endpoint.addr().relayUrl()! }
         : {}),
+      receivedBooksDir: this.getEffectiveReceivedBooksDir(),
       settings,
       peers: this.options.repository.listPairedPeers(),
       pairing: this.currentPairingView(),
@@ -403,6 +472,250 @@ export class PeerCompanionHost {
     this.identityError = false;
     await this.syncLifecycleWithSettings();
     return this.getStatusView();
+  }
+
+  // --- Peer book catalog & on-demand transfer (Desktop client) ---
+
+  getPeerBookCatalog(endpointId: string): PeerBookCatalogView {
+    const peer = this.options.repository.getPairedPeer(endpointId);
+    if (!peer) throw new PeerRpcClientError("NOT_FOUND");
+    const cached = this.options.repository.listPeerBookCatalog(endpointId);
+    return {
+      endpointId: peer.endpointId,
+      deviceName: peer.deviceName,
+      platform: peer.platform,
+      lastSyncedAt: cached.lastSyncedAt,
+      books: cached.books,
+    };
+  }
+
+  async refreshPeerBookCatalog(endpointId: string): Promise<PeerBookCatalogView> {
+    if (this.disposed || isPeerDisabledByQualificationEnv()) {
+      throw new PeerRpcClientError("SERVICE_UNAVAILABLE");
+    }
+    const peer = this.options.repository.getPairedPeer(endpointId);
+    if (!peer) throw new PeerRpcClientError("NOT_FOUND");
+
+    const conn = await this.connectToPeerRpc(peer);
+    try {
+      const settings = this.options.identityManager.getSettings();
+      const myRelay = this.endpoint && !this.endpoint.isClosed()
+        ? (this.endpoint.addr().relayUrl() ?? settings.customRelayUrl)
+        : settings.customRelayUrl;
+      const allBooks: PeerBookCatalogItem[] = [];
+      let cursor: string | undefined;
+      let latestName = peer.deviceName;
+      let page = 0;
+
+      do {
+        if (page > 100) break;
+        const bi = await conn.openBi();
+        const requestId = randomUUID();
+        await writeFrame(
+          bi.send,
+          {
+            type: "book_catalog_request",
+            protocolVersion: PEER_PROTOCOL_VERSION,
+            requestId,
+            senderDeviceId: this.options.repository.getDeviceId(),
+            senderDeviceName: settings.deviceName ?? "Windows Laptop",
+            ...(myRelay ? { senderRelayUrl: myRelay } : {}),
+            ...(cursor ? { cursor } : {}),
+          },
+          PEER_LIMITS.maxControlFrameBytes,
+        );
+        await bi.send.finish();
+
+        const rawResp = await withTimeout(
+          readFramedJsonFromStream((n) => bi.recv.readExact(n), PEER_LIMITS.maxSyncFrameBytes),
+          PEER_LIMITS.catalogTimeoutMs,
+          "PEER_TIMEOUT",
+        );
+        const parsed = BookCatalogResponseSchema.safeParse(rawResp);
+        if (!parsed.success || parsed.data.requestId !== requestId) {
+          throw new PeerRpcClientError("SERVICE_UNAVAILABLE");
+        }
+        if (!parsed.data.ok) {
+          if (parsed.data.errorCode === "DISABLED") throw new PeerRpcClientError("UNAUTHORIZED");
+          throw new PeerRpcClientError("SERVICE_UNAVAILABLE");
+        }
+        if (parsed.data.serverDeviceName && parsed.data.serverDeviceName !== latestName) {
+          latestName = parsed.data.serverDeviceName;
+          this.options.repository.updatePeerDeviceName(endpointId, latestName);
+        }
+        if (parsed.data.books) {
+          allBooks.push(...parsed.data.books);
+        }
+        cursor = parsed.data.nextCursor;
+        page += 1;
+      } while (cursor);
+
+      const syncedAt = this.now();
+      this.options.repository.replacePeerBookCatalog(endpointId, allBooks, syncedAt);
+      this.options.repository.updatePeerLastSeen(endpointId, syncedAt);
+      return this.getPeerBookCatalog(endpointId);
+    } catch (error) {
+      if (error instanceof PeerRpcClientError) throw error;
+      throw new PeerRpcClientError("PEER_OFFLINE");
+    } finally {
+      try { conn.close(0n, toByteArray("catalog_done")); } catch { /* ignore */ }
+    }
+  }
+
+  async requestBookFromPeer(endpointId: string, contentHash: string): Promise<PeerBookRequestResult> {
+    if (this.disposed || isPeerDisabledByQualificationEnv()) {
+      throw new PeerRpcClientError("SERVICE_UNAVAILABLE");
+    }
+    const peer = this.options.repository.getPairedPeer(endpointId);
+    if (!peer) throw new PeerRpcClientError("NOT_FOUND");
+
+    // Fast path: already in local library and file exists on disk
+    const existing = this.options.repository.findByHash(contentHash);
+    if (existing) {
+      try {
+        await fs.access(existing.source_path);
+        return {
+          outcome: "already_present",
+          bookId: existing.id,
+          title: existing.title,
+          author: existing.author,
+          filePath: existing.source_path,
+        };
+      } catch {
+        // Local file is missing; proceed to re-download and relink while preserving reading progress.
+      }
+    }
+
+    const conn = await this.connectToPeerRpc(peer);
+    const receivedDir = this.getEffectiveReceivedBooksDir();
+    let tempPath: string | undefined;
+    try {
+      const bi = await conn.openBi();
+      const requestId = randomUUID();
+      await writeFrame(
+        bi.send,
+        {
+          type: "book_transfer_request",
+          protocolVersion: PEER_PROTOCOL_VERSION,
+          requestId,
+          contentHash,
+        },
+        PEER_LIMITS.maxControlFrameBytes,
+      );
+      await bi.send.finish();
+
+      const rawHeader = await withTimeout(
+        readFramedJsonFromStream((n) => bi.recv.readExact(n), PEER_LIMITS.maxControlFrameBytes),
+        PEER_LIMITS.catalogTimeoutMs,
+        "PEER_TIMEOUT",
+      );
+
+      const errParsed = BookTransferErrorSchema.safeParse(rawHeader);
+      if (errParsed.success) {
+        throw mapBookTransferError(errParsed.data.code);
+      }
+
+      const startParsed = BookTransferStartSchema.safeParse(rawHeader);
+      if (!startParsed.success || startParsed.data.requestId !== requestId || startParsed.data.contentHash !== contentHash) {
+        throw new PeerRpcClientError("SERVICE_UNAVAILABLE");
+      }
+
+      const { fileSizeBytes, title, author, packageId } = startParsed.data;
+      if (fileSizeBytes <= 0 || fileSizeBytes > PEER_LIMITS.maxBookTransferBytes) {
+        throw new PeerRpcClientError("QUOTA_EXCEEDED");
+      }
+
+      await fs.mkdir(receivedDir, { recursive: true });
+      tempPath = path.join(receivedDir, `.leaf-transfer-${randomUUID()}.part`);
+      const handle = await fs.open(tempPath, "w");
+      const hash = createHash("sha256");
+      const deadline = Date.now() + PEER_LIMITS.bookTransferTimeoutMs;
+      let remaining = fileSizeBytes;
+      try {
+        while (remaining > 0) {
+          const leftMs = deadline - Date.now();
+          if (leftMs <= 0) throw new PeerRpcClientError("PEER_TIMEOUT");
+          const want = Math.min(remaining, PEER_LIMITS.bookTransferChunkBytes);
+          const rawChunk = await withTimeout(bi.recv.readExact(want), leftMs, "PEER_TIMEOUT");
+          const chunk = Buffer.from(rawChunk);
+          if (chunk.byteLength !== want) {
+            throw new PeerRpcClientError("SOURCE_UNREADABLE");
+          }
+          hash.update(chunk);
+          await handle.write(chunk);
+          remaining -= chunk.byteLength;
+        }
+      } finally {
+        await handle.close();
+      }
+
+      const actualHash = hash.digest("hex");
+      if (actualHash !== contentHash) {
+        throw new PeerRpcClientError("SOURCE_CHANGED");
+      }
+
+      const imported = await finalizeReceivedEpubFile({
+        tempFilePath: tempPath,
+        receivedBooksDir: receivedDir,
+        contentHash,
+        suggestedTitle: title,
+        suggestedAuthor: author,
+        suggestedPackageId: packageId,
+        repository: this.options.repository,
+      });
+      tempPath = undefined; // Moved or cleaned up by finalizeReceivedEpubFile
+      this.options.repository.updatePeerLastSeen(endpointId, this.now());
+      this.options.onSyncApplied?.();
+      return imported;
+    } catch (error) {
+      if (error instanceof PeerRpcClientError) throw error;
+      if (error instanceof ReceivedEpubError) throw new PeerRpcClientError(error.code);
+      throw new PeerRpcClientError("PEER_OFFLINE");
+    } finally {
+      if (tempPath) {
+        await fs.unlink(tempPath).catch(() => undefined);
+      }
+      try { conn.close(0n, toByteArray("transfer_done")); } catch { /* ignore */ }
+    }
+  }
+
+  private async connectToPeerRpc(peer: PairedPeerRecord): Promise<IrohConnectionLike> {
+    try {
+      await this.ensureStarted();
+    } catch {
+      throw new PeerRpcClientError("SERVICE_UNAVAILABLE");
+    }
+    const ep = this.endpoint;
+    if (!ep || ep.isClosed() || !ep.connectToPeer) {
+      throw new PeerRpcClientError("SERVICE_UNAVAILABLE");
+    }
+    const alpnBytes = toByteArray(ALPN_RPC);
+    let conn: IrohConnectionLike;
+    try {
+      conn = await withTimeout(
+        ep.connectToPeer(peer.endpointId, peer.relayUrlHint ?? null, alpnBytes),
+        PEER_LIMITS.connectTimeoutMs,
+        "PEER_TIMEOUT",
+      );
+    } catch (firstErr) {
+      if (!peer.relayUrlHint) {
+        throw firstErr instanceof PeerRpcClientError ? firstErr : new PeerRpcClientError("PEER_OFFLINE");
+      }
+      try {
+        conn = await withTimeout(
+          ep.connectToPeer(peer.endpointId, null, alpnBytes),
+          PEER_LIMITS.connectTimeoutMs,
+          "PEER_TIMEOUT",
+        );
+      } catch (secondErr) {
+        throw secondErr instanceof PeerRpcClientError ? secondErr : new PeerRpcClientError("PEER_OFFLINE");
+      }
+    }
+    if (conn.remoteId().toString() !== peer.endpointId) {
+      try { conn.close(401n, toByteArray("endpoint_mismatch")); } catch { /* ignore */ }
+      throw new PeerRpcClientError("UNAUTHORIZED");
+    }
+    return conn;
   }
 
   // --- Pending sync resolution actions (invoked from Desktop UI) ---
@@ -832,6 +1145,7 @@ export class PeerCompanionHost {
               credentialSync: settings.librarySyncEnabled && settings.credentialSyncEnabled,
               remoteOllama: settings.remoteOllamaEnabled,
               remoteAnki: settings.remoteAnkiEnabled && Boolean(this.options.getAnkiService?.()),
+              bookTransfer: settings.librarySyncEnabled,
             },
             ...(ollamaStatus ? { ollamaStatus } : {}),
           },
@@ -846,7 +1160,17 @@ export class PeerCompanionHost {
           await this.sendRpcErrorAndFinish(bi.send, req.requestId, "DISABLED");
           return;
         }
-        await this.handleSyncRequest(req, bi.send, settings);
+        await this.handleSyncRequest(remoteEndpointId, req, bi.send, settings);
+        return;
+      }
+
+      case "book_catalog_request": {
+        await this.handleBookCatalogRequest(remoteEndpointId, req, bi.send, settings);
+        return;
+      }
+
+      case "book_transfer_request": {
+        await this.handleBookTransferRequest(req, bi.send, settings);
         return;
       }
 
@@ -1113,12 +1437,192 @@ export class PeerCompanionHost {
     }
   }
 
+  private async handleBookCatalogRequest(
+    remoteEndpointId: string,
+    req: Extract<ReturnType<typeof RpcRequestSchema.parse>, { type: "book_catalog_request" }>,
+    send: IrohSendStreamLike,
+    settings: PeerCompanionSettings,
+  ): Promise<void> {
+    if (req.senderRelayUrl) {
+      this.options.repository.updatePeerLastSeen(remoteEndpointId, this.now(), req.senderRelayUrl);
+    }
+    if (req.senderDeviceName) {
+      this.options.repository.updatePeerDeviceName(remoteEndpointId, req.senderDeviceName);
+    }
+    if (!settings.librarySyncEnabled) {
+      await writeFrame(
+        send,
+        {
+          type: "book_catalog_response",
+          protocolVersion: PEER_PROTOCOL_VERSION,
+          requestId: req.requestId,
+          ok: false,
+          errorCode: "DISABLED",
+        },
+        PEER_LIMITS.maxControlFrameBytes,
+      );
+      await send.finish();
+      return;
+    }
+
+    const allBooks = this.options.repository.listLocalCatalogBooks();
+    const startOffset = req.cursor ? Math.max(0, Number.parseInt(req.cursor, 10) || 0) : 0;
+    const slice = allBooks.slice(startOffset, startOffset + PEER_LIMITS.maxCatalogBatchBooks);
+    const nextOffset = startOffset + slice.length;
+    const nextCursor = nextOffset < allBooks.length ? String(nextOffset) : undefined;
+
+    const books: PeerBookCatalogItem[] = await Promise.all(
+      slice.map(async (entry) => {
+        try {
+          const stat = await fs.stat(entry.sourcePath);
+          const readable = stat.isFile() && stat.size > 0 && stat.size <= PEER_LIMITS.maxBookTransferBytes;
+          return {
+            ...entry.item,
+            ...(readable ? { fileSizeBytes: stat.size } : {}),
+            available: readable,
+          };
+        } catch {
+          return {
+            ...entry.item,
+            available: false,
+          };
+        }
+      }),
+    );
+
+    await writeFrame(
+      send,
+      {
+        type: "book_catalog_response",
+        protocolVersion: PEER_PROTOCOL_VERSION,
+        requestId: req.requestId,
+        ok: true,
+        serverDeviceId: this.options.repository.getDeviceId(),
+        serverDeviceName: settings.deviceName ?? "Windows Laptop",
+        serverPlatform: "windows",
+        books,
+        ...(nextCursor ? { nextCursor } : {}),
+      },
+      PEER_LIMITS.maxSyncFrameBytes,
+    );
+    await send.finish();
+  }
+
+  private async handleBookTransferRequest(
+    req: Extract<ReturnType<typeof RpcRequestSchema.parse>, { type: "book_transfer_request" }>,
+    send: IrohSendStreamLike,
+    settings: PeerCompanionSettings,
+  ): Promise<void> {
+    const sendError = async (code: BookTransferErrorCode): Promise<void> => {
+      try {
+        await writeFrame(
+          send,
+          {
+            type: "book_transfer_error",
+            protocolVersion: PEER_PROTOCOL_VERSION,
+            requestId: req.requestId,
+            code,
+          },
+          PEER_LIMITS.maxControlFrameBytes,
+        );
+        await send.finish();
+      } catch {
+        // Ignore closed stream
+      }
+    };
+
+    if (!settings.librarySyncEnabled) {
+      await sendError("DISABLED");
+      return;
+    }
+
+    const book = this.options.repository.findByHash(req.contentHash);
+    if (!book) {
+      await sendError("NOT_FOUND");
+      return;
+    }
+
+    let stat: Awaited<ReturnType<typeof fs.stat>>;
+    try {
+      stat = await fs.stat(book.source_path);
+    } catch {
+      await sendError("SOURCE_UNREADABLE");
+      return;
+    }
+    if (!stat.isFile() || stat.size <= 0) {
+      await sendError("SOURCE_UNREADABLE");
+      return;
+    }
+    if (stat.size > PEER_LIMITS.maxBookTransferBytes) {
+      await sendError("TOO_LARGE");
+      return;
+    }
+
+    // Stream-verify SHA-256 before announcing start so we never transmit modified/corrupt bytes
+    let handle: Awaited<ReturnType<typeof fs.open>> | undefined;
+    try {
+      handle = await fs.open(book.source_path, "r");
+      const verifyBuf = Buffer.allocUnsafe(PEER_LIMITS.bookTransferChunkBytes);
+      const hash = createHash("sha256");
+      let totalVerified = 0;
+      let offset = 0;
+      while (offset < stat.size) {
+        const toRead = Math.min(verifyBuf.byteLength, stat.size - offset);
+        const { bytesRead } = await handle.read(verifyBuf, 0, toRead, offset);
+        if (bytesRead <= 0) break;
+        hash.update(verifyBuf.subarray(0, bytesRead));
+        offset += bytesRead;
+        totalVerified += bytesRead;
+      }
+      if (totalVerified !== stat.size || hash.digest("hex") !== book.content_hash) {
+        await sendError("SOURCE_UNREADABLE");
+        return;
+      }
+
+      await writeFrame(
+        send,
+        {
+          type: "book_transfer_start",
+          protocolVersion: PEER_PROTOCOL_VERSION,
+          requestId: req.requestId,
+          contentHash: book.content_hash,
+          title: book.title || "Untitled book",
+          author: book.author || "",
+          ...(book.package_id ? { packageId: book.package_id } : {}),
+          fileSizeBytes: stat.size,
+          fileName: sanitizeReceivedEpubFileName(book.title, book.content_hash),
+        },
+        PEER_LIMITS.maxControlFrameBytes,
+      );
+
+      let sendOffset = 0;
+      while (sendOffset < stat.size) {
+        const toRead = Math.min(verifyBuf.byteLength, stat.size - sendOffset);
+        const { bytesRead } = await handle.read(verifyBuf, 0, toRead, sendOffset);
+        if (bytesRead <= 0) {
+          throw new Error("Unexpected EOF while streaming EPUB");
+        }
+        await send.writeAll(Array.from(verifyBuf.subarray(0, bytesRead)));
+        sendOffset += bytesRead;
+      }
+      await send.finish();
+    } catch {
+      try { await send.reset(500n); } catch { /* ignore */ }
+    } finally {
+      await handle?.close().catch(() => undefined);
+    }
+  }
+
   private async handleSyncRequest(
+    remoteEndpointId: string,
     req: Extract<ReturnType<typeof RpcRequestSchema.parse>, { type: "sync_request" }>,
     send: IrohSendStreamLike,
     settings: PeerCompanionSettings,
   ): Promise<void> {
     const localNowMs = this.now();
+    if (req.books.length > 0) {
+      this.options.repository.mergeSyncEntriesIntoPeerCatalog(remoteEndpointId, req.books, localNowMs);
+    }
     const localBooks = this.options.repository.listSyncBooks();
     const localSettings = this.options.repository.getSyncedSettingsBundle();
     const credentialSyncBothEnabled = settings.credentialSyncEnabled && req.includeCredentials;
@@ -1474,4 +1978,33 @@ export class PeerCompanionHost {
 async function writeFrame(send: IrohSendStreamLike, payload: unknown, maxFrameBytes: number): Promise<void> {
   const bytes = encodeFramedJson(payload, maxFrameBytes);
   await send.writeAll(Array.from(bytes));
+}
+
+function mapBookTransferError(code: BookTransferErrorCode): PeerRpcClientError {
+  switch (code) {
+    case "DISABLED":
+      return new PeerRpcClientError("UNAUTHORIZED");
+    case "NOT_FOUND":
+      return new PeerRpcClientError("NOT_FOUND");
+    case "SOURCE_UNREADABLE":
+      return new PeerRpcClientError("SOURCE_UNREADABLE");
+    case "TOO_LARGE":
+      return new PeerRpcClientError("QUOTA_EXCEEDED");
+    default:
+      return new PeerRpcClientError("SERVICE_UNAVAILABLE");
+  }
+}
+
+async function withTimeout<T>(promise: Promise<T>, ms: number, timeoutCode: "PEER_TIMEOUT"): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    return await Promise.race([
+      promise,
+      new Promise<never>((_resolve, reject) => {
+        timer = setTimeout(() => reject(new PeerRpcClientError(timeoutCode)), ms);
+      }),
+    ]);
+  } finally {
+    if (timer !== undefined) clearTimeout(timer);
+  }
 }

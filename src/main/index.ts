@@ -18,7 +18,7 @@ import { runReleaseTests } from "./release-tests";
 import { configureOfflineQualification } from "./offline-test";
 import { UpdateController } from "./updates";
 import { PeerIdentityError, PeerIdentityManager } from "./peer-identity";
-import { PeerCompanionHost } from "./peer-companion";
+import { PeerCompanionHost, PeerRpcClientError } from "./peer-companion";
 import { RelayUrlSchema } from "../shared/peer-protocol";
 import { AnkiService, AnkiServiceError, type AnkiServiceErrorCode } from "./anki/anki-service";
 
@@ -477,6 +477,52 @@ registerIntent("resolvePeerActiveSessionUpdate", (_event, payload) => {
   const { bookId, jumpToRemote } = RendererIntents.resolvePeerActiveSessionUpdate.parse(payload);
   return peerCompanion.resolveActiveSessionUpdate(bookId, jumpToRemote) ?? null;
 });
+registerIntent("getPeerBookCatalog", (_event, payload) => {
+  if (!peerCompanion) throw safeError("NOT_FOUND");
+  const { endpointId } = RendererIntents.getPeerBookCatalog.parse(payload);
+  try {
+    return peerCompanion.getPeerBookCatalog(endpointId);
+  } catch (error) {
+    if (error instanceof PeerRpcClientError) throw safeError(error.code);
+    throw safeError("SERVICE_UNAVAILABLE");
+  }
+});
+registerIntent("refreshPeerBookCatalog", async (_event, payload) => {
+  if (!peerCompanion) throw safeError("NOT_FOUND");
+  const { endpointId } = RendererIntents.refreshPeerBookCatalog.parse(payload);
+  try {
+    return await peerCompanion.refreshPeerBookCatalog(endpointId);
+  } catch (error) {
+    if (error instanceof PeerRpcClientError) throw safeError(error.code);
+    throw safeError("PEER_OFFLINE");
+  }
+});
+registerIntent("requestPeerBook", async (_event, payload) => {
+  if (!peerCompanion) throw safeError("NOT_FOUND");
+  const { endpointId, contentHash } = RendererIntents.requestPeerBook.parse(payload);
+  try {
+    return await peerCompanion.requestBookFromPeer(endpointId, contentHash);
+  } catch (error) {
+    if (error instanceof PeerRpcClientError) throw safeError(error.code);
+    throw safeError("SERVICE_UNAVAILABLE");
+  }
+});
+registerIntent("chooseReceivedBooksDir", async (event) => {
+  if (!peerCompanion) throw safeError("NOT_FOUND");
+  const owner = BrowserWindow.fromWebContents(event.sender);
+  if (!owner) throw safeError("UNAUTHORIZED");
+  const selection = await dialog.showOpenDialog(owner, {
+    title: "Choose folder for books received from paired devices",
+    defaultPath: peerCompanion.getEffectiveReceivedBooksDir(),
+    properties: ["openDirectory", "createDirectory"],
+  });
+  if (selection.canceled || !selection.filePaths[0]) {
+    return { cancelled: true, status: peerCompanion.getStatusView() };
+  }
+  const chosenDir = path.resolve(selection.filePaths[0]);
+  const updatedStatus = await peerCompanion.updateSettings({ receivedBooksDir: chosenDir });
+  return { cancelled: false, status: updatedStatus };
+});
 registerIntent("translateSelection", async (event, payload) => {
   const { sessionId, selectionId } = RendererIntents.translateSelection.parse(payload);
   const selection = activeSelection;
@@ -635,6 +681,9 @@ app.whenReady().then(async () => {
     getFontManager: () => fontManager,
     getAnkiService: () => ankiService,
     getActiveOpenBookId: () => activeOpenBookId,
+    getDefaultReceivedBooksDir: () => isolatedAnkiEnv
+      ? path.join(app.getPath("userData"), "received-books")
+      : path.join(app.getPath("documents"), "Leaf Books"),
     powerAdapter: {
       isOnBatteryPower: () => powerMonitor.isOnBatteryPower(),
       startPreventAppSuspension: () => powerSaveBlocker.start("prevent-app-suspension"),
