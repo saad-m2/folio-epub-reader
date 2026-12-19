@@ -21,6 +21,7 @@ export const PeerCompanionSettingsSchema = z.object({
   preventIdleSleepOnAc: z.boolean().default(false),
   customRelayUrl: RelayUrlSchema.optional(),
   deviceName: DeviceNameSchema.optional(),
+  receivedBooksDir: z.string().trim().min(1).max(500).optional(),
 }).strict();
 export type PeerCompanionSettings = z.infer<typeof PeerCompanionSettingsSchema>;
 
@@ -120,6 +121,11 @@ export class PeerIdentityManager {
       if (current.customRelayUrl) merged.customRelayUrl = current.customRelayUrl;
     } else if (patch.customRelayUrl) {
       merged.customRelayUrl = patch.customRelayUrl;
+    }
+    if (patch.receivedBooksDir === undefined) {
+      if (current.receivedBooksDir) merged.receivedBooksDir = current.receivedBooksDir;
+    } else if (patch.receivedBooksDir) {
+      merged.receivedBooksDir = patch.receivedBooksDir;
     }
     const validated = PeerCompanionSettingsSchema.parse(merged);
     this.repository.writePreference(PEER_SETTINGS_PREF_KEY, JSON.stringify(validated));

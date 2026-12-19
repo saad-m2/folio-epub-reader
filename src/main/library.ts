@@ -3,7 +3,7 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { limits, type Appearance, type LibraryBook, type PageLayout, type ReaderLocation, type ReaderMode } from "../shared/contracts";
-import type { PeerPlatform, SyncBookEntry, SyncedSettingsBundle } from "../shared/peer-protocol";
+import type { PeerBookCatalogItem, PeerPlatform, SyncBookEntry, SyncedSettingsBundle } from "../shared/peer-protocol";
 import type { CloudProvider } from "../shared/translation";
 
 export type BookRow = {
@@ -30,6 +30,19 @@ export type PairedPeerRecord = {
   credentialSyncEnabled: boolean;
 };
 
+export type PeerCatalogBookRecord = PeerBookCatalogItem & {
+  peerEndpointId: string;
+  syncedAt: number;
+  onThisDevice: boolean;
+  localBookId?: string;
+};
+
+export type LocalCatalogBookSource = {
+  bookId: string;
+  sourcePath: string;
+  sourceSize: number;
+  item: PeerBookCatalogItem;
+};
 export type CredentialSyncMetaRecord = {
   provider: CloudProvider;
   versionId: string;
@@ -142,6 +155,20 @@ export class LibraryRepository {
         updated_at INTEGER NOT NULL,
         updated_by TEXT NOT NULL,
         tombstone INTEGER NOT NULL DEFAULT 0
+      );
+    ` }, { version: 4, sql: `
+      CREATE TABLE IF NOT EXISTS peer_book_catalog (
+        peer_endpoint_id TEXT NOT NULL REFERENCES paired_peers(endpoint_id) ON DELETE CASCADE,
+        content_hash TEXT NOT NULL,
+        title TEXT NOT NULL,
+        author TEXT NOT NULL DEFAULT '',
+        package_id TEXT,
+        file_size_bytes INTEGER,
+        overall_progress REAL NOT NULL DEFAULT 0,
+        last_opened_at INTEGER NOT NULL DEFAULT 0,
+        available INTEGER NOT NULL DEFAULT 1,
+        synced_at INTEGER NOT NULL,
+        PRIMARY KEY (peer_endpoint_id, content_hash)
       );
     ` }];
     const applied = new Set((this.db.prepare("SELECT version FROM migrations").all() as Array<{ version: number }>).map(row => row.version));
@@ -518,6 +545,122 @@ export class LibraryRepository {
 
   clearPairedPeers(): void {
     this.db.prepare("DELETE FROM paired_peers").run();
+  }
+
+  listLocalCatalogBooks(): LocalCatalogBookSource[] {
+    const rows = this.db.prepare(
+      "SELECT b.id, b.source_path, b.source_size, b.content_hash, b.package_id, b.title, b.author, b.opened_at, COALESCE(p.overall_progress, p.resource_progress, 0) AS overall_progress FROM books b LEFT JOIN reading_positions p ON p.book_id = b.id ORDER BY b.opened_at IS NULL, b.opened_at DESC, b.added_at DESC",
+    ).all() as Array<Record<string, unknown>>;
+    return rows.map((row) => {
+      const size = Number(row.source_size ?? 0);
+      return {
+        bookId: row.id as string,
+        sourcePath: row.source_path as string,
+        sourceSize: size,
+        item: {
+          contentHash: row.content_hash as string,
+          title: (row.title as string) || "Untitled book",
+          author: typeof row.author === "string" ? row.author : "",
+          ...(typeof row.package_id === "string" && row.package_id.length > 0 ? { packageId: row.package_id } : {}),
+          ...(size >= 0 && size <= limits.maxTrustedArchiveBytes ? { fileSizeBytes: size } : {}),
+          overallProgress: Math.max(0, Math.min(1, Number(row.overall_progress ?? 0))),
+          lastOpenedAt: Math.max(0, Number(row.opened_at ?? 0)),
+          available: true,
+        },
+      };
+    });
+  }
+
+  replacePeerBookCatalog(peerEndpointId: string, books: PeerBookCatalogItem[], syncedAt = Date.now()): void {
+    this.db.exec("BEGIN");
+    try {
+      this.db.prepare("DELETE FROM peer_book_catalog WHERE peer_endpoint_id = ?").run(peerEndpointId);
+      const insert = this.db.prepare(
+        "INSERT INTO peer_book_catalog(peer_endpoint_id, content_hash, title, author, package_id, file_size_bytes, overall_progress, last_opened_at, available, synced_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+      );
+      for (const book of books) {
+        insert.run(
+          peerEndpointId,
+          book.contentHash,
+          book.title.slice(0, 500),
+          book.author.slice(0, 300),
+          book.packageId ?? null,
+          book.fileSizeBytes ?? null,
+          Math.max(0, Math.min(1, book.overallProgress)),
+          Math.max(0, book.lastOpenedAt),
+          book.available ? 1 : 0,
+          syncedAt,
+        );
+      }
+      this.db.exec("COMMIT");
+    } catch (error) {
+      this.db.exec("ROLLBACK");
+      throw error;
+    }
+  }
+
+  mergeSyncEntriesIntoPeerCatalog(peerEndpointId: string, entries: SyncBookEntry[], syncedAt = Date.now()): void {
+    if (!this.getPairedPeer(peerEndpointId)) return;
+    const existing = new Map(
+      (this.db.prepare("SELECT content_hash, author, file_size_bytes, available FROM peer_book_catalog WHERE peer_endpoint_id = ?").all(peerEndpointId) as Array<Record<string, unknown>>)
+        .map((row) => [row.content_hash as string, row]),
+    );
+    this.db.exec("BEGIN");
+    try {
+      const upsert = this.db.prepare(
+        "INSERT INTO peer_book_catalog(peer_endpoint_id, content_hash, title, author, package_id, file_size_bytes, overall_progress, last_opened_at, available, synced_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(peer_endpoint_id, content_hash) DO UPDATE SET title = excluded.title, package_id = COALESCE(excluded.package_id, peer_book_catalog.package_id), overall_progress = excluded.overall_progress, last_opened_at = excluded.last_opened_at, synced_at = excluded.synced_at",
+      );
+      for (const entry of entries) {
+        const prev = existing.get(entry.contentHash);
+        upsert.run(
+          peerEndpointId,
+          entry.contentHash,
+          (entry.title ?? "Untitled book").slice(0, 500),
+          typeof prev?.author === "string" ? prev.author : "",
+          entry.packageId ?? null,
+          typeof prev?.file_size_bytes === "number" ? prev.file_size_bytes : null,
+          Math.max(0, Math.min(1, entry.overallProgress)),
+          Math.max(0, entry.lastOpenedAt),
+          prev ? Number(prev.available ?? 1) : 1,
+          syncedAt,
+        );
+      }
+      this.db.exec("COMMIT");
+    } catch (error) {
+      this.db.exec("ROLLBACK");
+      throw error;
+    }
+  }
+
+  listPeerBookCatalog(peerEndpointId: string): { books: PeerCatalogBookRecord[]; lastSyncedAt: number | null } {
+    const rows = this.db.prepare(
+      "SELECT c.*, b.id AS local_book_id FROM peer_book_catalog c LEFT JOIN books b ON b.content_hash = c.content_hash WHERE c.peer_endpoint_id = ? ORDER BY c.last_opened_at DESC, c.title COLLATE NOCASE ASC",
+    ).all(peerEndpointId) as Array<Record<string, unknown>>;
+    let lastSyncedAt: number | null = null;
+    const books: PeerCatalogBookRecord[] = rows.map((row) => {
+      const syncedAt = Number(row.synced_at ?? 0);
+      if (syncedAt > 0 && (lastSyncedAt === null || syncedAt > lastSyncedAt)) lastSyncedAt = syncedAt;
+      const localBookId = typeof row.local_book_id === "string" && row.local_book_id.length > 0 ? row.local_book_id : undefined;
+      return {
+        peerEndpointId,
+        contentHash: row.content_hash as string,
+        title: row.title as string,
+        author: typeof row.author === "string" ? row.author : "",
+        ...(typeof row.package_id === "string" && row.package_id.length > 0 ? { packageId: row.package_id } : {}),
+        ...(typeof row.file_size_bytes === "number" ? { fileSizeBytes: row.file_size_bytes } : {}),
+        overallProgress: Math.max(0, Math.min(1, Number(row.overall_progress ?? 0))),
+        lastOpenedAt: Math.max(0, Number(row.last_opened_at ?? 0)),
+        available: Number(row.available ?? 1) !== 0,
+        syncedAt,
+        onThisDevice: Boolean(localBookId),
+        ...(localBookId ? { localBookId } : {}),
+      };
+    });
+    return { books, lastSyncedAt };
+  }
+
+  updatePeerDeviceName(endpointId: string, deviceName: string): void {
+    this.db.prepare("UPDATE paired_peers SET device_name = ? WHERE endpoint_id = ?").run(deviceName, endpointId);
   }
 
   listCredentialSyncMeta(): CredentialSyncMetaRecord[] {
