@@ -127,6 +127,8 @@ export const AndroidPeerStatusSchema = z.object({
   pairing: z.object({
     state: z.string(),
     sas: z.string().optional(),
+    ticket: z.string().optional(),
+    expiresAt: z.number().int().nonnegative().optional(),
     peerDeviceName: z.string().optional(),
     peerPlatform: z.string().optional(),
     peerEndpointId: z.string().optional(),
@@ -171,6 +173,39 @@ export const AndroidActiveSessionJumpResponseSchema = z.object({
   locator: ReaderLocationSchema.optional(),
 }).strict();
 export type AndroidActiveSessionJumpResponse = z.infer<typeof AndroidActiveSessionJumpResponseSchema>;
+
+export const AndroidPeerCatalogBookSchema = z.object({
+  peerEndpointId: z.string().regex(/^[0-9a-f]{64}$/),
+  contentHash: z.string().regex(/^[0-9a-f]{64}$/),
+  title: z.string().min(1).max(500),
+  author: z.string().max(300),
+  packageId: z.string().min(1).max(500).optional(),
+  fileSizeBytes: z.number().int().nonnegative().optional(),
+  overallProgress: z.number().min(0).max(1),
+  lastOpenedAt: z.number().int().nonnegative(),
+  available: z.boolean(),
+  syncedAt: z.number().int().nonnegative(),
+  onThisDevice: z.boolean(),
+  localBookId: UuidSchema.optional(),
+}).strict();
+export type AndroidPeerCatalogBook = z.infer<typeof AndroidPeerCatalogBookSchema>;
+
+export const AndroidPeerBookCatalogSchema = z.object({
+  endpointId: z.string().regex(/^[0-9a-f]{64}$/),
+  deviceName: z.string(),
+  platform: z.string(),
+  lastSyncedAt: z.number().int().nonnegative().nullable(),
+  books: z.array(AndroidPeerCatalogBookSchema),
+}).strict();
+export type AndroidPeerBookCatalog = z.infer<typeof AndroidPeerBookCatalogSchema>;
+
+export const AndroidPeerBookRequestResultSchema = z.object({
+  outcome: z.enum(["imported", "relinked", "already_present"]),
+  bookId: UuidSchema.optional(),
+  title: z.string(),
+  author: z.string(),
+}).strict();
+export type AndroidPeerBookRequestResult = z.infer<typeof AndroidPeerBookRequestResultSchema>;
 
 export const AndroidPendingAnkiWordSchema = z.object({
   id: UuidSchema,
@@ -590,6 +625,10 @@ export interface LeafBridgePlugin {
   resolvePeerLegacyConflict?(request: unknown): Promise<unknown>;
   resolvePeerEditionCandidate?(request: unknown): Promise<unknown>;
   resolvePeerActiveSessionUpdate?(request: unknown): Promise<unknown>;
+  startPeerHostingPairing?(request?: unknown): Promise<unknown>;
+  getPeerBookCatalog?(request: unknown): Promise<unknown>;
+  refreshPeerBookCatalog?(request: unknown): Promise<unknown>;
+  requestPeerBook?(request: unknown): Promise<unknown>;
   getAnkiStatus?(request?: unknown): Promise<unknown>;
   submitAnkiWord?(request: unknown): Promise<unknown>;
   retryAnkiJob?(request: unknown): Promise<unknown>;
@@ -617,6 +656,10 @@ export interface LeafAndroidBridge {
   startPeerPairing?(ticket: string): Promise<LeafBridgeResult<AndroidPeerStatus>>;
   confirmPeerPairing?(accepted: boolean): Promise<LeafBridgeResult<AndroidPeerStatus>>;
   cancelPeerPairing?(): Promise<LeafBridgeResult<AndroidPeerStatus>>;
+  startPeerHostingPairing?(): Promise<LeafBridgeResult<AndroidPeerStatus>>;
+  getPeerBookCatalog?(endpointId: string): Promise<LeafBridgeResult<AndroidPeerBookCatalog>>;
+  refreshPeerBookCatalog?(endpointId: string): Promise<LeafBridgeResult<AndroidPeerBookCatalog>>;
+  requestPeerBook?(endpointId: string, contentHash: string): Promise<LeafBridgeResult<AndroidPeerBookRequestResult>>;
   unpairPeer?(endpointId: string): Promise<LeafBridgeResult<AndroidPeerStatus>>;
   resetPeerIdentity?(): Promise<LeafBridgeResult<AndroidPeerStatus>>;
   queryPeerLiveStatus?(endpointId?: string): Promise<LeafBridgeResult<AndroidPeerLiveStatus>>;
@@ -997,6 +1040,39 @@ export function createLeafAndroidBridge(rawPlugin?: unknown): LeafAndroidBridge 
     },
     cancelPeerPairing() {
       return callPlugin(rawPlugin, "cancelPeerPairing", EmptyRequestSchema, AndroidPeerStatusSchema, {});
+    },
+    startPeerHostingPairing() {
+      return callPlugin(rawPlugin, "startPeerHostingPairing", EmptyRequestSchema, AndroidPeerStatusSchema, {});
+    },
+    getPeerBookCatalog(endpointId: string) {
+      return callPlugin(
+        rawPlugin,
+        "getPeerBookCatalog",
+        z.object({ endpointId: z.string().regex(/^[0-9a-f]{64}$/) }).strict(),
+        AndroidPeerBookCatalogSchema,
+        { endpointId },
+      );
+    },
+    refreshPeerBookCatalog(endpointId: string) {
+      return callPlugin(
+        rawPlugin,
+        "refreshPeerBookCatalog",
+        z.object({ endpointId: z.string().regex(/^[0-9a-f]{64}$/) }).strict(),
+        AndroidPeerBookCatalogSchema,
+        { endpointId },
+      );
+    },
+    requestPeerBook(endpointId: string, contentHash: string) {
+      return callPlugin(
+        rawPlugin,
+        "requestPeerBook",
+        z.object({
+          endpointId: z.string().regex(/^[0-9a-f]{64}$/),
+          contentHash: z.string().regex(/^[0-9a-f]{64}$/),
+        }).strict(),
+        AndroidPeerBookRequestResultSchema,
+        { endpointId, contentHash },
+      );
     },
     unpairPeer(endpointId: string) {
       return callPlugin(rawPlugin, "unpairPeer", z.object({ endpointId: z.string().regex(/^[0-9a-f]{64}$/) }).strict(), AndroidPeerStatusSchema, { endpointId });

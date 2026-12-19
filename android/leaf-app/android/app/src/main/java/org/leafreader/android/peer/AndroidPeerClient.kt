@@ -7,10 +7,16 @@ import computer.iroh.Endpoint
 import computer.iroh.EndpointAddr
 import computer.iroh.EndpointBuilder
 import computer.iroh.EndpointId
+import computer.iroh.Incoming
 import computer.iroh.IrohAndroid
 import computer.iroh.LogLevel
 import computer.iroh.RelayMode
 import computer.iroh.setLogLevel
+import java.io.File
+import java.io.FileOutputStream
+import java.io.InputStream
+import java.security.MessageDigest
+import java.security.SecureRandom
 import java.util.UUID
 import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicBoolean
@@ -22,6 +28,7 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.asCoroutineDispatcher
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -29,6 +36,7 @@ import kotlinx.coroutines.withTimeout
 import kotlinx.coroutines.withTimeoutOrNull
 import org.json.JSONArray
 import org.json.JSONObject
+import org.leafreader.android.core.epub.EpubBudgetLimits
 import org.leafreader.android.core.fonts.FontCatalogManager
 import org.leafreader.android.core.model.LibraryBookRecord
 import org.leafreader.android.core.peer.PairingCrypto
@@ -54,6 +62,42 @@ interface AndroidCredentialSyncCallbacks {
     fun exportLocalCredentials(deviceId: String): List<SyncedCredentialWire>
     fun applySyncedCredential(item: SyncedCredentialWire)
     fun onLastPeerUnpaired()
+}
+
+data class LocalCatalogBookInfo(
+    val contentHash: String,
+    val title: String,
+    val author: String,
+    val packageId: String?,
+    val fileSizeBytes: Long?,
+    val overallProgress: Double,
+    val lastOpenedAtMs: Long,
+    val available: Boolean,
+)
+
+data class LocalBookStreamInfo(
+    val contentHash: String,
+    val title: String,
+    val author: String,
+    val packageId: String?,
+    val fileSizeBytes: Long,
+    val inputStream: InputStream,
+)
+
+data class ReceivedBookImportOutcome(
+    val ok: Boolean,
+    val outcome: String, // imported | relinked | already_present | error
+    val bookId: String?,
+    val title: String?,
+    val author: String?,
+    val errorCode: String?,
+)
+
+interface AndroidPeerBookTransferHost {
+    fun listLocalCatalogBooks(): List<LocalCatalogBookInfo>
+    fun openBookInputStream(contentHash: String): LocalBookStreamInfo?
+    fun isLocalBookReadableByHash(contentHash: String): LocalCatalogBookInfo?
+    fun importReceivedBook(tempFile: File, expectedSha256: String): ReceivedBookImportOutcome
 }
 
 internal data class AndroidPendingFreshImport(
@@ -100,12 +144,24 @@ internal data class AndroidPendingActiveUpdate(
 )
 
 internal data class AndroidPairingUiState(
-    val state: String, // idle | connecting | awaiting_confirmation | completed | failed
+    val state: String, // idle | connecting | waiting_for_peer | awaiting_confirmation | completed | failed
     val sas: String? = null,
+    val ticket: String? = null,
+    val expiresAtMs: Long? = null,
     val peerDeviceName: String? = null,
     val peerPlatform: String? = null,
     val peerEndpointId: String? = null,
     val reason: String? = null,
+)
+
+internal class ActiveHostedPairing(
+    val secret: ByteArray,
+    val ticket: String,
+    val expiresAtMs: Long,
+    var failedAttempts: Int = 0,
+    var inFlight: Boolean = false,
+    var confirmDeferred: CompletableDeferred<Boolean>? = null,
+    var expiryJob: Job? = null,
 )
 
 internal data class AndroidPeerStatusSnapshot(
@@ -127,6 +183,7 @@ class AndroidPeerClient(
     private val libraryService: LeafLibraryService,
     private val fontCatalogManager: FontCatalogManager,
     private val credentialCallbacks: AndroidCredentialSyncCallbacks,
+    private val bookTransferHost: AndroidPeerBookTransferHost,
 ) {
     companion object {
         private val irohInitialized = AtomicBoolean(false)
@@ -136,7 +193,7 @@ class AndroidPeerClient(
 
     private val appContext = context.applicationContext
     private val store = AndroidPeerStore(appContext)
-    private val dispatcher = Executors.newFixedThreadPool(2).asCoroutineDispatcher()
+    private val dispatcher = Executors.newFixedThreadPool(4).asCoroutineDispatcher()
     private val scope = CoroutineScope(SupervisorJob() + dispatcher)
     private val endpointMutex = Mutex()
 
@@ -150,6 +207,9 @@ class AndroidPeerClient(
     private var pairingUiState = AndroidPairingUiState("idle")
     private var pairingConfirmDeferred: CompletableDeferred<Boolean>? = null
     private var activePairingJob: Job? = null
+    private var hostedPairing: ActiveHostedPairing? = null
+    private var acceptLoopJob: Job? = null
+    private val activeStreamsByPeer = mutableMapOf<String, Int>()
 
     private val freshImportPrompts = mutableListOf<AndroidPendingFreshImport>()
     private val legacyConflicts = mutableListOf<AndroidPendingLegacyConflict>()
@@ -177,6 +237,15 @@ class AndroidPeerClient(
 
     fun onResume() {
         foregrounded = true
+        if (!destroyed && store.getPreferences().librarySyncEnabled && store.listPairedPeers().isNotEmpty()) {
+            scope.launch {
+                try {
+                    ensureEndpoint()
+                } catch (_: Throwable) {
+                    // Best-effort listener warm-up when foregrounded
+                }
+            }
+        }
     }
 
     fun onPause() {
@@ -260,6 +329,8 @@ class AndroidPeerClient(
             put("pairing", JSONObject().apply {
                 put("state", pairing.state)
                 pairing.sas?.let { put("sas", it) }
+                pairing.ticket?.let { put("ticket", it) }
+                pairing.expiresAtMs?.let { put("expiresAt", it) }
                 pairing.peerDeviceName?.let { put("peerDeviceName", it) }
                 pairing.peerPlatform?.let { put("peerPlatform", it) }
                 pairing.peerEndpointId?.let { put("peerEndpointId", it) }
@@ -350,6 +421,13 @@ class AndroidPeerClient(
         store.savePreferences(next)
         if (relayChanged) {
             scope.launch { shutdownEndpoint() }
+        } else if (foregrounded && next.librarySyncEnabled && store.listPairedPeers().isNotEmpty()) {
+            scope.launch {
+                try {
+                    ensureEndpoint()
+                } catch (_: Throwable) {
+                }
+            }
         }
         return buildStatusJson()
     }
@@ -510,7 +588,7 @@ class AndroidPeerClient(
     }
 
     fun confirmPairing(accepted: Boolean): JSONObject {
-        val deferred = synchronized(stateLock) { pairingConfirmDeferred }
+        val deferred = synchronized(stateLock) { pairingConfirmDeferred ?: hostedPairing?.confirmDeferred }
         deferred?.complete(accepted)
         if (!accepted) {
             synchronized(stateLock) {
@@ -523,16 +601,310 @@ class AndroidPeerClient(
     fun cancelPairing(): JSONObject {
         val job: Job?
         val deferred: CompletableDeferred<Boolean>?
+        val hosted: ActiveHostedPairing?
         synchronized(stateLock) {
             job = activePairingJob
             activePairingJob = null
             deferred = pairingConfirmDeferred
             pairingConfirmDeferred = null
+            hosted = hostedPairing
+            hostedPairing = null
             pairingUiState = AndroidPairingUiState("idle")
         }
         deferred?.complete(false)
         job?.cancel()
+        if (hosted != null) {
+            hosted.expiryJob?.cancel()
+            hosted.confirmDeferred?.complete(false)
+            hosted.secret.fill(0)
+        }
         return buildStatusJson()
+    }
+
+    suspend fun startHostingPairing(): JSONObject {
+        cancelPairing()
+        val ep = try {
+            ensureEndpoint()
+        } catch (_: PeerIdentityUnreadableException) {
+            identityUnreadable = true
+            synchronized(stateLock) {
+                pairingUiState = AndroidPairingUiState("failed", reason = "PEER_IDENTITY_UNREADABLE")
+            }
+            return buildStatusJson()
+        } catch (_: Throwable) {
+            synchronized(stateLock) {
+                pairingUiState = AndroidPairingUiState("failed", reason = "SERVICE_UNAVAILABLE")
+            }
+            return buildStatusJson()
+        }
+        withTimeoutOrNull(2_000L) {
+            try { ep.online() } catch (_: Throwable) {}
+        }
+        val myEndpointId = ep.id().toString()
+        val relayHint = try { ep.addr().relayUrl() } catch (_: Throwable) { null }
+            ?: store.getPreferences().customRelayUrl
+        val secret = ByteArray(32).also { SecureRandom().nextBytes(it) }
+        val ticket = PairingTicket.format(myEndpointId, secret, relayHint)
+        val expiresAtMs = System.currentTimeMillis() + PeerProtocolLimits.PAIRING_TTL_MS
+        val active = ActiveHostedPairing(
+            secret = secret,
+            ticket = ticket,
+            expiresAtMs = expiresAtMs,
+        )
+        active.expiryJob = scope.launch {
+            delay(PeerProtocolLimits.PAIRING_TTL_MS)
+            val shouldExpire = synchronized(stateLock) { hostedPairing === active }
+            if (shouldExpire) {
+                synchronized(stateLock) {
+                    if (hostedPairing === active) {
+                        hostedPairing = null
+                        pairingUiState = AndroidPairingUiState("failed", reason = "PAIRING_EXPIRED")
+                    }
+                }
+                active.confirmDeferred?.complete(false)
+                active.secret.fill(0)
+            }
+        }
+        synchronized(stateLock) {
+            hostedPairing = active
+            pairingUiState = AndroidPairingUiState(
+                state = "waiting_for_peer",
+                ticket = ticket,
+                expiresAtMs = expiresAtMs,
+            )
+        }
+        return buildStatusJson()
+    }
+
+    // --- Peer book catalog & on-demand transfer (Android client) ---
+
+    fun getPeerBookCatalog(endpointId: String): JSONObject {
+        val peer = store.getPairedPeer(endpointId) ?: throw RemoteOllamaFailure("NOT_FOUND")
+        val (cached, lastSyncedAt) = store.listPeerBookCatalog(endpointId)
+        val localResult = libraryService.listBooks()
+        val localByHash = if (localResult.ok()) {
+            localResult.value().associateBy { it.contentSha256() }
+        } else {
+            emptyMap()
+        }
+        return JSONObject().apply {
+            put("endpointId", peer.endpointId)
+            put("deviceName", peer.deviceName)
+            put("platform", peer.platform)
+            if (lastSyncedAt != null) put("lastSyncedAt", lastSyncedAt) else put("lastSyncedAt", JSONObject.NULL)
+            put("books", JSONArray().apply {
+                cached.forEach { item ->
+                    val local = localByHash[item.contentHash]
+                    put(JSONObject().apply {
+                        put("peerEndpointId", peer.endpointId)
+                        put("contentHash", item.contentHash)
+                        put("title", item.title)
+                        put("author", item.author)
+                        if (item.packageId != null) put("packageId", item.packageId)
+                        if (item.fileSizeBytes != null) put("fileSizeBytes", item.fileSizeBytes)
+                        put("overallProgress", item.overallProgress)
+                        put("lastOpenedAt", item.lastOpenedAtMs)
+                        put("available", item.available)
+                        put("syncedAt", item.syncedAtMs)
+                        put("onThisDevice", local != null)
+                        if (local != null) put("localBookId", local.bookId())
+                    })
+                }
+            })
+        }
+    }
+
+    suspend fun refreshPeerBookCatalog(endpointId: String): JSONObject {
+        val peer = store.getPairedPeer(endpointId) ?: throw RemoteOllamaFailure("NOT_FOUND")
+        val prefs = store.getPreferences()
+        val deviceId = store.getOrCreateDeviceId()
+        var conn: Connection? = null
+        try {
+            val (openedConn, _) = connectPeerRpc(peer)
+            conn = openedConn
+            val myRelay = try { endpoint?.addr()?.relayUrl() } catch (_: Throwable) { null }
+                ?: prefs.customRelayUrl
+            val allBooks = mutableListOf<AndroidPeerCatalogBook>()
+            var cursor: String? = null
+            var page = 0
+            val nowMs = System.currentTimeMillis()
+
+            do {
+                if (page > 100) break
+                val bi = openedConn.openBi()
+                val reqId = UUID.randomUUID().toString()
+                writeFrame(
+                    bi,
+                    JSONObject().apply {
+                        put("type", "book_catalog_request")
+                        put("protocolVersion", PeerProtocolLimits.PROTOCOL_VERSION)
+                        put("requestId", reqId)
+                        put("senderDeviceId", deviceId)
+                        put("senderDeviceName", prefs.deviceName)
+                        if (!myRelay.isNullOrBlank()) put("senderRelayUrl", myRelay)
+                        if (cursor != null) put("cursor", cursor)
+                    },
+                    PeerProtocolLimits.MAX_CONTROL_FRAME_BYTES,
+                )
+                bi.send().finish()
+
+                val resp = withTimeout(PeerProtocolLimits.CATALOG_TIMEOUT_MS) {
+                    readFrameJson(bi, PeerProtocolLimits.MAX_SYNC_FRAME_BYTES)
+                }
+                if (resp.optString("type") == "rpc_error") {
+                    throw RemoteOllamaFailure(resp.optString("code", "SERVICE_ERROR"))
+                }
+                if (resp.optString("type") != "book_catalog_response") {
+                    throw RemoteOllamaFailure("INVALID_RESPONSE")
+                }
+                if (!resp.optBoolean("ok", false)) {
+                    throw RemoteOllamaFailure(resp.optString("errorCode", "SERVICE_ERROR"))
+                }
+                val serverName = resp.optString("serverDeviceName").ifEmpty { null }
+                if (serverName != null && serverName != peer.deviceName) {
+                    store.updatePeerDeviceName(endpointId, serverName)
+                }
+                val arr = resp.optJSONArray("books")
+                if (arr != null) {
+                    for (i in 0 until arr.length()) {
+                        val b = arr.getJSONObject(i)
+                        val hash = b.optString("contentHash")
+                        if (!hash.matches(Regex("^[0-9a-f]{64}$"))) continue
+                        allBooks.add(
+                            AndroidPeerCatalogBook(
+                                contentHash = hash,
+                                title = b.optString("title", "Untitled book").ifEmpty { "Untitled book" }.take(500),
+                                author = b.optString("author", "").take(300),
+                                packageId = b.optString("packageId").ifEmpty { null },
+                                fileSizeBytes = if (b.has("fileSizeBytes") && !b.isNull("fileSizeBytes")) b.optLong("fileSizeBytes") else null,
+                                overallProgress = b.optDouble("overallProgress", 0.0).coerceIn(0.0, 1.0),
+                                lastOpenedAtMs = b.optLong("lastOpenedAt", 0L).coerceAtLeast(0L),
+                                available = b.optBoolean("available", true),
+                                syncedAtMs = nowMs,
+                            ),
+                        )
+                    }
+                }
+                cursor = resp.optString("nextCursor").ifEmpty { null }
+                page += 1
+            } while (cursor != null)
+
+            store.replacePeerBookCatalog(endpointId, allBooks, nowMs)
+            return getPeerBookCatalog(endpointId)
+        } catch (ex: RemoteOllamaFailure) {
+            throw ex
+        } catch (ex: Throwable) {
+            android.util.Log.w("LeafPeer", "refreshPeerBookCatalog failed: ${ex.javaClass.simpleName}: ${ex.message}")
+            throw RemoteOllamaFailure("PEER_OFFLINE")
+        } finally {
+            try { conn?.close(0L, "catalog_done".toByteArray(Charsets.UTF_8)) } catch (_: Throwable) {}
+        }
+    }
+
+    suspend fun requestBookFromPeer(endpointId: String, contentHash: String): JSONObject {
+        val peer = store.getPairedPeer(endpointId) ?: throw RemoteOllamaFailure("NOT_FOUND")
+        val existingReadable = bookTransferHost.isLocalBookReadableByHash(contentHash)
+        if (existingReadable != null) {
+            val existingRec = libraryService.listBooks().value().firstOrNull { it.contentSha256() == contentHash }
+            return JSONObject().apply {
+                put("outcome", "already_present")
+                if (existingRec != null) put("bookId", existingRec.bookId())
+                put("title", existingReadable.title)
+                put("author", existingReadable.author)
+            }
+        }
+
+        var conn: Connection? = null
+        var tempFile: File? = null
+        try {
+            val (openedConn, _) = connectPeerRpc(peer)
+            conn = openedConn
+            val bi = openedConn.openBi()
+            val reqId = UUID.randomUUID().toString()
+            writeFrame(
+                bi,
+                JSONObject().apply {
+                    put("type", "book_transfer_request")
+                    put("protocolVersion", PeerProtocolLimits.PROTOCOL_VERSION)
+                    put("requestId", reqId)
+                    put("contentHash", contentHash)
+                },
+                PeerProtocolLimits.MAX_CONTROL_FRAME_BYTES,
+            )
+            bi.send().finish()
+
+            val header = withTimeout(PeerProtocolLimits.CATALOG_TIMEOUT_MS) {
+                readFrameJson(bi, PeerProtocolLimits.MAX_CONTROL_FRAME_BYTES)
+            }
+            when (header.optString("type")) {
+                "book_transfer_error" -> {
+                    val code = header.optString("code", "INTERNAL_ERROR")
+                    throw RemoteOllamaFailure(code)
+                }
+                "rpc_error" -> {
+                    throw RemoteOllamaFailure(header.optString("code", "SERVICE_ERROR"))
+                }
+                "book_transfer_start" -> {
+                    // continue
+                }
+                else -> throw RemoteOllamaFailure("INVALID_RESPONSE")
+            }
+
+            if (header.optString("requestId") != reqId || header.optString("contentHash") != contentHash) {
+                throw RemoteOllamaFailure("INVALID_RESPONSE")
+            }
+            val fileSizeBytes = header.optLong("fileSizeBytes", -1L)
+            if (fileSizeBytes <= 0L || fileSizeBytes > EpubBudgetLimits.DEFAULT_MAX_ARCHIVE_BYTES) {
+                throw RemoteOllamaFailure("TOO_LARGE")
+            }
+
+            val transferDir = File(appContext.cacheDir, "peer_book_transfers").apply { mkdirs() }
+            val partFile = File(transferDir, "leaf-transfer-${UUID.randomUUID()}.part")
+            tempFile = partFile
+
+            val digest = MessageDigest.getInstance("SHA-256")
+            val deadlineMs = System.currentTimeMillis() + PeerProtocolLimits.BOOK_TRANSFER_TIMEOUT_MS
+            var remaining = fileSizeBytes
+            FileOutputStream(partFile).use { fos ->
+                while (remaining > 0L) {
+                    val leftMs = deadlineMs - System.currentTimeMillis()
+                    if (leftMs <= 0L) throw RemoteOllamaFailure("PEER_TIMEOUT")
+                    val want = minOf(remaining, PeerProtocolLimits.BOOK_TRANSFER_CHUNK_BYTES.toLong()).toInt()
+                    val chunk = withTimeout(leftMs) {
+                        bi.recv().readExact(want.toUInt())
+                    }
+                    if (chunk.size != want) throw RemoteOllamaFailure("SOURCE_UNREADABLE")
+                    digest.update(chunk)
+                    fos.write(chunk)
+                    remaining -= chunk.size.toLong()
+                }
+                fos.flush()
+            }
+
+            val actualSha = digest.digest().joinToString("") { "%02x".format(it) }
+            if (actualSha != contentHash) {
+                throw RemoteOllamaFailure("SOURCE_CHANGED")
+            }
+
+            val imported = bookTransferHost.importReceivedBook(partFile, contentHash)
+            if (!imported.ok) {
+                throw RemoteOllamaFailure(imported.errorCode ?: "INVALID_EPUB")
+            }
+            return JSONObject().apply {
+                put("outcome", imported.outcome)
+                imported.bookId?.let { put("bookId", it) }
+                put("title", imported.title ?: header.optString("title", "Untitled book"))
+                put("author", imported.author ?: header.optString("author", ""))
+            }
+        } catch (ex: RemoteOllamaFailure) {
+            throw ex
+        } catch (ex: Throwable) {
+            android.util.Log.w("LeafPeer", "requestBookFromPeer failed: ${ex.javaClass.simpleName}: ${ex.message}")
+            throw RemoteOllamaFailure("PEER_OFFLINE")
+        } finally {
+            try { tempFile?.delete() } catch (_: Throwable) {}
+            try { conn?.close(0L, "transfer_done".toByteArray(Charsets.UTF_8)) } catch (_: Throwable) {}
+        }
     }
 
     suspend fun unpairPeer(endpointId: String): JSONObject {
@@ -706,6 +1078,7 @@ class AndroidPeerClient(
                 serverNowMs = serverNowMs,
                 allowClockSkewOverride = allowClockSkewOverride,
             )
+            store.mergeSyncEntriesIntoPeerCatalog(peer.endpointId, allRemoteBooks, System.currentTimeMillis())
             // Opportunistically flush any locally queued Anki words over the same open connection.
             try {
                 flushPendingAnkiOnConnection(openedConn)
@@ -1571,16 +1944,582 @@ class AndroidPeerClient(
         }
         endpoint = ep
         localEndpointId = ep.id().toString()
+        startAcceptLoop(ep)
         ep
     }
 
     private suspend fun shutdownEndpoint() = endpointMutex.withLock {
+        val loop = acceptLoopJob
+        acceptLoopJob = null
+        loop?.cancel()
         val ep = endpoint ?: return
         endpoint = null
         try {
             ep.shutdown()
         } catch (_: Throwable) {
         }
+    }
+
+    private fun startAcceptLoop(ep: Endpoint) {
+        acceptLoopJob?.cancel()
+        acceptLoopJob = scope.launch {
+            try {
+                while (!destroyed && endpoint === ep && !ep.isClosed()) {
+                    val incoming = ep.acceptNext() ?: break
+                    launch { handleIncomingConnection(incoming) }
+                }
+            } catch (_: Throwable) {
+                // Endpoint closed or cancelled
+            }
+        }
+    }
+
+    private suspend fun handleIncomingConnection(incoming: Incoming) {
+        var conn: Connection? = null
+        try {
+            val accepting = incoming.accept()
+            val alpn = accepting.alpn().toString(Charsets.UTF_8)
+            conn = accepting.connect()
+            val remoteEndpointId = conn.remoteId().toString()
+            when (alpn) {
+                PeerProtocolLimits.ALPN_PAIR -> handleIncomingPairingConnection(conn, remoteEndpointId)
+                PeerProtocolLimits.ALPN_RPC -> handleIncomingRpcConnection(conn, remoteEndpointId)
+                else -> conn.close(400L, "unknown_alpn".toByteArray(Charsets.UTF_8))
+            }
+        } catch (_: Throwable) {
+            try { conn?.close(500L, "handshake_error".toByteArray(Charsets.UTF_8)) } catch (_: Throwable) {}
+        }
+    }
+
+    private suspend fun handleIncomingPairingConnection(conn: Connection, remoteEndpointId: String) {
+        val active = synchronized(stateLock) { hostedPairing }
+        suspend fun rejectAndClose(code: String) {
+            try {
+                val bi = withTimeout(2_000L) { conn.acceptBi() }
+                writeFrame(
+                    bi,
+                    JSONObject().apply {
+                        put("type", "pair_reject")
+                        put("protocolVersion", PeerProtocolLimits.PROTOCOL_VERSION)
+                        put("code", code)
+                    },
+                    PeerProtocolLimits.MAX_CONTROL_FRAME_BYTES,
+                )
+                bi.send().finish()
+            } catch (_: Throwable) {}
+            try { conn.close(403L, code.toByteArray(Charsets.UTF_8)) } catch (_: Throwable) {}
+        }
+
+        if (active == null) {
+            rejectAndClose("PAIRING_CLOSED")
+            return
+        }
+        if (System.currentTimeMillis() > active.expiresAtMs) {
+            cancelPairing()
+            rejectAndClose("PAIRING_EXPIRED")
+            return
+        }
+        if (active.failedAttempts >= PeerProtocolLimits.PAIRING_MAX_FAILED_ATTEMPTS) {
+            cancelPairing()
+            rejectAndClose("PAIRING_RATE_LIMITED")
+            return
+        }
+        if (active.inFlight) {
+            rejectAndClose("PAIRING_BUSY")
+            return
+        }
+
+        active.inFlight = true
+        try {
+            val bi = conn.acceptBi()
+            val initMsg = withTimeout(PeerProtocolLimits.STATUS_TIMEOUT_MS * 2) {
+                readFrameJson(bi, PeerProtocolLimits.MAX_CONTROL_FRAME_BYTES)
+            }
+            if (initMsg.optString("type") != "pair_init" || initMsg.optInt("protocolVersion", -1) != PeerProtocolLimits.PROTOCOL_VERSION) {
+                active.failedAttempts += 1
+                writeFrame(
+                    bi,
+                    JSONObject().apply {
+                        put("type", "pair_reject")
+                        put("protocolVersion", PeerProtocolLimits.PROTOCOL_VERSION)
+                        put("code", "PROTOCOL_MISMATCH")
+                    },
+                    PeerProtocolLimits.MAX_CONTROL_FRAME_BYTES,
+                )
+                bi.send().finish()
+                return
+            }
+            val myEndpointId = localEndpointId ?: throw IllegalStateException("Missing localEndpointId")
+            val expectedInitProof = PairingCrypto.computeInitiatorProof(active.secret, remoteEndpointId, myEndpointId)
+            if (!PairingCrypto.verifyHexProofConstantTime(expectedInitProof, initMsg.optString("initiatorProof"))) {
+                active.failedAttempts += 1
+                writeFrame(
+                    bi,
+                    JSONObject().apply {
+                        put("type", "pair_reject")
+                        put("protocolVersion", PeerProtocolLimits.PROTOCOL_VERSION)
+                        put("code", "PAIRING_INVALID_PROOF")
+                    },
+                    PeerProtocolLimits.MAX_CONTROL_FRAME_BYTES,
+                )
+                bi.send().finish()
+                return
+            }
+
+            val peerDeviceId = initMsg.getString("deviceId")
+            val peerDeviceName = initMsg.getString("deviceName").trim().take(80).ifEmpty { "Leaf Device" }
+            val peerPlatform = initMsg.optString("platform", "android")
+            val responderProof = PairingCrypto.computeResponderProof(active.secret, myEndpointId, remoteEndpointId)
+            val prefs = store.getPreferences()
+
+            writeFrame(
+                bi,
+                JSONObject().apply {
+                    put("type", "pair_challenge")
+                    put("protocolVersion", PeerProtocolLimits.PROTOCOL_VERSION)
+                    put("deviceId", store.getOrCreateDeviceId())
+                    put("deviceName", prefs.deviceName)
+                    put("platform", "android")
+                    put("responderProof", responderProof)
+                },
+                PeerProtocolLimits.MAX_CONTROL_FRAME_BYTES,
+            )
+
+            val sas = PairingCrypto.derivePairingSas(active.secret, remoteEndpointId, myEndpointId)
+            val confirmDeferred = CompletableDeferred<Boolean>()
+            synchronized(stateLock) {
+                active.confirmDeferred = confirmDeferred
+                pairingUiState = AndroidPairingUiState(
+                    state = "awaiting_confirmation",
+                    sas = sas,
+                    peerDeviceName = peerDeviceName,
+                    peerPlatform = peerPlatform,
+                    peerEndpointId = remoteEndpointId,
+                    expiresAtMs = active.expiresAtMs,
+                )
+            }
+
+            val localAccepted = withTimeout(PeerProtocolLimits.PAIRING_TTL_MS) { confirmDeferred.await() }
+            writeFrame(
+                bi,
+                JSONObject().apply {
+                    put("type", "pair_confirm")
+                    put("protocolVersion", PeerProtocolLimits.PROTOCOL_VERSION)
+                    put("accepted", localAccepted)
+                },
+                PeerProtocolLimits.MAX_CONTROL_FRAME_BYTES,
+            )
+            bi.send().finish()
+
+            val remoteConfirm = try {
+                withTimeout(PeerProtocolLimits.PAIRING_TTL_MS) {
+                    readFrameJson(bi, PeerProtocolLimits.MAX_CONTROL_FRAME_BYTES)
+                }
+            } catch (_: Throwable) {
+                null
+            }
+            val remoteAccepted = remoteConfirm?.optString("type") == "pair_confirm" &&
+                remoteConfirm.optBoolean("accepted", false)
+
+            if (localAccepted && remoteAccepted && synchronized(stateLock) { hostedPairing === active }) {
+                val now = System.currentTimeMillis()
+                store.upsertPairedPeer(
+                    AndroidPairedPeer(
+                        endpointId = remoteEndpointId,
+                        deviceId = peerDeviceId,
+                        deviceName = peerDeviceName,
+                        platform = peerPlatform,
+                        relayUrlHint = null,
+                        pairedAtMs = now,
+                        lastSeenAtMs = now,
+                        credentialSyncEnabled = false,
+                    ),
+                )
+                if (!prefs.librarySyncEnabled) {
+                    store.savePreferences(prefs.copy(librarySyncEnabled = true))
+                }
+                active.expiryJob?.cancel()
+                active.secret.fill(0)
+                synchronized(stateLock) {
+                    hostedPairing = null
+                    pairingUiState = AndroidPairingUiState(
+                        state = "completed",
+                        peerDeviceName = peerDeviceName,
+                        peerPlatform = peerPlatform,
+                        peerEndpointId = remoteEndpointId,
+                    )
+                }
+            } else {
+                synchronized(stateLock) {
+                    if (hostedPairing === active) hostedPairing = null
+                    pairingUiState = AndroidPairingUiState("failed", reason = "PAIRING_REJECTED")
+                }
+                active.expiryJob?.cancel()
+                active.secret.fill(0)
+            }
+        } catch (_: Throwable) {
+            active.inFlight = false
+        } finally {
+            active.inFlight = false
+            try { conn.close(0L, "pair_done".toByteArray(Charsets.UTF_8)) } catch (_: Throwable) {}
+        }
+    }
+
+    private suspend fun handleIncomingRpcConnection(conn: Connection, remoteEndpointId: String) {
+        // Authenticate TLS EndpointId BEFORE reading any stream bytes.
+        if (store.getPairedPeer(remoteEndpointId) == null) {
+            try { conn.close(401L, "unauthorized".toByteArray(Charsets.UTF_8)) } catch (_: Throwable) {}
+            return
+        }
+        store.updatePeerLastSeen(remoteEndpointId, System.currentTimeMillis())
+
+        try {
+            while (!destroyed && store.getPairedPeer(remoteEndpointId) != null) {
+                val bi = conn.acceptBi()
+                val allowed = synchronized(stateLock) {
+                    val count = activeStreamsByPeer[remoteEndpointId] ?: 0
+                    if (count >= PeerProtocolLimits.MAX_CONCURRENT_STREAMS_PER_PEER) {
+                        false
+                    } else {
+                        activeStreamsByPeer[remoteEndpointId] = count + 1
+                        true
+                    }
+                }
+                if (!allowed) {
+                    sendIncomingRpcError(bi, null, "RATE_LIMITED")
+                    continue
+                }
+                scope.launch {
+                    try {
+                        handleIncomingRpcStream(remoteEndpointId, bi)
+                    } finally {
+                        synchronized(stateLock) {
+                            val remaining = (activeStreamsByPeer[remoteEndpointId] ?: 1) - 1
+                            if (remaining <= 0) activeStreamsByPeer.remove(remoteEndpointId)
+                            else activeStreamsByPeer[remoteEndpointId] = remaining
+                        }
+                    }
+                }
+            }
+        } catch (_: Throwable) {
+            // Connection closed
+        }
+    }
+
+    private suspend fun handleIncomingRpcStream(remoteEndpointId: String, bi: BiStream) {
+        val req = try {
+            val header = bi.recv().readExact(4u)
+            val length = PeerFrameCodec.parseLengthHeader(header, PeerProtocolLimits.MAX_SYNC_FRAME_BYTES)
+            val body = bi.recv().readExact(length.toUInt())
+            val text = PeerFrameCodec.decodeUtf8Payload(body, PeerProtocolLimits.MAX_SYNC_FRAME_BYTES)
+            val obj = JSONObject(text)
+            if (obj.optString("type") != "sync_request" && length > PeerProtocolLimits.MAX_CONTROL_FRAME_BYTES) {
+                sendIncomingRpcError(bi, null, "FRAME_TOO_LARGE")
+                return
+            }
+            obj
+        } catch (_: Throwable) {
+            sendIncomingRpcError(bi, null, "INVALID_REQUEST")
+            return
+        }
+
+        if (req.optInt("protocolVersion", -1) != PeerProtocolLimits.PROTOCOL_VERSION) {
+            sendIncomingRpcError(bi, req.optString("requestId").ifEmpty { null }, "PROTOCOL_MISMATCH")
+            return
+        }
+
+        val reqId = req.optString("requestId")
+        val prefs = store.getPreferences()
+        store.updatePeerLastSeen(remoteEndpointId, System.currentTimeMillis())
+
+        when (req.optString("type")) {
+            "status_request" -> {
+                writeFrame(
+                    bi,
+                    JSONObject().apply {
+                        put("type", "status_response")
+                        put("protocolVersion", PeerProtocolLimits.PROTOCOL_VERSION)
+                        put("requestId", reqId)
+                        put("serverDeviceId", store.getOrCreateDeviceId())
+                        put("serverDeviceName", prefs.deviceName)
+                        put("serverNowMs", System.currentTimeMillis())
+                        put("capabilities", JSONObject().apply {
+                            put("librarySync", prefs.librarySyncEnabled)
+                            put("credentialSync", prefs.librarySyncEnabled && prefs.credentialSyncEnabled)
+                            put("remoteOllama", false)
+                            put("remoteAnki", false)
+                            put("bookTransfer", prefs.librarySyncEnabled)
+                        })
+                    },
+                    PeerProtocolLimits.MAX_CONTROL_FRAME_BYTES,
+                )
+                bi.send().finish()
+            }
+
+            "book_catalog_request" -> {
+                val senderRelay = req.optString("senderRelayUrl").ifEmpty { null }
+                if (senderRelay != null && PairingTicket.isValidRelayUrl(senderRelay)) {
+                    store.updatePeerLastSeen(remoteEndpointId, System.currentTimeMillis(), senderRelay)
+                }
+                val senderName = req.optString("senderDeviceName").ifEmpty { null }
+                if (senderName != null) {
+                    store.updatePeerDeviceName(remoteEndpointId, senderName)
+                }
+                if (!prefs.librarySyncEnabled) {
+                    writeFrame(
+                        bi,
+                        JSONObject().apply {
+                            put("type", "book_catalog_response")
+                            put("protocolVersion", PeerProtocolLimits.PROTOCOL_VERSION)
+                            put("requestId", reqId)
+                            put("ok", false)
+                            put("errorCode", "DISABLED")
+                        },
+                        PeerProtocolLimits.MAX_CONTROL_FRAME_BYTES,
+                    )
+                    bi.send().finish()
+                    return
+                }
+                val allBooks = bookTransferHost.listLocalCatalogBooks()
+                val startOffset = req.optString("cursor").toIntOrNull()?.coerceAtLeast(0) ?: 0
+                val endOffset = minOf(startOffset + PeerProtocolLimits.MAX_CATALOG_BATCH_BOOKS, allBooks.size)
+                val pageBooks = if (startOffset < allBooks.size) allBooks.subList(startOffset, endOffset) else emptyList()
+                val nextCursor = if (endOffset < allBooks.size) endOffset.toString() else null
+
+                writeFrame(
+                    bi,
+                    JSONObject().apply {
+                        put("type", "book_catalog_response")
+                        put("protocolVersion", PeerProtocolLimits.PROTOCOL_VERSION)
+                        put("requestId", reqId)
+                        put("ok", true)
+                        put("serverDeviceId", store.getOrCreateDeviceId())
+                        put("serverDeviceName", prefs.deviceName)
+                        put("serverPlatform", "android")
+                        put("books", JSONArray().apply {
+                            pageBooks.forEach { b ->
+                                put(JSONObject().apply {
+                                    put("contentHash", b.contentHash)
+                                    put("title", b.title.take(500).ifEmpty { "Untitled book" })
+                                    put("author", b.author.take(300))
+                                    if (!b.packageId.isNullOrBlank()) put("packageId", b.packageId.take(500))
+                                    if (b.fileSizeBytes != null && b.fileSizeBytes >= 0L) put("fileSizeBytes", b.fileSizeBytes)
+                                    put("overallProgress", b.overallProgress.coerceIn(0.0, 1.0))
+                                    put("lastOpenedAt", b.lastOpenedAtMs.coerceAtLeast(0L))
+                                    put("available", b.available)
+                                })
+                            }
+                        })
+                        if (nextCursor != null) put("nextCursor", nextCursor)
+                    },
+                    PeerProtocolLimits.MAX_SYNC_FRAME_BYTES,
+                )
+                bi.send().finish()
+            }
+
+            "book_transfer_request" -> {
+                handleIncomingBookTransferRequest(reqId, req.optString("contentHash"), bi, prefs)
+            }
+
+            "sync_request" -> {
+                if (!prefs.librarySyncEnabled) {
+                    sendIncomingRpcError(bi, reqId, "DISABLED")
+                    return
+                }
+                val incomingBooksArr = req.optJSONArray("books")
+                val incomingBooks = mutableListOf<JSONObject>()
+                if (incomingBooksArr != null) {
+                    for (i in 0 until incomingBooksArr.length()) {
+                        incomingBooks.add(incomingBooksArr.getJSONObject(i))
+                    }
+                }
+                val localBooksResult = libraryService.listBooks()
+                val localBooks = if (localBooksResult.ok()) localBooksResult.value() else emptyList()
+                val remoteCreds = if (prefs.credentialSyncEnabled && req.optBoolean("includeCredentials", false)) {
+                    req.optJSONArray("credentials")
+                } else {
+                    null
+                }
+                reconcileIncomingSync(
+                    localBooks = localBooks,
+                    remoteBooks = incomingBooks,
+                    remoteSettings = if (req.optBoolean("includeSettings", false)) req.optJSONObject("settings") else null,
+                    remoteCredentials = remoteCreds,
+                    serverNowMs = req.optLong("senderNowMs", System.currentTimeMillis()),
+                    allowClockSkewOverride = false,
+                )
+                store.mergeSyncEntriesIntoPeerCatalog(remoteEndpointId, incomingBooks, System.currentTimeMillis())
+
+                val updatedLocalBooks = libraryService.listBooks().let { if (it.ok()) it.value() else emptyList() }
+                val startOffset = req.optString("cursor").toIntOrNull()?.coerceAtLeast(0) ?: 0
+                val endOffset = minOf(startOffset + PeerProtocolLimits.MAX_SYNC_BATCH_BOOKS, updatedLocalBooks.size)
+                val pageBooks = if (startOffset < updatedLocalBooks.size) updatedLocalBooks.subList(startOffset, endOffset) else emptyList()
+                val nextCursor = if (endOffset < updatedLocalBooks.size) endOffset.toString() else null
+                val outCreds = if (startOffset == 0 && prefs.credentialSyncEnabled && req.optBoolean("includeCredentials", false)) {
+                    credentialCallbacks.exportLocalCredentials(store.getOrCreateDeviceId())
+                } else {
+                    null
+                }
+                writeFrame(
+                    bi,
+                    JSONObject().apply {
+                        put("type", "sync_response")
+                        put("protocolVersion", PeerProtocolLimits.PROTOCOL_VERSION)
+                        put("requestId", reqId)
+                        put("serverDeviceId", store.getOrCreateDeviceId())
+                        put("serverNowMs", System.currentTimeMillis())
+                        if (nextCursor != null) put("nextCursor", nextCursor)
+                        if (startOffset == 0) {
+                            put("settings", buildLocalSettingsBundleJson(libraryService.getSettings().value()))
+                        }
+                        put("books", JSONArray().apply {
+                            pageBooks.forEach { put(buildLocalBookEntryJson(it)) }
+                        })
+                        if (outCreds != null) {
+                            put("credentials", JSONArray().apply {
+                                outCreds.forEach { put(credentialWireToJson(it)) }
+                            })
+                        }
+                        put("capabilities", JSONObject().apply {
+                            put("librarySync", prefs.librarySyncEnabled)
+                            put("credentialSync", prefs.credentialSyncEnabled)
+                        })
+                    },
+                    PeerProtocolLimits.MAX_SYNC_FRAME_BYTES,
+                )
+                bi.send().finish()
+            }
+
+            else -> sendIncomingRpcError(bi, reqId, "INVALID_REQUEST")
+        }
+    }
+
+    private suspend fun handleIncomingBookTransferRequest(
+        reqId: String,
+        contentHash: String,
+        bi: BiStream,
+        prefs: AndroidPeerPreferences,
+    ) {
+        suspend fun sendTransferError(code: String) {
+            try {
+                writeFrame(
+                    bi,
+                    JSONObject().apply {
+                        put("type", "book_transfer_error")
+                        put("protocolVersion", PeerProtocolLimits.PROTOCOL_VERSION)
+                        put("requestId", reqId)
+                        put("code", code)
+                    },
+                    PeerProtocolLimits.MAX_CONTROL_FRAME_BYTES,
+                )
+                bi.send().finish()
+            } catch (_: Throwable) {}
+        }
+
+        if (!prefs.librarySyncEnabled) {
+            sendTransferError("DISABLED")
+            return
+        }
+        if (!contentHash.matches(Regex("^[0-9a-f]{64}$"))) {
+            sendTransferError("NOT_FOUND")
+            return
+        }
+        val verifyStream = bookTransferHost.openBookInputStream(contentHash)
+        if (verifyStream == null) {
+            sendTransferError("NOT_FOUND")
+            return
+        }
+        val measuredBytes: Long
+        val verifiedSha: String
+        try {
+            verifyStream.inputStream.use { input ->
+                val digest = MessageDigest.getInstance("SHA-256")
+                val buf = ByteArray(PeerProtocolLimits.BOOK_TRANSFER_CHUNK_BYTES)
+                var total = 0L
+                while (true) {
+                    val n = input.read(buf)
+                    if (n <= 0) break
+                    total += n.toLong()
+                    if (total > PeerProtocolLimits.MAX_BOOK_TRANSFER_BYTES) {
+                        sendTransferError("TOO_LARGE")
+                        return
+                    }
+                    digest.update(buf, 0, n)
+                }
+                measuredBytes = total
+                verifiedSha = digest.digest().joinToString("") { "%02x".format(it) }
+            }
+        } catch (_: Throwable) {
+            sendTransferError("SOURCE_UNREADABLE")
+            return
+        }
+
+        if (measuredBytes <= 0L || verifiedSha != contentHash) {
+            sendTransferError("SOURCE_UNREADABLE")
+            return
+        }
+
+        val sendStream = bookTransferHost.openBookInputStream(contentHash)
+        if (sendStream == null) {
+            sendTransferError("SOURCE_UNREADABLE")
+            return
+        }
+
+        try {
+            val safeFileName = (sendStream.title
+                .replace(Regex("[<>:\"/\\\\|?*\\x00-\\x1f]"), " ")
+                .replace(Regex("\\s+"), " ")
+                .trim()
+                .ifEmpty { "book-${contentHash.take(8)}" }
+                .take(120)) + ".epub"
+            writeFrame(
+                bi,
+                JSONObject().apply {
+                    put("type", "book_transfer_start")
+                    put("protocolVersion", PeerProtocolLimits.PROTOCOL_VERSION)
+                    put("requestId", reqId)
+                    put("contentHash", contentHash)
+                    put("title", sendStream.title.take(500).ifEmpty { "Untitled book" })
+                    put("author", sendStream.author.take(300))
+                    if (!sendStream.packageId.isNullOrBlank()) put("packageId", sendStream.packageId.take(500))
+                    put("fileSizeBytes", measuredBytes)
+                    put("fileName", safeFileName)
+                },
+                PeerProtocolLimits.MAX_CONTROL_FRAME_BYTES,
+            )
+
+            sendStream.inputStream.use { input ->
+                val buf = ByteArray(PeerProtocolLimits.BOOK_TRANSFER_CHUNK_BYTES)
+                var sent = 0L
+                while (sent < measuredBytes) {
+                    val toRead = minOf(buf.size.toLong(), measuredBytes - sent).toInt()
+                    val n = input.read(buf, 0, toRead)
+                    if (n <= 0) throw IllegalStateException("Unexpected EOF")
+                    val slice = if (n == buf.size) buf else buf.copyOf(n)
+                    bi.send().writeAll(slice)
+                    sent += n.toLong()
+                }
+            }
+            bi.send().finish()
+        } catch (_: Throwable) {
+            try { bi.send().reset(500uL) } catch (_: Throwable) {}
+        }
+    }
+
+    private suspend fun sendIncomingRpcError(bi: BiStream, reqId: String?, code: String) {
+        try {
+            writeFrame(
+                bi,
+                JSONObject().apply {
+                    put("type", "rpc_error")
+                    put("protocolVersion", PeerProtocolLimits.PROTOCOL_VERSION)
+                    if (reqId != null) put("requestId", reqId)
+                    put("code", code)
+                },
+                PeerProtocolLimits.MAX_CONTROL_FRAME_BYTES,
+            )
+            bi.send().finish()
+        } catch (_: Throwable) {}
     }
 
     private suspend fun writeFrame(bi: BiStream, json: JSONObject, maxBytes: Int) {

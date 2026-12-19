@@ -65,6 +65,75 @@ class AndroidPeerBridgeFacade(private val client: AndroidPeerClient) {
         }
     }
 
+    fun startHostingPairing(call: PluginCall) {
+        scope.launch {
+            try {
+                val json = client.startHostingPairing()
+                resolveOnMain(call, JSObject.fromJSONObject(json))
+            } catch (_: Throwable) {
+                errorOnMain(call, SafeErrorCode.SERVICE_UNAVAILABLE)
+            }
+        }
+    }
+
+    fun getPeerBookCatalog(call: PluginCall, endpointId: String) {
+        scope.launch {
+            try {
+                val json = client.getPeerBookCatalog(endpointId)
+                resolveOnMain(call, JSObject.fromJSONObject(json))
+            } catch (ex: RemoteOllamaFailure) {
+                errorOnMain(call, if (ex.code == "NOT_FOUND") SafeErrorCode.NOT_FOUND else SafeErrorCode.SERVICE_UNAVAILABLE)
+            } catch (_: Throwable) {
+                errorOnMain(call, SafeErrorCode.SERVICE_UNAVAILABLE)
+            }
+        }
+    }
+
+    fun refreshPeerBookCatalog(call: PluginCall, endpointId: String) {
+        scope.launch {
+            try {
+                val json = client.refreshPeerBookCatalog(endpointId)
+                resolveOnMain(call, JSObject.fromJSONObject(json))
+            } catch (ex: RemoteOllamaFailure) {
+                val code = when (ex.code) {
+                    "NOT_FOUND" -> SafeErrorCode.NOT_FOUND
+                    "DISABLED" -> SafeErrorCode.UNAUTHORIZED
+                    "PEER_TIMEOUT" -> SafeErrorCode.PEER_TIMEOUT
+                    "PEER_OFFLINE" -> SafeErrorCode.PEER_OFFLINE
+                    else -> SafeErrorCode.SERVICE_UNAVAILABLE
+                }
+                errorOnMain(call, code)
+            } catch (_: Throwable) {
+                errorOnMain(call, SafeErrorCode.PEER_OFFLINE)
+            }
+        }
+    }
+
+    fun requestPeerBook(call: PluginCall, endpointId: String, contentHash: String) {
+        scope.launch {
+            try {
+                val json = client.requestBookFromPeer(endpointId, contentHash)
+                resolveOnMain(call, JSObject.fromJSONObject(json))
+            } catch (ex: RemoteOllamaFailure) {
+                val code = when (ex.code) {
+                    "NOT_FOUND" -> SafeErrorCode.NOT_FOUND
+                    "DISABLED" -> SafeErrorCode.UNAUTHORIZED
+                    "TOO_LARGE", "QUOTA_EXCEEDED" -> SafeErrorCode.QUOTA_EXCEEDED
+                    "SOURCE_UNREADABLE" -> SafeErrorCode.SOURCE_UNREADABLE
+                    "SOURCE_CHANGED" -> SafeErrorCode.SOURCE_CHANGED
+                    "INVALID_EPUB" -> SafeErrorCode.INVALID_EPUB
+                    "UNSUPPORTED_EPUB" -> SafeErrorCode.UNSUPPORTED_EPUB
+                    "PEER_TIMEOUT" -> SafeErrorCode.PEER_TIMEOUT
+                    "PEER_OFFLINE" -> SafeErrorCode.PEER_OFFLINE
+                    else -> SafeErrorCode.SERVICE_UNAVAILABLE
+                }
+                errorOnMain(call, code)
+            } catch (_: Throwable) {
+                errorOnMain(call, SafeErrorCode.PEER_OFFLINE)
+            }
+        }
+    }
+
     fun unpairPeer(call: PluginCall, endpointId: String) {
         scope.launch {
             val json = client.unpairPeer(endpointId)

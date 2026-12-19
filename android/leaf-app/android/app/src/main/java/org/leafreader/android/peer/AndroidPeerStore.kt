@@ -51,6 +51,18 @@ internal data class AndroidPendingAnkiWord(
     val lastError: String?,
 )
 
+internal data class AndroidPeerCatalogBook(
+    val contentHash: String,
+    val title: String,
+    val author: String,
+    val packageId: String?,
+    val fileSizeBytes: Long?,
+    val overallProgress: Double,
+    val lastOpenedAtMs: Long,
+    val available: Boolean,
+    val syncedAtMs: Long,
+)
+
 internal fun defaultAndroidDeviceName(): String {
     val model = Build.MODEL?.trim().orEmpty()
     return if (model.isNotEmpty()) model.take(80) else "Android Phone"
@@ -133,6 +145,23 @@ internal class AndroidPeerStore(context: Context) : AutoCloseable {
                 )
                 """.trimIndent(),
             )
+            execSQL(
+                """
+                CREATE TABLE IF NOT EXISTS peer_book_catalog (
+                    peer_endpoint_id TEXT NOT NULL,
+                    content_hash TEXT NOT NULL,
+                    title TEXT NOT NULL,
+                    author TEXT NOT NULL DEFAULT '',
+                    package_id TEXT NULL,
+                    file_size_bytes INTEGER NULL,
+                    overall_progress REAL NOT NULL DEFAULT 0,
+                    last_opened_at_ms INTEGER NOT NULL DEFAULT 0,
+                    available INTEGER NOT NULL DEFAULT 1,
+                    synced_at_ms INTEGER NOT NULL,
+                    PRIMARY KEY (peer_endpoint_id, content_hash)
+                )
+                """.trimIndent(),
+            )
         }
     }
     private val db by database
@@ -208,6 +237,7 @@ internal class AndroidPeerStore(context: Context) : AutoCloseable {
             try {
                 if (resetPeers) {
                     db.delete("paired_peers", null, null)
+                    db.delete("peer_book_catalog", null, null)
                 }
                 db.delete("peer_identity", "id = 1", null)
                 val values = ContentValues().apply {
@@ -273,8 +303,116 @@ internal class AndroidPeerStore(context: Context) : AutoCloseable {
     }
 
     @Synchronized
-    fun removePairedPeer(endpointId: String): Boolean =
-        db.delete("paired_peers", "endpoint_id = ?", arrayOf(endpointId)) > 0
+    fun updatePeerDeviceName(endpointId: String, deviceName: String) {
+        val clean = deviceName.trim().take(80)
+        if (clean.isEmpty()) return
+        val v = ContentValues().apply { put("device_name", clean) }
+        db.update("paired_peers", v, "endpoint_id = ?", arrayOf(endpointId))
+    }
+
+    @Synchronized
+    fun removePairedPeer(endpointId: String): Boolean {
+        db.delete("peer_book_catalog", "peer_endpoint_id = ?", arrayOf(endpointId))
+        return db.delete("paired_peers", "endpoint_id = ?", arrayOf(endpointId)) > 0
+    }
+
+    @Synchronized
+    fun replacePeerBookCatalog(peerEndpointId: String, books: List<AndroidPeerCatalogBook>, syncedAtMs: Long) {
+        db.beginTransaction()
+        try {
+            db.delete("peer_book_catalog", "peer_endpoint_id = ?", arrayOf(peerEndpointId))
+            for (book in books) {
+                val v = ContentValues().apply {
+                    put("peer_endpoint_id", peerEndpointId)
+                    put("content_hash", book.contentHash)
+                    put("title", book.title.take(500))
+                    put("author", book.author.take(300))
+                    if (book.packageId != null) put("package_id", book.packageId.take(500)) else putNull("package_id")
+                    if (book.fileSizeBytes != null) put("file_size_bytes", book.fileSizeBytes) else putNull("file_size_bytes")
+                    put("overall_progress", book.overallProgress.coerceIn(0.0, 1.0))
+                    put("last_opened_at_ms", book.lastOpenedAtMs.coerceAtLeast(0L))
+                    put("available", if (book.available) 1 else 0)
+                    put("synced_at_ms", syncedAtMs)
+                }
+                db.insertWithOnConflict("peer_book_catalog", null, v, SQLiteDatabase.CONFLICT_REPLACE)
+            }
+            db.setTransactionSuccessful()
+        } finally {
+            db.endTransaction()
+        }
+    }
+
+    @Synchronized
+    fun mergeSyncEntriesIntoPeerCatalog(
+        peerEndpointId: String,
+        entries: List<org.json.JSONObject>,
+        syncedAtMs: Long,
+    ) {
+        if (entries.isEmpty()) return
+        val existingByHash = listPeerBookCatalog(peerEndpointId).first.associateBy { it.contentHash }
+        db.beginTransaction()
+        try {
+            for (entry in entries) {
+                val hash = entry.optString("contentHash").ifEmpty { continue }
+                val prev = existingByHash[hash]
+                val title = entry.optString("title").ifEmpty { prev?.title ?: "Untitled book" }.take(500)
+                val pkg = entry.optString("packageId").ifEmpty { null } ?: prev?.packageId
+                val v = ContentValues().apply {
+                    put("peer_endpoint_id", peerEndpointId)
+                    put("content_hash", hash)
+                    put("title", title)
+                    put("author", prev?.author ?: "")
+                    if (pkg != null) put("package_id", pkg.take(500)) else putNull("package_id")
+                    if (prev?.fileSizeBytes != null) put("file_size_bytes", prev.fileSizeBytes) else putNull("file_size_bytes")
+                    put("overall_progress", entry.optDouble("overallProgress", 0.0).coerceIn(0.0, 1.0))
+                    put("last_opened_at_ms", entry.optLong("lastOpenedAt", 0L).coerceAtLeast(0L))
+                    put("available", if (prev?.available != false) 1 else 0)
+                    put("synced_at_ms", syncedAtMs)
+                }
+                db.insertWithOnConflict("peer_book_catalog", null, v, SQLiteDatabase.CONFLICT_REPLACE)
+            }
+            db.setTransactionSuccessful()
+        } finally {
+            db.endTransaction()
+        }
+    }
+
+    @Synchronized
+    fun listPeerBookCatalog(peerEndpointId: String): Pair<List<AndroidPeerCatalogBook>, Long?> {
+        var latestSyncedAt: Long? = null
+        val list = db.rawQuery(
+            """
+            SELECT content_hash, title, author, package_id, file_size_bytes, overall_progress, last_opened_at_ms, available, synced_at_ms
+            FROM peer_book_catalog
+            WHERE peer_endpoint_id = ?
+            ORDER BY last_opened_at_ms DESC, title COLLATE NOCASE ASC
+            """.trimIndent(),
+            arrayOf(peerEndpointId),
+        ).use { c ->
+            val out = mutableListOf<AndroidPeerCatalogBook>()
+            while (c.moveToNext()) {
+                val syncedAt = c.getLong(8)
+                if (syncedAt > 0L && (latestSyncedAt == null || syncedAt > latestSyncedAt!!)) {
+                    latestSyncedAt = syncedAt
+                }
+                out.add(
+                    AndroidPeerCatalogBook(
+                        contentHash = c.getString(0),
+                        title = c.getString(1),
+                        author = c.getString(2),
+                        packageId = if (c.isNull(3)) null else c.getString(3),
+                        fileSizeBytes = if (c.isNull(4)) null else c.getLong(4),
+                        overallProgress = c.getDouble(5),
+                        lastOpenedAtMs = c.getLong(6),
+                        available = c.getInt(7) != 0,
+                        syncedAtMs = syncedAt,
+                    ),
+                )
+            }
+            out
+        }
+        return Pair(list, latestSyncedAt)
+    }
 
     @Synchronized
     fun listCredentialSyncMeta(): List<AndroidCredentialSyncMeta> =
