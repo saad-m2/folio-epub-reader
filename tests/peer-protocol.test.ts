@@ -164,6 +164,64 @@ describe("E08 leaf-pair/v1 and leaf-rpc/v1 schemas", () => {
     });
     expect(ankiStatusReq.type).toBe("anki_status_request");
 
+    const catalogReq = RpcRequestSchema.parse({
+      type: "book_catalog_request",
+      protocolVersion: PEER_PROTOCOL_VERSION,
+      requestId: "44444444-4444-4444-8444-444444444444",
+      senderDeviceId: "11111111-1111-4111-8111-111111111111",
+      senderDeviceName: "Pixel 9",
+      senderRelayUrl: VECTOR_RELAY_URL,
+    });
+    expect(catalogReq.type).toBe("book_catalog_request");
+
+    const catalogResp = RpcResponseSchema.parse({
+      type: "book_catalog_response",
+      protocolVersion: PEER_PROTOCOL_VERSION,
+      requestId: "44444444-4444-4444-8444-444444444444",
+      ok: true,
+      serverDeviceId: "11111111-1111-4111-8111-111111111111",
+      serverDeviceName: "Laptop",
+      serverPlatform: "windows",
+      books: [{
+        contentHash: "a".repeat(64),
+        title: "Sample Book",
+        author: "Sample Author",
+        fileSizeBytes: 12345,
+        overallProgress: 0.25,
+        lastOpenedAt: 1000,
+        available: true,
+      }],
+    });
+    expect(catalogResp.type).toBe("book_catalog_response");
+
+    const transferReq = RpcRequestSchema.parse({
+      type: "book_transfer_request",
+      protocolVersion: PEER_PROTOCOL_VERSION,
+      requestId: "55555555-5555-4555-8555-555555555555",
+      contentHash: "a".repeat(64),
+    });
+    expect(transferReq.type).toBe("book_transfer_request");
+
+    const transferStart = RpcResponseSchema.parse({
+      type: "book_transfer_start",
+      protocolVersion: PEER_PROTOCOL_VERSION,
+      requestId: "55555555-5555-4555-8555-555555555555",
+      contentHash: "a".repeat(64),
+      title: "Sample Book",
+      author: "Sample Author",
+      fileSizeBytes: 12345,
+      fileName: "Sample Book.epub",
+    });
+    expect(transferStart.type).toBe("book_transfer_start");
+
+    const transferErr = RpcResponseSchema.parse({
+      type: "book_transfer_error",
+      protocolVersion: PEER_PROTOCOL_VERSION,
+      requestId: "55555555-5555-4555-8555-555555555555",
+      code: "NOT_FOUND",
+    });
+    expect(transferErr.type).toBe("book_transfer_error");
+
     const ankiSubmitReq = RpcRequestSchema.parse({
       type: "anki_submit_request",
       protocolVersion: PEER_PROTOCOL_VERSION,

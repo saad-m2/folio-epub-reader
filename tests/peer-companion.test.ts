@@ -1,3 +1,8 @@
+import { createHash } from "node:crypto";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import JSZip from "jszip";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   ALPN_PAIR,
@@ -107,6 +112,12 @@ class FakeEndpoint implements IrohEndpointLike {
   addr() { return { relayUrl: () => this.relay }; }
   async online() { /* immediate */ }
   isClosed() { return this.closedFlag; }
+  connectHandler?: (endpointId: string, relayUrlHint: string | null, alpn: number[]) => Promise<IrohConnectionLike>;
+
+  async connectToPeer(endpointId: string, relayUrlHint: string | null, alpn: number[]): Promise<IrohConnectionLike> {
+    if (!this.connectHandler) throw new Error("No outbound peer configured");
+    return this.connectHandler(endpointId, relayUrlHint, alpn);
+  }
 
   pushIncoming(alpn: string, remoteEndpointId: string): { openClientBi: () => IrohBiStreamLike; closedCodes: bigint[] } {
     const streamQueue: IrohBiStreamLike[] = [];
@@ -400,5 +411,251 @@ describe("PeerCompanionHost", () => {
     await vi.waitFor(() => expect(vi.mocked(fetcher).mock.calls.some(([, init]) => String(init?.body ?? "").includes("Cancel me"))).toBe(true));
     await cancelBi.recv.stop(1n);
     await vi.waitFor(() => expect(aborted).toBe(true));
+  });
+
+  it("serves book catalog and streams verified EPUB bytes to a paired peer, and requests books from a peer", async () => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "leaf-peer-books-"));
+    const sourceDir = path.join(tmpDir, "source");
+    const receivedDir = path.join(tmpDir, "received");
+    fs.mkdirSync(sourceDir, { recursive: true });
+    fs.mkdirSync(receivedDir, { recursive: true });
+
+    async function makeMinimalEpub(title: string, author: string, pkgId: string): Promise<{ bytes: Buffer; sha256: string }> {
+      const zip = new JSZip();
+      zip.file("mimetype", "application/epub+zip", { compression: "STORE" });
+      zip.file(
+        "META-INF/container.xml",
+        `<?xml version="1.0" encoding="UTF-8"?>
+<container version="1.0" xmlns="urn:oasis:names:tc:opendocument:xmlns:container">
+  <rootfiles>
+    <rootfile full-path="OEBPS/content.opf" media-type="application/oebps-package+xml"/>
+  </rootfiles>
+</container>`,
+      );
+      zip.file(
+        "OEBPS/content.opf",
+        `<?xml version="1.0" encoding="UTF-8"?>
+<package xmlns="http://www.idpf.org/2007/opf" unique-identifier="bookid" version="3.0">
+  <metadata xmlns:dc="http://purl.org/dc/elements/1.1/">
+    <dc:identifier id="bookid">${pkgId}</dc:identifier>
+    <dc:title>${title}</dc:title>
+    <dc:creator>${author}</dc:creator>
+    <dc:language>en</dc:language>
+  </metadata>
+  <manifest>
+    <item id="c1" href="ch1.xhtml" media-type="application/xhtml+xml"/>
+  </manifest>
+  <spine><itemref idref="c1"/></spine>
+</package>`,
+      );
+      zip.file("OEBPS/ch1.xhtml", `<html xmlns="http://www.w3.org/1999/xhtml"><body><p>Hello ${title}</p></body></html>`);
+      const bytes = await zip.generateAsync({ type: "nodebuffer" });
+      const sha256 = createHash("sha256").update(bytes).digest("hex");
+      return { bytes, sha256 };
+    }
+
+    try {
+      const laptopBook = await makeMinimalEpub("Laptop Novel", "Ada", "urn:uuid:laptop-1");
+      const laptopPath = path.join(sourceDir, "laptop-novel.epub");
+      fs.writeFileSync(laptopPath, laptopBook.bytes);
+      const laptopStat = fs.statSync(laptopPath);
+
+      const phoneBook = await makeMinimalEpub("Phone Story", "Grace", "urn:uuid:phone-1");
+
+      const repo = new LibraryRepository(":memory:");
+      repo.add({
+        sourcePath: laptopPath,
+        size: laptopStat.size,
+        mtimeMs: laptopStat.mtimeMs,
+        hash: laptopBook.sha256,
+        title: "Laptop Novel",
+        author: "Ada",
+        packageId: "urn:uuid:laptop-1",
+      });
+      repo.upsertPairedPeer({
+        endpointId: ANDROID_ID,
+        deviceId: "33333333-3333-4333-8333-333333333333",
+        deviceName: "Pixel 9",
+        platform: "android",
+        pairedAt: 1_000,
+        lastSeenAt: 1_000,
+        credentialSyncEnabled: false,
+      });
+
+      const encryption = {
+        isEncryptionAvailable: () => true,
+        encryptString: (v: string) => Buffer.from(v, "utf8"),
+        decryptString: (b: Buffer) => b.toString("utf8"),
+      };
+      const identityManager = new PeerIdentityManager(repo, encryption);
+      const gateway = new LocalTranslationGateway();
+      let endpoint!: FakeEndpoint;
+      const onSyncApplied = vi.fn();
+
+      const host = new PeerCompanionHost({
+        repository: repo,
+        identityManager,
+        getTranslationGateway: () => gateway,
+        getTranslationStore: () => undefined,
+        getTranslationCoordinator: () => undefined,
+        getFontManager: () => undefined,
+        getDefaultReceivedBooksDir: () => receivedDir,
+        onSyncApplied,
+        endpointFactory: async () => {
+          endpoint = new FakeEndpoint(DESKTOP_ID);
+          return endpoint;
+        },
+      });
+      activeHosts.push(host);
+
+      // When librarySyncEnabled is false, catalog & transfer return DISABLED
+      await host.updateSettings({ remoteOllamaEnabled: true, librarySyncEnabled: false });
+      const rpcConnDisabled = endpoint.pushIncoming(ALPN_RPC, ANDROID_ID);
+      const catDisabledBi = rpcConnDisabled.openClientBi();
+      await catDisabledBi.send.writeAll(Array.from(encodeFramedJson({
+        type: "book_catalog_request",
+        protocolVersion: PEER_PROTOCOL_VERSION,
+        requestId: "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+        senderDeviceId: "33333333-3333-4333-8333-333333333333",
+      }, PEER_LIMITS.maxControlFrameBytes)));
+      await catDisabledBi.send.finish();
+      const catDisabledResp = await readFramedJsonFromStream((n) => catDisabledBi.recv.readExact(n), PEER_LIMITS.maxControlFrameBytes) as Record<string, unknown>;
+      expect(catDisabledResp).toMatchObject({ type: "book_catalog_response", ok: false, errorCode: "DISABLED" });
+
+      // Enable library sync -> Desktop serves its catalog and streams Laptop Novel
+      await host.updateSettings({ librarySyncEnabled: true });
+      const rpcConn = endpoint.pushIncoming(ALPN_RPC, ANDROID_ID);
+
+      const catBi = rpcConn.openClientBi();
+      await catBi.send.writeAll(Array.from(encodeFramedJson({
+        type: "book_catalog_request",
+        protocolVersion: PEER_PROTOCOL_VERSION,
+        requestId: "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb",
+        senderDeviceId: "33333333-3333-4333-8333-333333333333",
+        senderDeviceName: "Pixel 9 Pro",
+        senderRelayUrl: "https://use1-1.relay.n0.iroh.link./",
+      }, PEER_LIMITS.maxControlFrameBytes)));
+      await catBi.send.finish();
+      const catResp = await readFramedJsonFromStream((n) => catBi.recv.readExact(n), PEER_LIMITS.maxSyncFrameBytes) as Record<string, unknown>;
+      expect(catResp).toMatchObject({
+        type: "book_catalog_response",
+        ok: true,
+        serverPlatform: "windows",
+        books: [expect.objectContaining({
+          contentHash: laptopBook.sha256,
+          title: "Laptop Novel",
+          author: "Ada",
+          fileSizeBytes: laptopBook.bytes.byteLength,
+          available: true,
+        })],
+      });
+      expect(repo.getPairedPeer(ANDROID_ID)?.deviceName).toBe("Pixel 9 Pro");
+
+      const xferBi = rpcConn.openClientBi();
+      await xferBi.send.writeAll(Array.from(encodeFramedJson({
+        type: "book_transfer_request",
+        protocolVersion: PEER_PROTOCOL_VERSION,
+        requestId: "cccccccc-cccc-4ccc-8ccc-cccccccccccc",
+        contentHash: laptopBook.sha256,
+      }, PEER_LIMITS.maxControlFrameBytes)));
+      await xferBi.send.finish();
+      const startHeader = await readFramedJsonFromStream((n) => xferBi.recv.readExact(n), PEER_LIMITS.maxControlFrameBytes) as Record<string, unknown>;
+      expect(startHeader).toMatchObject({
+        type: "book_transfer_start",
+        contentHash: laptopBook.sha256,
+        title: "Laptop Novel",
+        fileSizeBytes: laptopBook.bytes.byteLength,
+      });
+      const streamedBytes = Buffer.from(await xferBi.recv.readExact(laptopBook.bytes.byteLength));
+      expect(streamedBytes.equals(laptopBook.bytes)).toBe(true);
+
+      // Now test the REVERSE direction: Desktop connects outbound to Phone, refreshes catalog, and requests Phone Story!
+      let corruptMode = false;
+      endpoint.connectHandler = async (targetId) => {
+        expect(targetId).toBe(ANDROID_ID);
+        return {
+          alpn: () => Array.from(Buffer.from(ALPN_RPC, "utf8")),
+          remoteId: () => ({ toString: () => ANDROID_ID }),
+          acceptBi: () => Promise.reject(new Error("unused")),
+          openBi: async () => {
+            const pair = makeBiPair();
+            void (async () => {
+              const req = await readFramedJsonFromStream((n) => pair.server.recv.readExact(n), PEER_LIMITS.maxControlFrameBytes) as Record<string, unknown>;
+              if (req.type === "book_catalog_request") {
+                await pair.server.send.writeAll(Array.from(encodeFramedJson({
+                  type: "book_catalog_response",
+                  protocolVersion: PEER_PROTOCOL_VERSION,
+                  requestId: req.requestId,
+                  ok: true,
+                  serverDeviceId: "33333333-3333-4333-8333-333333333333",
+                  serverDeviceName: "Pixel 9 Pro",
+                  serverPlatform: "android",
+                  books: [{
+                    contentHash: phoneBook.sha256,
+                    title: "Phone Story",
+                    author: "Grace",
+                    packageId: "urn:uuid:phone-1",
+                    fileSizeBytes: phoneBook.bytes.byteLength,
+                    overallProgress: 0.3,
+                    lastOpenedAt: 5_000,
+                    available: true,
+                  }],
+                }, PEER_LIMITS.maxSyncFrameBytes)));
+                await pair.server.send.finish();
+              } else if (req.type === "book_transfer_request") {
+                const payload = corruptMode ? Buffer.alloc(phoneBook.bytes.byteLength, 0x41) : phoneBook.bytes;
+                await pair.server.send.writeAll(Array.from(encodeFramedJson({
+                  type: "book_transfer_start",
+                  protocolVersion: PEER_PROTOCOL_VERSION,
+                  requestId: req.requestId,
+                  contentHash: phoneBook.sha256,
+                  title: "Phone Story",
+                  author: "Grace",
+                  packageId: "urn:uuid:phone-1",
+                  fileSizeBytes: payload.byteLength,
+                  fileName: "Phone Story.epub",
+                }, PEER_LIMITS.maxControlFrameBytes)));
+                await pair.server.send.writeAll(Array.from(payload));
+                await pair.server.send.finish();
+              }
+            })();
+            return pair.client;
+          },
+          close: () => {},
+          closed: () => Promise.resolve("closed"),
+        };
+      };
+
+      const refreshed = await host.refreshPeerBookCatalog(ANDROID_ID);
+      expect(refreshed.books).toHaveLength(1);
+      expect(refreshed.books[0]).toMatchObject({
+        contentHash: phoneBook.sha256,
+        title: "Phone Story",
+        onThisDevice: false,
+      });
+
+      // Corrupted payload must fail SHA-256 verification and clean up temp .part files
+      corruptMode = true;
+      await expect(host.requestBookFromPeer(ANDROID_ID, phoneBook.sha256)).rejects.toMatchObject({ code: "SOURCE_CHANGED" });
+      expect(fs.readdirSync(receivedDir)).toEqual([]);
+
+      // Valid payload imports cleanly into receivedBooksDir and local library
+      corruptMode = false;
+      const imported = await host.requestBookFromPeer(ANDROID_ID, phoneBook.sha256);
+      expect(imported).toMatchObject({
+        outcome: "imported",
+        title: "Phone Story",
+        author: "Grace",
+      });
+      expect(fs.existsSync(imported.filePath)).toBe(true);
+      expect(onSyncApplied).toHaveBeenCalledOnce();
+      expect(host.getPeerBookCatalog(ANDROID_ID).books[0].onThisDevice).toBe(true);
+
+      // Requesting again returns already_present without duplicating
+      const again = await host.requestBookFromPeer(ANDROID_ID, phoneBook.sha256);
+      expect(again.outcome).toBe("already_present");
+    } finally {
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
   });
 });
