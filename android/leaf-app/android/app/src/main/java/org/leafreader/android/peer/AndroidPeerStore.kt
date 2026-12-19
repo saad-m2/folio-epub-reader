@@ -73,6 +73,8 @@ internal data class AndroidPeerPreferences(
     val credentialSyncEnabled: Boolean = false,
     val customRelayUrl: String? = null,
     val deviceName: String = defaultAndroidDeviceName(),
+    val receivedBooksTreeUri: String? = null,
+    val receivedBooksLabel: String? = null,
 )
 
 /**
@@ -470,6 +472,8 @@ internal class AndroidPeerStore(context: Context) : AutoCloseable {
             credentialSyncEnabled = readPref("credential_sync_enabled") == "1",
             customRelayUrl = readPref("custom_relay_url"),
             deviceName = readPref("device_name") ?: defaultAndroidDeviceName(),
+            receivedBooksTreeUri = readPref("received_books_tree_uri"),
+            receivedBooksLabel = readPref("received_books_label"),
         )
 
     @Synchronized
@@ -482,6 +486,27 @@ internal class AndroidPeerStore(context: Context) : AutoCloseable {
             writePref("custom_relay_url", prefs.customRelayUrl.trim())
         }
         writePref("device_name", prefs.deviceName.trim().ifEmpty { defaultAndroidDeviceName() }.take(80))
+        if (prefs.receivedBooksTreeUri.isNullOrBlank()) {
+            db.delete("peer_preferences", "key = ?", arrayOf("received_books_tree_uri"))
+        } else {
+            writePref("received_books_tree_uri", prefs.receivedBooksTreeUri.trim())
+        }
+        if (prefs.receivedBooksLabel.isNullOrBlank()) {
+            db.delete("peer_preferences", "key = ?", arrayOf("received_books_label"))
+        } else {
+            writePref("received_books_label", prefs.receivedBooksLabel.trim().take(200))
+        }
+    }
+
+    @Synchronized
+    fun setReceivedBooksFolder(treeUri: String?, label: String?) {
+        val current = getPreferences()
+        savePreferences(
+            current.copy(
+                receivedBooksTreeUri = treeUri?.trim()?.ifEmpty { null },
+                receivedBooksLabel = label?.trim()?.ifEmpty { null },
+            ),
+        )
     }
 
     @Synchronized

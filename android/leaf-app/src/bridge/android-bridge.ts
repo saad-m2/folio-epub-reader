@@ -109,6 +109,8 @@ export const AndroidPeerStatusSchema = z.object({
   running: z.boolean(),
   identityError: z.boolean(),
   endpointId: z.string().optional(),
+  receivedBooksFolder: z.string().optional(),
+  receivedBooksCustomFolder: z.boolean().optional(),
   settings: z.object({
     librarySyncEnabled: z.boolean(),
     credentialSyncEnabled: z.boolean(),
@@ -166,6 +168,12 @@ export const AndroidPeerStatusSchema = z.object({
   }).strict(),
 }).strict();
 export type AndroidPeerStatus = z.infer<typeof AndroidPeerStatusSchema>;
+
+export const AndroidChooseReceivedBooksDirResponseSchema = z.object({
+  cancelled: z.boolean(),
+  status: AndroidPeerStatusSchema,
+}).strict();
+export type AndroidChooseReceivedBooksDirResponse = z.infer<typeof AndroidChooseReceivedBooksDirResponseSchema>;
 
 export const AndroidActiveSessionJumpResponseSchema = z.object({
   bookId: UuidSchema.optional(),
@@ -629,6 +637,8 @@ export interface LeafBridgePlugin {
   getPeerBookCatalog?(request: unknown): Promise<unknown>;
   refreshPeerBookCatalog?(request: unknown): Promise<unknown>;
   requestPeerBook?(request: unknown): Promise<unknown>;
+  chooseReceivedBooksDir?(request?: unknown): Promise<unknown>;
+  clearReceivedBooksDir?(request?: unknown): Promise<unknown>;
   getAnkiStatus?(request?: unknown): Promise<unknown>;
   submitAnkiWord?(request: unknown): Promise<unknown>;
   retryAnkiJob?(request: unknown): Promise<unknown>;
@@ -660,6 +670,8 @@ export interface LeafAndroidBridge {
   getPeerBookCatalog?(endpointId: string): Promise<LeafBridgeResult<AndroidPeerBookCatalog>>;
   refreshPeerBookCatalog?(endpointId: string): Promise<LeafBridgeResult<AndroidPeerBookCatalog>>;
   requestPeerBook?(endpointId: string, contentHash: string): Promise<LeafBridgeResult<AndroidPeerBookRequestResult>>;
+  chooseReceivedBooksDir?(): Promise<LeafBridgeResult<AndroidChooseReceivedBooksDirResponse>>;
+  clearReceivedBooksDir?(): Promise<LeafBridgeResult<AndroidPeerStatus>>;
   unpairPeer?(endpointId: string): Promise<LeafBridgeResult<AndroidPeerStatus>>;
   resetPeerIdentity?(): Promise<LeafBridgeResult<AndroidPeerStatus>>;
   queryPeerLiveStatus?(endpointId?: string): Promise<LeafBridgeResult<AndroidPeerLiveStatus>>;
@@ -1073,6 +1085,18 @@ export function createLeafAndroidBridge(rawPlugin?: unknown): LeafAndroidBridge 
         AndroidPeerBookRequestResultSchema,
         { endpointId, contentHash },
       );
+    },
+    chooseReceivedBooksDir() {
+      return callPlugin(
+        rawPlugin,
+        "chooseReceivedBooksDir",
+        EmptyRequestSchema,
+        AndroidChooseReceivedBooksDirResponseSchema,
+        {},
+      );
+    },
+    clearReceivedBooksDir() {
+      return callPlugin(rawPlugin, "clearReceivedBooksDir", EmptyRequestSchema, AndroidPeerStatusSchema, {});
     },
     unpairPeer(endpointId: string) {
       return callPlugin(rawPlugin, "unpairPeer", z.object({ endpointId: z.string().regex(/^[0-9a-f]{64}$/) }).strict(), AndroidPeerStatusSchema, { endpointId });

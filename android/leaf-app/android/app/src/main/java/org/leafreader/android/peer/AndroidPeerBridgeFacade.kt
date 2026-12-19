@@ -18,6 +18,20 @@ class AndroidPeerBridgeFacade(private val client: AndroidPeerClient) {
 
     fun getStatusJson(): JSObject = JSObject.fromJSONObject(client.buildStatusJson())
 
+    fun setReceivedBooksFolderJson(treeUri: String?, label: String?): JSObject =
+        JSObject.fromJSONObject(client.setReceivedBooksFolder(treeUri, label))
+
+    fun clearReceivedBooksFolder(call: PluginCall) {
+        scope.launch {
+            try {
+                val json = client.setReceivedBooksFolder(null, null)
+                resolveOnMain(call, JSObject.fromJSONObject(json))
+            } catch (_: Throwable) {
+                errorOnMain(call, SafeErrorCode.SERVICE_UNAVAILABLE)
+            }
+        }
+    }
+
     fun updateSettings(
         call: PluginCall,
         librarySyncEnabled: Boolean?,

@@ -273,6 +273,13 @@ class AndroidPeerClient(
 
     fun getDeviceId(): String = store.getOrCreateDeviceId()
 
+    fun getReceivedBooksTreeUri(): String? = store.getPreferences().receivedBooksTreeUri
+
+    fun setReceivedBooksFolder(treeUri: String?, label: String?): JSONObject {
+        store.setReceivedBooksFolder(treeUri, label)
+        return buildStatusJson()
+    }
+
     internal fun getPeerStore(): AndroidPeerStore = store
 
     fun hasPairedPeers(): Boolean = store.listPairedPeers().isNotEmpty()
@@ -307,6 +314,8 @@ class AndroidPeerClient(
             put("running", endpoint != null)
             put("identityError", identityUnreadable)
             localEndpointId?.let { put("endpointId", it) }
+            put("receivedBooksFolder", prefs.receivedBooksLabel ?: "Documents/Books")
+            put("receivedBooksCustomFolder", !prefs.receivedBooksTreeUri.isNullOrBlank())
             put("settings", JSONObject().apply {
                 put("librarySyncEnabled", prefs.librarySyncEnabled)
                 put("credentialSyncEnabled", prefs.credentialSyncEnabled)
@@ -416,6 +425,8 @@ class AndroidPeerClient(
             credentialSyncEnabled = credentialSyncEnabled ?: current.credentialSyncEnabled,
             customRelayUrl = nextRelay,
             deviceName = deviceName?.trim()?.take(80)?.ifEmpty { current.deviceName } ?: current.deviceName,
+            receivedBooksTreeUri = current.receivedBooksTreeUri,
+            receivedBooksLabel = current.receivedBooksLabel,
         )
         val relayChanged = current.customRelayUrl != next.customRelayUrl
         store.savePreferences(next)

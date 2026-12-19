@@ -1,12 +1,16 @@
 package org.leafreader.android;
 
 import android.content.ClipData;
+import android.content.ContentResolver;
+import android.content.ContentValues;
 import android.content.Intent;
 import android.database.Cursor;
 import android.graphics.BitmapFactory;
 import android.net.Uri;
+import android.os.Environment;
 import android.os.ParcelFileDescriptor;
 import android.provider.DocumentsContract;
+import android.provider.MediaStore;
 import android.system.ErrnoException;
 import android.system.Os;
 import android.system.OsConstants;
@@ -27,6 +31,7 @@ import java.io.FileOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.InterruptedIOException;
+import java.io.OutputStream;
 import java.security.DigestInputStream;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
@@ -91,6 +96,7 @@ public class LeafBridgePlugin extends Plugin {
     private static final String ACTION_PICK_BOOKS = "pickBooksResult";
     private static final String ACTION_RECOVER_TEMP_GRANT = "recoverTemporaryGrantResult";
     private static final String ACTION_RELINK_BOOK = "relinkBookResult";
+    private static final String ACTION_PICK_RECEIVED_BOOKS_DIR = "pickReceivedBooksDirResult";
     private static final String RECEIVED_URI_PREFIX = "leaf-received://";
     private static final String RECEIVED_AUTHORITY = "leaf.received";
     private static final int MAX_ARCHIVE_CHUNK_BYTES = 512 * 1024;
@@ -436,6 +442,76 @@ public class LeafBridgePlugin extends Plugin {
             return;
         }
         peerFacade.requestPeerBook(call, endpointId, contentHash);
+    }
+
+    @PluginMethod
+    public void chooseReceivedBooksDir(PluginCall call) {
+        if (!authorize(call) || !requireEmptyRequest(call)) return;
+        if (peerFacade == null) {
+            resolveServiceUnavailable(call);
+            return;
+        }
+        Intent intent = new Intent(Intent.ACTION_OPEN_DOCUMENT_TREE);
+        intent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION
+                | Intent.FLAG_GRANT_WRITE_URI_PERMISSION
+                | Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION
+                | Intent.FLAG_GRANT_PREFIX_URI_PERMISSION);
+        try {
+            Uri initialUri = DocumentsContract.buildDocumentUri(
+                    "com.android.externalstorage.documents",
+                    "primary:Books");
+            intent.putExtra(DocumentsContract.EXTRA_INITIAL_URI, initialUri);
+        } catch (RuntimeException ignored) {
+            // Optional initial folder hint
+        }
+        startActivityForResult(call, intent, ACTION_PICK_RECEIVED_BOOKS_DIR);
+    }
+
+    @ActivityCallback
+    private void pickReceivedBooksDirResult(PluginCall call, ActivityResult result) {
+        if (call == null || !authorize(call)) {
+            return;
+        }
+        if (peerFacade == null) {
+            resolveServiceUnavailable(call);
+            return;
+        }
+        if (result == null || result.getResultCode() != android.app.Activity.RESULT_OK || result.getData() == null) {
+            JSObject out = new JSObject();
+            out.put("cancelled", true);
+            out.put("status", peerFacade.getStatusJson());
+            resolveOk(call, out);
+            return;
+        }
+        Uri treeUri = result.getData().getData();
+        if (treeUri == null || !"content".equalsIgnoreCase(treeUri.getScheme())) {
+            resolveInvalidRequest(call);
+            return;
+        }
+        try {
+            getContext().getContentResolver().takePersistableUriPermission(
+                    treeUri,
+                    Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_GRANT_WRITE_URI_PERMISSION);
+        } catch (SecurityException e) {
+            resolveError(call, SafeErrorCode.SOURCE_UNREADABLE);
+            return;
+        }
+        String label = formatTreeUriLabel(treeUri);
+        JSObject updatedStatus = peerFacade.setReceivedBooksFolderJson(treeUri.toString(), label);
+        JSObject out = new JSObject();
+        out.put("cancelled", false);
+        out.put("status", updatedStatus);
+        resolveOk(call, out);
+    }
+
+    @PluginMethod
+    public void clearReceivedBooksDir(PluginCall call) {
+        if (!authorize(call) || !requireEmptyRequest(call)) return;
+        if (peerFacade == null) {
+            resolveServiceUnavailable(call);
+            return;
+        }
+        peerFacade.clearReceivedBooksFolder(call);
     }
 
     @PluginMethod
@@ -2892,20 +2968,51 @@ public class LeafBridgePlugin extends Plugin {
     }
 
     private boolean hasPersistedReadPermission(Uri uri) {
+        if (uri == null) {
+            return false;
+        }
+        if (MediaStore.AUTHORITY.equals(uri.getAuthority())) {
+            return true;
+        }
         try {
-            android.content.ContentResolver resolver = getContext().getContentResolver();
+            ContentResolver resolver = getContext().getContentResolver();
             List<android.content.UriPermission> permissions = resolver.getPersistedUriPermissions();
             if (permissions == null) {
                 return false;
             }
-            String target = uri == null ? null : uri.toString();
+            String target = uri.toString();
+            String targetTreeId = null;
+            if (DocumentsContract.isTreeUri(uri)) {
+                try {
+                    targetTreeId = DocumentsContract.getTreeDocumentId(uri);
+                } catch (IllegalArgumentException ignored) {
+                    targetTreeId = null;
+                }
+            }
+            String targetAuthority = uri.getAuthority();
             for (android.content.UriPermission permission : permissions) {
                 if (permission == null || !permission.isReadPermission()) {
                     continue;
                 }
                 Uri grantedUri = permission.getUri();
-                if (grantedUri != null && target != null && target.equals(grantedUri.toString())) {
+                if (grantedUri == null) {
+                    continue;
+                }
+                if (target.equals(grantedUri.toString())) {
                     return true;
+                }
+                if (targetTreeId != null
+                        && targetAuthority != null
+                        && targetAuthority.equals(grantedUri.getAuthority())
+                        && DocumentsContract.isTreeUri(grantedUri)) {
+                    try {
+                        String grantedTreeId = DocumentsContract.getTreeDocumentId(grantedUri);
+                        if (targetTreeId.equals(grantedTreeId)) {
+                            return true;
+                        }
+                    } catch (IllegalArgumentException ignored) {
+                        // Continue checking other permissions
+                    }
                 }
             }
             return false;
@@ -2928,6 +3035,22 @@ public class LeafBridgePlugin extends Plugin {
             uri = Uri.parse(binding.documentUri());
         } catch (RuntimeException e) {
             return new SourceProbeSignal(SourceProbeSignal.ProbeState.TEMPORARILY_UNAVAILABLE, authority, null, false, binding.grantPersisted());
+        }
+        if (MediaStore.AUTHORITY.equals(uri.getAuthority())) {
+            ParcelFileDescriptor pfd = null;
+            try {
+                pfd = getContext().getContentResolver().openFileDescriptor(uri, "r");
+                if (pfd != null) {
+                    return new SourceProbeSignal(SourceProbeSignal.ProbeState.READABLE, MediaStore.AUTHORITY, null, false, true);
+                }
+                return new SourceProbeSignal(SourceProbeSignal.ProbeState.TEMPORARILY_UNAVAILABLE, MediaStore.AUTHORITY, null, false, true);
+            } catch (SecurityException e) {
+                return new SourceProbeSignal(SourceProbeSignal.ProbeState.PERMISSION_REVOKED, MediaStore.AUTHORITY, null, false, false);
+            } catch (Exception e) {
+                return new SourceProbeSignal(SourceProbeSignal.ProbeState.TEMPORARILY_UNAVAILABLE, MediaStore.AUTHORITY, null, false, true);
+            } finally {
+                closeQuietly(pfd);
+            }
         }
         boolean grantPersisted = hasPersistedReadPermission(uri);
         if (!grantPersisted) {
@@ -3057,6 +3180,123 @@ public class LeafBridgePlugin extends Plugin {
             chars[i * 2 + 1] = hex[v & 0x0f];
         }
         return new String(chars);
+    }
+
+    private static String formatTreeUriLabel(Uri treeUri) {
+        try {
+            String docId = DocumentsContract.getTreeDocumentId(treeUri);
+            if (docId != null && !docId.isBlank()) {
+                int colon = docId.indexOf(':');
+                if (colon >= 0) {
+                    String volume = docId.substring(0, colon);
+                    String rel = docId.substring(colon + 1);
+                    if ("primary".equalsIgnoreCase(volume)) {
+                        return rel.isEmpty() ? "Internal storage" : rel;
+                    }
+                    return rel.isEmpty() ? volume : (volume + "/" + rel);
+                }
+                return docId;
+            }
+        } catch (IllegalArgumentException ignored) {
+            // Fall through to path segment
+        }
+        String last = treeUri.getLastPathSegment();
+        return (last == null || last.isBlank()) ? "Selected folder" : last;
+    }
+
+    private static String sanitizeReceivedEpubName(String title, String sha256) {
+        String clean = title == null ? "" : title.replaceAll("\\.epub$", "")
+                .replaceAll("[<>:\"/\\\\|?*\\x00-\\x1f]", " ")
+                .replaceAll("\\s+", " ")
+                .trim()
+                .replaceAll("[. ]+$", "");
+        if (clean.isEmpty()) {
+            clean = "book-" + sha256.substring(0, 8);
+        }
+        if (clean.length() > 110) {
+            clean = clean.substring(0, 110).trim();
+        }
+        return clean + ".epub";
+    }
+
+    private Uri saveTempEpubToSafTree(File tempFile, Uri treeUri, String fileName) {
+        ContentResolver resolver = getContext().getContentResolver();
+        String treeDocId = DocumentsContract.getTreeDocumentId(treeUri);
+        Uri parentDocUri = DocumentsContract.buildDocumentUriUsingTree(treeUri, treeDocId);
+        Uri createdUri = null;
+        try {
+            createdUri = DocumentsContract.createDocument(resolver, parentDocUri, "application/epub+zip", fileName);
+            if (createdUri == null) {
+                return null;
+            }
+            byte[] buf = new byte[65536];
+            try (InputStream in = new FileInputStream(tempFile);
+                 OutputStream out = resolver.openOutputStream(createdUri, "w")) {
+                if (out == null) {
+                    throw new IOException("Could not open output stream for selected folder.");
+                }
+                int n;
+                while ((n = in.read(buf)) != -1) {
+                    out.write(buf, 0, n);
+                }
+                out.flush();
+            }
+            tempFile.delete();
+            return createdUri;
+        } catch (Exception e) {
+            if (createdUri != null) {
+                try {
+                    DocumentsContract.deleteDocument(resolver, createdUri);
+                } catch (Exception ignored) {
+                    // Best-effort cleanup of incomplete file
+                }
+            }
+            return null;
+        }
+    }
+
+    private Uri saveTempEpubToPublicBooksMediaStore(File tempFile, String fileName) {
+        ContentResolver resolver = getContext().getContentResolver();
+        Uri collection = MediaStore.Files.getContentUri("external");
+        ContentValues values = new ContentValues();
+        values.put(MediaStore.MediaColumns.DISPLAY_NAME, fileName);
+        values.put(MediaStore.MediaColumns.MIME_TYPE, "application/epub+zip");
+        values.put(MediaStore.MediaColumns.RELATIVE_PATH, Environment.DIRECTORY_DOCUMENTS + "/Books/");
+        values.put(MediaStore.MediaColumns.IS_PENDING, 1);
+
+        Uri itemUri = null;
+        try {
+            itemUri = resolver.insert(collection, values);
+            if (itemUri == null) {
+                return null;
+            }
+            byte[] buf = new byte[65536];
+            try (InputStream in = new FileInputStream(tempFile);
+                 OutputStream out = resolver.openOutputStream(itemUri, "w")) {
+                if (out == null) {
+                    throw new IOException("Could not open MediaStore output stream.");
+                }
+                int n;
+                while ((n = in.read(buf)) != -1) {
+                    out.write(buf, 0, n);
+                }
+                out.flush();
+            }
+            ContentValues done = new ContentValues();
+            done.put(MediaStore.MediaColumns.IS_PENDING, 0);
+            resolver.update(itemUri, done, null, null);
+            tempFile.delete();
+            return itemUri;
+        } catch (Exception e) {
+            if (itemUri != null) {
+                try {
+                    resolver.delete(itemUri, null, null);
+                } catch (Exception ignored) {
+                    // Best-effort cleanup
+                }
+            }
+            return null;
+        }
     }
 
     private final class AndroidBookTransferHostImpl implements AndroidPeerBookTransferHost {
@@ -3239,26 +3479,59 @@ public class LeafBridgePlugin extends Plugin {
                 return new ReceivedBookImportOutcome(false, "error", null, null, null, SafeErrorCode.SOURCE_CHANGED.name());
             }
 
-            File targetFile = new File(getReceivedBooksDir(), expectedSha256 + ".epub");
-            try {
-                if (targetFile.exists()) {
-                    targetFile.delete();
-                }
-                if (!tempFile.renameTo(targetFile)) {
-                    byte[] buf = new byte[65536];
-                    try (InputStream in = new FileInputStream(tempFile);
-                         FileOutputStream out = new FileOutputStream(targetFile)) {
-                        int n;
-                        while ((n = in.read(buf)) != -1) {
-                            out.write(buf, 0, n);
-                        }
-                        out.flush();
+            String fileName = sanitizeReceivedEpubName(epub.title(), expectedSha256);
+            String savedUriString = null;
+            String savedAuthority = null;
+
+            // 1. User-selected folder via SAF (e.g. Books folder on tablet/phone)
+            String customTreeUriStr = peerClient == null ? null : peerClient.getReceivedBooksTreeUri();
+            if (customTreeUriStr != null && !customTreeUriStr.isBlank()) {
+                try {
+                    Uri treeUri = Uri.parse(customTreeUriStr);
+                    Uri safDocUri = saveTempEpubToSafTree(tempFile, treeUri, fileName);
+                    if (safDocUri != null) {
+                        savedUriString = safDocUri.toString();
+                        savedAuthority = safDocUri.getAuthority() == null ? "com.android.externalstorage.documents" : safDocUri.getAuthority();
                     }
-                    tempFile.delete();
+                } catch (RuntimeException ignored) {
+                    // Fall through to default visible Documents/Books folder
                 }
-            } catch (IOException e) {
-                targetFile.delete();
-                return new ReceivedBookImportOutcome(false, "error", null, null, null, SafeErrorCode.SERVICE_UNAVAILABLE.name());
+            }
+
+            // 2. Default visible Documents/Books/ folder via MediaStore (zero extra permissions)
+            if (savedUriString == null) {
+                Uri mediaUri = saveTempEpubToPublicBooksMediaStore(tempFile, fileName);
+                if (mediaUri != null) {
+                    savedUriString = mediaUri.toString();
+                    savedAuthority = MediaStore.AUTHORITY;
+                }
+            }
+
+            // 3. Fallback to app-private received_books directory
+            if (savedUriString == null) {
+                File targetFile = new File(getReceivedBooksDir(), expectedSha256 + ".epub");
+                try {
+                    if (targetFile.exists()) {
+                        targetFile.delete();
+                    }
+                    if (!tempFile.renameTo(targetFile)) {
+                        byte[] buf = new byte[65536];
+                        try (InputStream in = new FileInputStream(tempFile);
+                             FileOutputStream out = new FileOutputStream(targetFile)) {
+                            int n;
+                            while ((n = in.read(buf)) != -1) {
+                                out.write(buf, 0, n);
+                            }
+                            out.flush();
+                        }
+                        tempFile.delete();
+                    }
+                    savedUriString = RECEIVED_URI_PREFIX + expectedSha256 + ".epub";
+                    savedAuthority = RECEIVED_AUTHORITY;
+                } catch (IOException e) {
+                    targetFile.delete();
+                    return new ReceivedBookImportOutcome(false, "error", null, null, null, SafeErrorCode.SERVICE_UNAVAILABLE.name());
+                }
             }
 
             final ImportCoordinator coordinator;
@@ -3271,12 +3544,11 @@ public class LeafBridgePlugin extends Plugin {
                 return new ReceivedBookImportOutcome(false, "error", null, null, null, SafeErrorCode.SERVICE_UNAVAILABLE.name());
             }
 
-            String receivedUri = RECEIVED_URI_PREFIX + expectedSha256 + ".epub";
             long nowMs = System.currentTimeMillis();
             ImportEvaluationOutcome outcome = coordinator.evaluateValidatedImport(
                     epub,
-                    receivedUri,
-                    RECEIVED_AUTHORITY,
+                    savedUriString,
+                    savedAuthority,
                     true,
                     ImportEntryPoint.PICKER,
                     nowMs,

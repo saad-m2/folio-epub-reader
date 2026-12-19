@@ -117,11 +117,15 @@ describe("AndroidConnectedDevicesPanel post-pairing stability", () => {
     const missingHash = "c".repeat(64);
     let downloaded = false;
     let pairingState: AndroidPeerStatus["pairing"] = { state: "idle" };
+    let receivedBooksFolder = "Documents/Books";
+    let receivedBooksCustomFolder = false;
 
     const makeStatus = (): AndroidPeerStatus => ({
       running: true,
       identityError: false,
       endpointId: "b".repeat(64),
+      receivedBooksFolder,
+      receivedBooksCustomFolder,
       settings: {
         librarySyncEnabled: true,
         credentialSyncEnabled: false,
@@ -185,12 +189,19 @@ describe("AndroidConnectedDevicesPanel post-pairing stability", () => {
       return ok(makeStatus());
     });
 
+    const chooseReceivedBooksDir = vi.fn(async () => {
+      receivedBooksFolder = "Books";
+      receivedBooksCustomFolder = true;
+      return ok({ cancelled: false, status: makeStatus() });
+    });
+
     const bridge = {
       getPeerStatus: vi.fn(async () => ok(makeStatus())),
       getPeerBookCatalog: vi.fn(async () => ok(makeCatalog())),
       refreshPeerBookCatalog: vi.fn(async () => ok(makeCatalog())),
       requestPeerBook,
       startPeerHostingPairing,
+      chooseReceivedBooksDir,
     } as unknown as LeafAndroidBridge;
 
     await act(async () => {
@@ -222,5 +233,14 @@ describe("AndroidConnectedDevicesPanel post-pairing stability", () => {
 
     expect(startPeerHostingPairing).toHaveBeenCalledOnce();
     expect(container.querySelector("textarea")?.value).toContain("leaf-pair:v1:");
+
+    // Verify selecting custom received books folder (e.g. Books on tablet)
+    expect(container.textContent).toContain("Documents/Books");
+    const chooseFolderBtn = Array.from(container.querySelectorAll<HTMLButtonElement>("button"))
+      .find((b) => b.textContent === "Choose folder…")!;
+    await act(async () => chooseFolderBtn.click());
+    await flushMicrotasks(4);
+    expect(chooseReceivedBooksDir).toHaveBeenCalledOnce();
+    expect(container.textContent).toContain("Received books will be saved to Books.");
   });
 });

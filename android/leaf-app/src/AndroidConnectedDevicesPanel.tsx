@@ -356,6 +356,34 @@ export function AndroidConnectedDevicesPanel(props: AndroidConnectedDevicesPanel
     }
   }
 
+  async function chooseReceivedFolder(): Promise<void> {
+    if (!bridge.chooseReceivedBooksDir) return;
+    await runAction(async () => {
+      const res = await bridge.chooseReceivedBooksDir!();
+      if (res.ok) {
+        setStatus(res.value.status);
+        if (!res.value.cancelled) {
+          setNotice(`Received books will be saved to ${res.value.status.receivedBooksFolder ?? "selected folder"}.`);
+        }
+      } else {
+        setError("Could not select folder for received books.");
+      }
+    });
+  }
+
+  async function resetReceivedFolder(): Promise<void> {
+    if (!bridge.clearReceivedBooksDir) return;
+    await runAction(async () => {
+      const res = await bridge.clearReceivedBooksDir!();
+      if (res.ok) {
+        setStatus(res.value);
+        setNotice("Reset received books folder to Documents/Books.");
+      } else {
+        setError("Could not reset received books folder.");
+      }
+    });
+  }
+
   async function unpair(endpointId: string): Promise<void> {
     if (!bridge.unpairPeer) return;
     await runAction(async () => {
@@ -729,6 +757,24 @@ export function AndroidConnectedDevicesPanel(props: AndroidConnectedDevicesPanel
               onChange={(e) => setDeviceNameDraft(e.target.value)}
             />
           </label>
+          <div className="android-translation-field">
+            <span>Received books folder</span>
+            <p className="android-translation-note">
+              <strong>{status?.receivedBooksFolder ?? "Documents/Books"}</strong>
+            </p>
+            <div className="android-translation-actions">
+              {bridge.chooseReceivedBooksDir ? (
+                <button type="button" className="btn-secondary" disabled={busy} onClick={() => void chooseReceivedFolder()}>
+                  Choose folder…
+                </button>
+              ) : null}
+              {status?.receivedBooksCustomFolder && bridge.clearReceivedBooksDir ? (
+                <button type="button" className="btn-ghost" disabled={busy} onClick={() => void resetReceivedFolder()}>
+                  Reset to default
+                </button>
+              ) : null}
+            </div>
+          </div>
           <div className="settings-disclosure-head">
             <span className="android-translation-note">Advanced relay &amp; privacy details</span>
             <button
