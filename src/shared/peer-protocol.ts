@@ -13,12 +13,17 @@ export const PEER_LIMITS = {
   maxSyncFrameBytes: 512 * 1024,
   maxStreamOutputChars: 20_000,
   maxSyncBatchBooks: 200,
+  maxCatalogBatchBooks: 200,
+  maxBookTransferBytes: 128 * 1024 * 1024,
+  bookTransferChunkBytes: 64 * 1024,
   maxConcurrentStreamsPerPeer: 4,
   clockSkewThresholdMs: 60_000,
   pairingTtlMs: 180_000,
   pairingMaxFailedAttempts: 3,
   connectTimeoutMs: 10_000,
   statusTimeoutMs: 5_000,
+  catalogTimeoutMs: 15_000,
+  bookTransferTimeoutMs: 300_000,
   loadTimeoutMs: 120_000,
   translateTimeoutMs: 45_000,
   translateIdleChunkTimeoutMs: 15_000,
@@ -318,6 +323,7 @@ export const PeerCapabilitiesSchema = z.object({
   credentialSync: z.boolean(),
   remoteOllama: z.boolean(),
   remoteAnki: z.boolean().optional(),
+  bookTransfer: z.boolean().optional(),
 }).strict();
 export type PeerCapabilities = z.infer<typeof PeerCapabilitiesSchema>;
 
@@ -508,6 +514,76 @@ export const AnkiRetryResponseSchema = z.object({
   errorMessage: z.string().max(400).optional(),
 }).strict();
 
+export const PeerBookCatalogItemSchema = z.object({
+  contentHash: z.string().regex(SHA256_HEX_REGEX),
+  title: z.string().min(1).max(500),
+  author: z.string().max(300),
+  packageId: z.string().min(1).max(500).optional(),
+  fileSizeBytes: z.number().int().nonnegative().max(PEER_LIMITS.maxBookTransferBytes).optional(),
+  overallProgress: z.number().min(0).max(1),
+  lastOpenedAt: z.number().int().nonnegative(),
+  available: z.boolean(),
+}).strict();
+export type PeerBookCatalogItem = z.infer<typeof PeerBookCatalogItemSchema>;
+
+export const BookCatalogRequestSchema = z.object({
+  type: z.literal("book_catalog_request"),
+  protocolVersion: z.literal(PEER_PROTOCOL_VERSION),
+  requestId: z.string().uuid(),
+  senderDeviceId: z.string().uuid(),
+  senderDeviceName: DeviceNameSchema.optional(),
+  senderRelayUrl: RelayUrlSchema.optional(),
+  cursor: z.string().min(1).max(128).optional(),
+}).strict();
+
+export const BookCatalogResponseSchema = z.object({
+  type: z.literal("book_catalog_response"),
+  protocolVersion: z.literal(PEER_PROTOCOL_VERSION),
+  requestId: z.string().uuid(),
+  ok: z.boolean(),
+  serverDeviceId: z.string().uuid().optional(),
+  serverDeviceName: DeviceNameSchema.optional(),
+  serverPlatform: PeerPlatformSchema.optional(),
+  books: z.array(PeerBookCatalogItemSchema).max(PEER_LIMITS.maxCatalogBatchBooks).optional(),
+  nextCursor: z.string().min(1).max(128).optional(),
+  errorCode: z.string().min(1).max(64).optional(),
+}).strict();
+
+export const BookTransferRequestSchema = z.object({
+  type: z.literal("book_transfer_request"),
+  protocolVersion: z.literal(PEER_PROTOCOL_VERSION),
+  requestId: z.string().uuid(),
+  contentHash: z.string().regex(SHA256_HEX_REGEX),
+}).strict();
+
+export const BookTransferStartSchema = z.object({
+  type: z.literal("book_transfer_start"),
+  protocolVersion: z.literal(PEER_PROTOCOL_VERSION),
+  requestId: z.string().uuid(),
+  contentHash: z.string().regex(SHA256_HEX_REGEX),
+  title: z.string().min(1).max(500),
+  author: z.string().max(300),
+  packageId: z.string().min(1).max(500).optional(),
+  fileSizeBytes: z.number().int().positive().max(PEER_LIMITS.maxBookTransferBytes),
+  fileName: z.string().min(1).max(200),
+}).strict();
+
+export const BookTransferErrorCodeSchema = z.enum([
+  "DISABLED",
+  "NOT_FOUND",
+  "SOURCE_UNREADABLE",
+  "TOO_LARGE",
+  "INTERNAL_ERROR",
+]);
+export type BookTransferErrorCode = z.infer<typeof BookTransferErrorCodeSchema>;
+
+export const BookTransferErrorSchema = z.object({
+  type: z.literal("book_transfer_error"),
+  protocolVersion: z.literal(PEER_PROTOCOL_VERSION),
+  requestId: z.string().uuid(),
+  code: BookTransferErrorCodeSchema,
+}).strict();
+
 export const RpcRequestSchema = z.discriminatedUnion("type", [
   StatusRequestSchema,
   SyncRequestSchema,
@@ -517,6 +593,8 @@ export const RpcRequestSchema = z.discriminatedUnion("type", [
   AnkiStatusRequestSchema,
   AnkiSubmitRequestSchema,
   AnkiRetryRequestSchema,
+  BookCatalogRequestSchema,
+  BookTransferRequestSchema,
 ]);
 export type RpcRequest = z.infer<typeof RpcRequestSchema>;
 
@@ -530,6 +608,9 @@ export const RpcResponseSchema = z.discriminatedUnion("type", [
   AnkiStatusResponseSchema,
   AnkiSubmitResponseSchema,
   AnkiRetryResponseSchema,
+  BookCatalogResponseSchema,
+  BookTransferStartSchema,
+  BookTransferErrorSchema,
   RpcErrorMessageSchema,
 ]);
 export type RpcResponse = z.infer<typeof RpcResponseSchema>;

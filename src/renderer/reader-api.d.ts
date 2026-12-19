@@ -40,6 +40,10 @@ interface Window {
     resolvePeerLegacyConflict(bookId: string, choice: "local" | "remote"): Promise<unknown>;
     resolvePeerEditionCandidate(bookId: string, apply: boolean): Promise<unknown>;
     resolvePeerActiveSessionUpdate(bookId: string, jumpToRemote: boolean): Promise<unknown>;
+    getPeerBookCatalog(endpointId: string): Promise<unknown>;
+    refreshPeerBookCatalog(endpointId: string): Promise<unknown>;
+    requestPeerBook(endpointId: string, contentHash: string): Promise<unknown>;
+    chooseReceivedBooksDir(): Promise<unknown>;
     getAnkiStatus(): Promise<unknown>;
     checkAnkiHealth(): Promise<unknown>;
     onboardAnkiDeck(input: unknown): Promise<unknown>;
