@@ -1,6 +1,6 @@
 import fs from "node:fs/promises";
 import path from "node:path";
-import JSZip from "jszip";
+import { inflateRawSync } from "node:zlib";
 import { limits } from "../shared/contracts";
 import type { LibraryRepository } from "./library";
 
@@ -21,6 +21,108 @@ export class ReceivedEpubError extends Error {
     super(code);
     this.name = "ReceivedEpubError";
   }
+}
+
+type ZipEntryMeta = {
+  name: string;
+  compressionMethod: number;
+  compressedSize: number;
+  uncompressedSize: number;
+  localHeaderOffset: number;
+};
+
+const MAX_ZIP_ENTRIES = 8_192;
+const MAX_XML_ENTRY_BYTES = 2 * 1024 * 1024;
+
+/**
+ * Minimal, dependency-free, bounded ZIP reader using Node's built-in `node:zlib`.
+ * Keeps main-process packaging free of renderer-only dependencies like `jszip`.
+ */
+function parseZipDirectory(bytes: Buffer): Map<string, ZipEntryMeta> {
+  if (bytes.byteLength < 22) throw new ReceivedEpubError("INVALID_EPUB");
+  // Locate End of Central Directory (EOCD) signature 0x06054b50 within last 65,557 bytes
+  const minOffset = Math.max(0, bytes.byteLength - 65_557);
+  let eocdOffset = -1;
+  for (let i = bytes.byteLength - 22; i >= minOffset; i -= 1) {
+    if (bytes.readUInt32LE(i) === 0x06054b50) {
+      eocdOffset = i;
+      break;
+    }
+  }
+  if (eocdOffset < 0) throw new ReceivedEpubError("INVALID_EPUB");
+
+  const entryCount = bytes.readUInt16LE(eocdOffset + 10);
+  const cdSize = bytes.readUInt32LE(eocdOffset + 12);
+  const cdOffset = bytes.readUInt32LE(eocdOffset + 16);
+  if (entryCount === 0 || entryCount > MAX_ZIP_ENTRIES) {
+    throw new ReceivedEpubError("INVALID_EPUB");
+  }
+  if (cdOffset + cdSize > eocdOffset) {
+    throw new ReceivedEpubError("INVALID_EPUB");
+  }
+
+  const entries = new Map<string, ZipEntryMeta>();
+  let offset = cdOffset;
+  for (let i = 0; i < entryCount; i += 1) {
+    if (offset + 46 > cdOffset + cdSize) throw new ReceivedEpubError("INVALID_EPUB");
+    if (bytes.readUInt32LE(offset) !== 0x02014b50) throw new ReceivedEpubError("INVALID_EPUB");
+    const compressionMethod = bytes.readUInt16LE(offset + 10);
+    const compressedSize = bytes.readUInt32LE(offset + 20);
+    const uncompressedSize = bytes.readUInt32LE(offset + 24);
+    const nameLen = bytes.readUInt16LE(offset + 28);
+    const extraLen = bytes.readUInt16LE(offset + 30);
+    const commentLen = bytes.readUInt16LE(offset + 32);
+    const localHeaderOffset = bytes.readUInt32LE(offset + 42);
+    const nameStart = offset + 46;
+    const nextOffset = nameStart + nameLen + extraLen + commentLen;
+    if (nextOffset > cdOffset + cdSize) throw new ReceivedEpubError("INVALID_EPUB");
+
+    const name = bytes.subarray(nameStart, nameStart + nameLen).toString("utf8");
+    if (name.includes("\0") || name.startsWith("/") || name.includes("..")) {
+      throw new ReceivedEpubError("INVALID_EPUB");
+    }
+    entries.set(name, {
+      name,
+      compressionMethod,
+      compressedSize,
+      uncompressedSize,
+      localHeaderOffset,
+    });
+    offset = nextOffset;
+  }
+  return entries;
+}
+
+function readZipEntry(bytes: Buffer, entry: ZipEntryMeta, maxBytes: number): Buffer {
+  if (entry.uncompressedSize > maxBytes) {
+    throw new ReceivedEpubError("INVALID_EPUB");
+  }
+  const lh = entry.localHeaderOffset;
+  if (lh + 30 > bytes.byteLength || bytes.readUInt32LE(lh) !== 0x04034b50) {
+    throw new ReceivedEpubError("INVALID_EPUB");
+  }
+  const nameLen = bytes.readUInt16LE(lh + 26);
+  const extraLen = bytes.readUInt16LE(lh + 28);
+  const dataStart = lh + 30 + nameLen + extraLen;
+  const dataEnd = dataStart + entry.compressedSize;
+  if (dataEnd > bytes.byteLength) {
+    throw new ReceivedEpubError("INVALID_EPUB");
+  }
+  const compressed = bytes.subarray(dataStart, dataEnd);
+  if (entry.compressionMethod === 0) {
+    if (compressed.byteLength > maxBytes) throw new ReceivedEpubError("INVALID_EPUB");
+    return Buffer.from(compressed);
+  }
+  if (entry.compressionMethod === 8) {
+    try {
+      const inflated = inflateRawSync(compressed, { maxOutputLength: maxBytes });
+      if (inflated.byteLength > maxBytes) throw new ReceivedEpubError("INVALID_EPUB");
+      return inflated;
+    } catch {
+      throw new ReceivedEpubError("INVALID_EPUB");
+    }
+  }
+  throw new ReceivedEpubError("UNSUPPORTED_EPUB");
 }
 
 function decodeXmlEntities(input: string): string {
@@ -75,11 +177,12 @@ function extractPackageId(packageXml: string): string | undefined {
   return fallback ? fallback.slice(0, 500) : undefined;
 }
 
-async function extractCoverFromPackage(
-  archive: JSZip,
+function extractCoverFromPackage(
+  bytes: Buffer,
+  entries: Map<string, ZipEntryMeta>,
   packagePath: string,
   packageXml: string,
-): Promise<ReceivedEpubCover | undefined> {
+): ReceivedEpubCover | undefined {
   let coverId: string | undefined;
   const metaRe = /<(?:[A-Za-z_][\w.-]*:)?meta\b[^>]*>/gi;
   let metaMatch: RegExpExecArray | null;
@@ -118,18 +221,18 @@ async function extractCoverFromPackage(
     return undefined;
   }
 
-  const coverFile = archive.file(coverPath);
-  if (!coverFile) return undefined;
-  let coverBytes: Uint8Array;
+  const coverEntry = entries.get(coverPath);
+  if (!coverEntry) return undefined;
+  let coverBytes: Buffer;
   try {
-    coverBytes = await coverFile.async("uint8array");
+    coverBytes = readZipEntry(bytes, coverEntry, limits.maxEntryBytes);
   } catch {
     return undefined;
   }
   if (coverBytes.byteLength === 0 || coverBytes.byteLength > limits.maxEntryBytes) return undefined;
   return {
     mime: coverMime,
-    data: Buffer.from(coverBytes).toString("base64"),
+    data: coverBytes.toString("base64"),
   };
 }
 
@@ -140,25 +243,15 @@ export async function validateReceivedEpubBuffer(
   if (bytes.byteLength === 0 || bytes.byteLength > limits.maxTrustedArchiveBytes) {
     throw new ReceivedEpubError(bytes.byteLength > limits.maxTrustedArchiveBytes ? "QUOTA_EXCEEDED" : "INVALID_EPUB");
   }
-  let archive: JSZip;
-  try {
-    archive = await JSZip.loadAsync(bytes);
-  } catch {
-    throw new ReceivedEpubError("INVALID_EPUB");
-  }
-  if (archive.file("META-INF/encryption.xml")) {
+  const entries = parseZipDirectory(bytes);
+  if (entries.has("META-INF/encryption.xml")) {
     throw new ReceivedEpubError("UNSUPPORTED_EPUB");
   }
-  const container = archive.file("META-INF/container.xml");
-  if (!container) {
+  const containerEntry = entries.get("META-INF/container.xml");
+  if (!containerEntry) {
     throw new ReceivedEpubError("INVALID_EPUB");
   }
-  let containerXml: string;
-  try {
-    containerXml = await container.async("text");
-  } catch {
-    throw new ReceivedEpubError("INVALID_EPUB");
-  }
+  const containerXml = readZipEntry(bytes, containerEntry, MAX_XML_ENTRY_BYTES).toString("utf8");
   if (/<!\s*(?:DOCTYPE|ENTITY)\b/i.test(containerXml)) {
     throw new ReceivedEpubError("UNSUPPORTED_EPUB");
   }
@@ -167,16 +260,11 @@ export async function validateReceivedEpubBuffer(
     throw new ReceivedEpubError("INVALID_EPUB");
   }
   const packagePath = rootMatch[1];
-  const packageFile = archive.file(packagePath);
-  if (!packageFile) {
+  const packageEntry = entries.get(packagePath);
+  if (!packageEntry) {
     throw new ReceivedEpubError("INVALID_EPUB");
   }
-  let packageXml: string;
-  try {
-    packageXml = await packageFile.async("text");
-  } catch {
-    throw new ReceivedEpubError("INVALID_EPUB");
-  }
+  const packageXml = readZipEntry(bytes, packageEntry, MAX_XML_ENTRY_BYTES).toString("utf8");
   if (/<!\s*(?:DOCTYPE|ENTITY)\b/i.test(packageXml)) {
     throw new ReceivedEpubError("UNSUPPORTED_EPUB");
   }
@@ -195,7 +283,7 @@ export async function validateReceivedEpubBuffer(
   const title = (extractFirstTagText(packageXml, "title") ?? fallback.title ?? "Untitled book").slice(0, 500);
   const author = (extractFirstTagText(packageXml, "creator") ?? fallback.author ?? "Unknown author").slice(0, 500);
   const packageId = extractPackageId(packageXml) ?? fallback.packageId;
-  const cover = await extractCoverFromPackage(archive, packagePath, packageXml);
+  const cover = extractCoverFromPackage(bytes, entries, packagePath, packageXml);
 
   return {
     title: title || "Untitled book",
