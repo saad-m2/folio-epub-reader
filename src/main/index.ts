@@ -683,7 +683,7 @@ app.whenReady().then(async () => {
     getActiveOpenBookId: () => activeOpenBookId,
     getDefaultReceivedBooksDir: () => isolatedAnkiEnv
       ? path.join(app.getPath("userData"), "received-books")
-      : path.join(app.getPath("documents"), "Leaf Books"),
+      : app.getPath("desktop"),
     powerAdapter: {
       isOnBatteryPower: () => powerMonitor.isOnBatteryPower(),
       startPreventAppSuspension: () => powerSaveBlocker.start("prevent-app-suspension"),

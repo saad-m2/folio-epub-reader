@@ -339,7 +339,7 @@ export class PeerCompanionHost {
     if (this.options.getDefaultReceivedBooksDir) {
       return path.resolve(this.options.getDefaultReceivedBooksDir());
     }
-    return path.join(os.homedir(), "Documents", "Leaf Books");
+    return path.join(os.homedir(), "Desktop");
   }
 
   getStatusView(): PeerCompanionStatusView {
