@@ -454,6 +454,7 @@ export function App(): React.ReactElement {
                 downloadFont={downloadFont}
                 fontNotice={fontNotice}
                 headingRef={settingsHeading}
+                onLibraryChanged={refresh}
               />
             )}
           </div>

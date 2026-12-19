@@ -611,3 +611,95 @@ select {
   flex-wrap: wrap;
   gap: 8px;
 }
+.peer-folder-path {
+  flex: 1;
+  min-width: 140px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  opacity: 0.85;
+}
+.peer-catalog-card {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+.peer-catalog-header {
+  display: flex;
+  justify-content: space-between;
+  align-items: flex-start;
+  gap: 16px;
+  flex-wrap: wrap;
+}
+.peer-catalog-header h2 {
+  margin: 0;
+}
+.peer-device-pills {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.peer-device-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 12px;
+  border-radius: 999px;
+  border: 1px solid var(--line);
+  background: transparent;
+  color: var(--text);
+  font: inherit;
+  font-size: 13px;
+  cursor: pointer;
+}
+.peer-device-pill.is-active {
+  border-color: var(--sage);
+  background: rgba(191, 211, 171, 0.14);
+}
+.peer-device-platform {
+  font-size: 11px;
+  opacity: 0.7;
+  text-transform: capitalize;
+}
+.peer-catalog-controls {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 12px;
+}
+.peer-catalog-checkbox {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  cursor: pointer;
+}
+.peer-catalog-list {
+  list-style: none;
+  padding: 0;
+  margin: 0;
+  display: flex;
+  flex-direction: column;
+}
+.peer-catalog-row {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 12px;
+  padding: 10px 0;
+  border-top: 1px solid var(--line);
+}
+.peer-catalog-meta {
+  min-width: 0;
+  flex: 1;
+}
+.peer-catalog-title {
+  font-size: 14px;
+  font-weight: 500;
+  color: var(--text);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.peer-catalog-action {
+  flex-shrink: 0;
+}

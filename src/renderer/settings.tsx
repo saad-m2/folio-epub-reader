@@ -35,6 +35,7 @@ type Props = {
   downloadFont: (fontId: string) => Promise<void>;
   fontNotice: string;
   headingRef: React.RefObject<HTMLHeadingElement>;
+  onLibraryChanged?: () => void | Promise<void>;
 };
 const tabs = [
   ["reading", "Reading appearance"],
@@ -81,6 +82,7 @@ export function SettingsView({
   downloadFont,
   fontNotice,
   headingRef,
+  onLibraryChanged,
 }: Props): React.ReactElement {
   const [tab, setTab] = useState<Tab>("reading");
   const tabList = useRef<HTMLElement>(null);
@@ -666,7 +668,7 @@ export function SettingsView({
           aria-labelledby="settings-tab-devices"
           hidden={tab !== "devices"}
         >
-          {tab === "devices" && <ConnectedDevicesSettings />}
+          {tab === "devices" && <ConnectedDevicesSettings onLibraryChanged={onLibraryChanged} />}
         </section>
         <section
           role="tabpanel"

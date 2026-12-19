@@ -1,8 +1,12 @@
-import React, { useCallback, useEffect, useState } from "react";
-import type { PeerCompanionStatusView } from "../main/peer-companion";
+import React, { useCallback, useEffect, useMemo, useState } from "react";
+import type { PeerBookCatalogView, PeerBookRequestResult, PeerCompanionStatusView } from "../main/peer-companion";
 import { Button } from "./ui";
 
 type Result<T> = { ok: true; value: T } | { ok: false; error: { code: string } };
+
+export type ConnectedDevicesSettingsProps = {
+  onLibraryChanged?: () => void | Promise<void>;
+};
 
 function formatShortEndpointId(id?: string): string {
   if (!id) return "Not initialized";
@@ -13,12 +17,50 @@ function formatProgressPercent(progress: number): string {
   return `${Math.round(Math.max(0, Math.min(1, progress)) * 100)}%`;
 }
 
-export function ConnectedDevicesSettings(): React.ReactElement {
+function formatFileSize(bytes?: number): string {
+  if (bytes === undefined || bytes < 0) return "";
+  if (bytes < 1024) return `${bytes} B`;
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
+  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+}
+
+function peerBookErrorMessage(code: string, deviceName: string): string {
+  switch (code) {
+    case "UNAUTHORIZED":
+      return `Library sync is turned off on ${deviceName}. Enable Library Sync on that device and try again.`;
+    case "PEER_OFFLINE":
+    case "PEER_TIMEOUT":
+      return `${deviceName} is offline or asleep. Open Leaf on ${deviceName} and try again.`;
+    case "NOT_FOUND":
+      return `That book is no longer available on ${deviceName}. Refresh the list to update.`;
+    case "SOURCE_UNREADABLE":
+      return `${deviceName} could not read the book file (permission may have expired or the file moved).`;
+    case "SOURCE_CHANGED":
+      return "The received book did not match its expected checksum. Try requesting it again.";
+    case "QUOTA_EXCEEDED":
+      return "This book exceeds the maximum supported EPUB transfer size (128 MB).";
+    case "INVALID_EPUB":
+    case "UNSUPPORTED_EPUB":
+      return "The received file is not a supported EPUB.";
+    default:
+      return `Could not complete the request with ${deviceName}. Try again.`;
+  }
+}
+
+export function ConnectedDevicesSettings({ onLibraryChanged }: ConnectedDevicesSettingsProps = {}): React.ReactElement {
   const [status, setStatus] = useState<PeerCompanionStatusView | null>(null);
   const [busy, setBusy] = useState(false);
   const [notice, setNotice] = useState("");
   const [relayDraft, setRelayDraft] = useState("");
   const [deviceNameDraft, setDeviceNameDraft] = useState("");
+  const [selectedPeerId, setSelectedPeerId] = useState<string | null>(null);
+  const [catalog, setCatalog] = useState<PeerBookCatalogView | null>(null);
+  const [catalogLoading, setCatalogLoading] = useState(false);
+  const [catalogNotice, setCatalogNotice] = useState("");
+  const [catalogError, setCatalogError] = useState("");
+  const [catalogFilter, setCatalogFilter] = useState("");
+  const [onlyMissing, setOnlyMissing] = useState(false);
+  const [requestingHash, setRequestingHash] = useState<string | null>(null);
 
   const loadStatus = useCallback(async (syncDrafts = false): Promise<void> => {
     try {
@@ -49,6 +91,112 @@ export function ConnectedDevicesSettings(): React.ReactElement {
     }, 1_000);
     return () => window.clearInterval(interval);
   }, [pairingState, loadStatus]);
+
+  const peerList = status?.peers ?? [];
+  const effectiveSelectedPeerId = useMemo(() => {
+    if (peerList.length === 0) return null;
+    if (selectedPeerId && peerList.some((p) => p.endpointId === selectedPeerId)) return selectedPeerId;
+    return peerList[0].endpointId;
+  }, [peerList, selectedPeerId]);
+
+  const selectedPeer = useMemo(
+    () => peerList.find((p) => p.endpointId === effectiveSelectedPeerId) ?? null,
+    [peerList, effectiveSelectedPeerId],
+  );
+
+  const loadCachedCatalog = useCallback(async (endpointId: string): Promise<void> => {
+    if (typeof window.readerApi.getPeerBookCatalog !== "function") return;
+    try {
+      const result = (await window.readerApi.getPeerBookCatalog(endpointId)) as Result<PeerBookCatalogView>;
+      if (result.ok) {
+        setCatalog(result.value);
+      }
+    } catch {
+      // Ignore cache read error
+    }
+  }, []);
+
+  useEffect(() => {
+    if (!effectiveSelectedPeerId) {
+      setCatalog(null);
+      return;
+    }
+    setCatalogNotice("");
+    setCatalogError("");
+    void loadCachedCatalog(effectiveSelectedPeerId);
+  }, [effectiveSelectedPeerId, loadCachedCatalog]);
+
+  async function refreshRemoteCatalog(endpointId: string, deviceName: string): Promise<void> {
+    if (catalogLoading || requestingHash || typeof window.readerApi.refreshPeerBookCatalog !== "function") return;
+    setCatalogLoading(true);
+    setCatalogNotice("");
+    setCatalogError("");
+    try {
+      const result = (await window.readerApi.refreshPeerBookCatalog(endpointId)) as Result<PeerBookCatalogView>;
+      if (result.ok) {
+        setCatalog(result.value);
+        setCatalogNotice(
+          `Updated ${result.value.books.length} book${result.value.books.length === 1 ? "" : "s"} from ${result.value.deviceName}.`,
+        );
+        await loadStatus(false);
+      } else {
+        setCatalogError(peerBookErrorMessage(result.error.code, deviceName));
+      }
+    } catch {
+      setCatalogError(peerBookErrorMessage("PEER_OFFLINE", deviceName));
+    } finally {
+      setCatalogLoading(false);
+    }
+  }
+
+  async function requestBook(endpointId: string, contentHash: string, title: string, deviceName: string): Promise<void> {
+    if (requestingHash || catalogLoading || typeof window.readerApi.requestPeerBook !== "function") return;
+    setRequestingHash(contentHash);
+    setCatalogNotice("");
+    setCatalogError("");
+    try {
+      const result = (await window.readerApi.requestPeerBook(endpointId, contentHash)) as Result<PeerBookRequestResult>;
+      if (result.ok) {
+        setCatalogNotice(
+          result.value.outcome === "already_present"
+            ? `"${result.value.title}" is already in your library.`
+            : result.value.outcome === "relinked"
+              ? `Restored "${result.value.title}" from ${deviceName} and preserved your reading progress.`
+              : `Received "${result.value.title}" from ${deviceName} and added it to your library.`,
+        );
+        await loadCachedCatalog(endpointId);
+        await onLibraryChanged?.();
+      } else {
+        setCatalogError(peerBookErrorMessage(result.error.code, deviceName));
+      }
+    } catch {
+      setCatalogError(peerBookErrorMessage("PEER_OFFLINE", deviceName));
+    } finally {
+      setRequestingHash(null);
+    }
+  }
+
+  async function chooseReceivedFolder(): Promise<void> {
+    if (busy || typeof window.readerApi.chooseReceivedBooksDir !== "function") return;
+    setBusy(true);
+    setNotice("");
+    try {
+      const result = (await window.readerApi.chooseReceivedBooksDir()) as Result<{
+        cancelled: boolean;
+        status: PeerCompanionStatusView;
+      }>;
+      if (result.ok) {
+        setStatus(result.value.status);
+        if (!result.value.cancelled) {
+          setNotice("Updated received books folder.");
+        }
+      } else {
+        setNotice("Could not update received books folder.");
+      }
+    } finally {
+      setBusy(false);
+    }
+  }
 
   async function savePatch(patch: Record<string, unknown>): Promise<void> {
     if (busy) return;
@@ -221,7 +369,7 @@ export function ConnectedDevicesSettings(): React.ReactElement {
         </div>
         <p className="small muted" style={{ marginTop: -8, marginBottom: 12 }}>
           Reconciles reading positions and global reader settings across books already present in both
-          libraries. Original EPUB files are never transferred or copied.
+          libraries, and lets paired devices browse titles and explicitly request individual EPUBs.
         </p>
 
         <div className="form-row">
@@ -333,6 +481,16 @@ export function ConnectedDevicesSettings(): React.ReactElement {
           </Button>
         </div>
 
+        <div className="form-row" style={{ gap: 8, alignItems: "center" }}>
+          <span className="small">Received books folder</span>
+          <code className="small peer-folder-path" title={status.receivedBooksDir}>
+            {status.receivedBooksDir}
+          </code>
+          <Button onClick={() => void chooseReceivedFolder()} disabled={busy}>
+            Choose folder…
+          </Button>
+        </div>
+
         <p className="small muted" style={{ marginTop: 12 }}>
           Privacy notice: enabling peer connectivity publishes this device&apos;s cryptographic EndpointId and
           active relay hint to Pkarr/DNS discovery and exposes connection metadata (IP addresses, timestamps,
@@ -439,9 +597,20 @@ export function ConnectedDevicesSettings(): React.ReactElement {
                     {peer.lastSeenAt > 0 ? ` · Last seen ${new Date(peer.lastSeenAt).toLocaleString()}` : ""}
                   </div>
                 </div>
-                <Button onClick={() => void unpair(peer.endpointId)} disabled={busy}>
-                  Unpair
-                </Button>
+                <div style={{ display: "flex", gap: 6, flexShrink: 0 }}>
+                  <Button
+                    onClick={() => {
+                      setSelectedPeerId(peer.endpointId);
+                      void refreshRemoteCatalog(peer.endpointId, peer.deviceName);
+                    }}
+                    disabled={busy || catalogLoading || requestingHash !== null}
+                  >
+                    Books
+                  </Button>
+                  <Button onClick={() => void unpair(peer.endpointId)} disabled={busy}>
+                    Unpair
+                  </Button>
+                </div>
               </li>
             ))}
           </ul>
@@ -530,6 +699,152 @@ export function ConnectedDevicesSettings(): React.ReactElement {
           </div>
         )}
       </aside>
+
+      {peers.length > 0 && selectedPeer && (
+        <section
+          className="card peer-catalog-card"
+          aria-labelledby="peer-remote-books-title"
+          style={{ gridColumn: "1 / -1" }}
+        >
+          <div className="peer-catalog-header">
+            <div>
+              <h2 id="peer-remote-books-title">Books on other devices</h2>
+              <p className="small muted" style={{ margin: "4px 0 0" }}>
+                Browse titles on each paired device and request only the books you want on this laptop.
+                The other device must have Leaf open with library sync enabled to refresh or send a book.
+              </p>
+            </div>
+            <Button
+              appearance="primary"
+              onClick={() => void refreshRemoteCatalog(selectedPeer.endpointId, selectedPeer.deviceName)}
+              disabled={catalogLoading || requestingHash !== null || status.disabledByQualification}
+            >
+              {catalogLoading ? "Refreshing…" : "Refresh list"}
+            </Button>
+          </div>
+
+          <div className="peer-device-pills" role="tablist" aria-label="Paired devices">
+            {peers.map((peer) => (
+              <button
+                key={peer.endpointId}
+                type="button"
+                role="tab"
+                aria-selected={peer.endpointId === selectedPeer.endpointId}
+                className={`peer-device-pill${peer.endpointId === selectedPeer.endpointId ? " is-active" : ""}`}
+                onClick={() => setSelectedPeerId(peer.endpointId)}
+              >
+                <span>{peer.deviceName}</span>
+                <span className="peer-device-platform">{peer.platform}</span>
+              </button>
+            ))}
+          </div>
+
+          <div className="peer-catalog-controls">
+            <input
+              type="search"
+              placeholder={`Search titles on ${selectedPeer.deviceName}…`}
+              aria-label={`Search books on ${selectedPeer.deviceName}`}
+              value={catalogFilter}
+              onChange={(e) => setCatalogFilter(e.target.value)}
+              style={{ flex: 1, minWidth: 180 }}
+            />
+            <label className="small peer-catalog-checkbox">
+              <input
+                type="checkbox"
+                checked={onlyMissing}
+                onChange={(e) => setOnlyMissing(e.target.checked)}
+              />
+              <span>Only books not on this device</span>
+            </label>
+          </div>
+
+          {catalog?.lastSyncedAt && (
+            <p className="small muted" style={{ margin: "6px 0 10px" }}>
+              Showing {catalog.books.length} title{catalog.books.length === 1 ? "" : "s"} from{" "}
+              <strong>{selectedPeer.deviceName}</strong> · Last updated{" "}
+              {new Date(catalog.lastSyncedAt).toLocaleString()}
+            </p>
+          )}
+
+          {catalogNotice && (
+            <p className="small" role="status" style={{ margin: "6px 0 10px" }}>
+              {catalogNotice}
+            </p>
+          )}
+          {catalogError && (
+            <p className="small" role="alert" style={{ margin: "6px 0 10px", color: "#e8a598" }}>
+              {catalogError}
+            </p>
+          )}
+
+          {(() => {
+            const query = catalogFilter.trim().toLowerCase();
+            const visibleBooks = (catalog?.books ?? []).filter((b) => {
+              if (onlyMissing && b.onThisDevice) return false;
+              if (!query) return true;
+              return b.title.toLowerCase().includes(query) || b.author.toLowerCase().includes(query);
+            });
+            if (!catalog || catalog.books.length === 0) {
+              return (
+                <p className="small muted">
+                  No book list cached for {selectedPeer.deviceName} yet. Open Leaf on{" "}
+                  {selectedPeer.deviceName} and click <strong>Refresh list</strong>.
+                </p>
+              );
+            }
+            if (visibleBooks.length === 0) {
+              return (
+                <p className="small muted">
+                  {onlyMissing
+                    ? `Every book from ${selectedPeer.deviceName} is already on this laptop.`
+                    : "No matching books found."}
+                </p>
+              );
+            }
+            return (
+              <ul className="peer-catalog-list">
+                {visibleBooks.map((book) => {
+                  const sizeText = formatFileSize(book.fileSizeBytes);
+                  const isDownloading = requestingHash === book.contentHash;
+                  return (
+                    <li key={book.contentHash} className="peer-catalog-row">
+                      <div className="peer-catalog-meta">
+                        <div className="peer-catalog-title">{book.title}</div>
+                        <div className="small muted">
+                          {[
+                            book.author || "Unknown author",
+                            sizeText,
+                            book.overallProgress > 0 ? `${formatProgressPercent(book.overallProgress)} read` : "",
+                          ]
+                            .filter(Boolean)
+                            .join(" · ")}
+                        </div>
+                      </div>
+                      <div className="peer-catalog-action">
+                        {book.onThisDevice ? (
+                          <span className="badge">On this device</span>
+                        ) : !book.available ? (
+                          <span className="badge">Unavailable on device</span>
+                        ) : (
+                          <Button
+                            appearance="primary"
+                            disabled={requestingHash !== null || catalogLoading}
+                            onClick={() =>
+                              void requestBook(selectedPeer.endpointId, book.contentHash, book.title, selectedPeer.deviceName)
+                            }
+                          >
+                            {isDownloading ? "Downloading…" : "Request book"}
+                          </Button>
+                        )}
+                      </div>
+                    </li>
+                  );
+                })}
+              </ul>
+            );
+          })()}
+        </section>
+      )}
     </div>
   );
 }
