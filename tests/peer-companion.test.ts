@@ -506,7 +506,7 @@ describe("PeerCompanionHost", () => {
           return endpoint;
         },
       });
-      activeHosts.push(host);
+      try {
 
       // When librarySyncEnabled is false, catalog & transfer return DISABLED
       await host.updateSettings({ remoteOllamaEnabled: true, librarySyncEnabled: false });
@@ -654,6 +654,10 @@ describe("PeerCompanionHost", () => {
       // Requesting again returns already_present without duplicating
       const again = await host.requestBookFromPeer(ANDROID_ID, phoneBook.sha256);
       expect(again.outcome).toBe("already_present");
+      } finally {
+        await host.dispose();
+        repo.close();
+      }
     } finally {
       fs.rmSync(tmpDir, { recursive: true, force: true });
     }
