@@ -24,7 +24,7 @@ Your applied colors are saved on this device and used for every book in both rea
 
 ## Develop
 
-Requires Windows x64, Node.js 24, and pnpm 12.5.1.
+Requires Windows x64, Node.js 24, and pnpm 12.10.0.
 
 ```sh
 pnpm install --frozen-lockfile

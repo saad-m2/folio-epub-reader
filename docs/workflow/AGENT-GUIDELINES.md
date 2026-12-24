@@ -62,7 +62,7 @@ Use repository documentation as the source of truth for product requirements, ar
 
 ## Setup and commands
 
-Use Windows x64, Node.js 24, and pnpm 12.5.1, matching project CI. The current `package.json` engine range is broader; Node 24 is the project development baseline. Exact dependencies and overrides belong to [package.json](../../package.json), [pnpm-lock.yaml](../../pnpm-lock.yaml), and `patches/`. Production work does not require the historical Foliate submodule.
+Use Windows x64, Node.js 24, and pnpm 12.10.0, matching project CI. The current `package.json` engine range is broader; Node 24 is the project development baseline. Exact dependencies and overrides belong to [package.json](../../package.json), [pnpm-lock.yaml](../../pnpm-lock.yaml), and `patches/`. Production work does not require the historical Foliate submodule.
 
 Run from the repository root:
 

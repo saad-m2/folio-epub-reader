@@ -4,7 +4,7 @@
   "version": "0.6.2",
   "updateRepository": "saad-m2/folio-epub-reader",
   "private": true,
-  "packageManager": "pnpm@12.5.1",
+  "packageManager": "pnpm@12.10.0",
   "description": "A hardened local EPUB reader",
   "author": "Leaf contributors",
   "main": "dist/main/main/index.js",
