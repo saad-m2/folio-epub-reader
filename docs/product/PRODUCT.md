@@ -329,7 +329,7 @@ The general **Reader settings / Translation** section provides service selection
 3. Selection alone does not submit any text.
 4. On **Translate**, the selected text goes to the current provider: the local model must already be loaded; a cloud account must be configured. Confirmed cloud exhaustion or the approved ZPK/Lara inference in section 10.10 may retry that same selection across configured eligible cloud providers, with each attempted at most once.
 
-The translation action contains only **Translate**. Copying and other ordinary text actions remain in the normal Windows selection workflow.
+On Windows, the selection toolbar offers **Translate**, **Copy**, and **Anki**. Only **Translate** requests a translation.
 
 ### 10.5 When translation is unavailable
 
@@ -352,9 +352,9 @@ These model-readiness rules apply to the local option. Cloud errors distinguish 
 
 ### 10.7 Translation result
 
-- The result initially appears in a small bubble associated with the selected text.
-- The bubble is placed above or below the selection, depending on available screen space.
-- The original selection remains visible and highlighted.
+- On Windows, the selection toolbar and translation bubble prefer the space above the entire highlight. If the popup does not fit there, it appears below the last highlighted line when space permits.
+- The wide, compact bubble adjusts to the reader width. Placement is recalculated when the result replaces the loading message.
+- The original selection stays highlighted. If neither side fits, the bubble scrolls on the roomier side. For a selection that fills the reader, a small strip at the edge can overlap the highlight.
 - Clicking elsewhere dismisses the result.
 - Only the current temporary translation needs to be shown; translations are not saved to the book or library.
 
