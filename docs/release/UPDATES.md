@@ -4,7 +4,7 @@
 
 The app is named **Leaf**. The frontend, window title, About screen, Windows product metadata, and installer display title use Leaf. The internal npm/package name, executable and Squirrel IDs, `WindowsEpubReaderSetup.exe` filename, existing data directory, and configured `saad-m2/folio-epub-reader` release repository remain stable so existing installs retain their library and upgrade path. The GitHub repository has not been renamed. Historical documentation retains the names used when it was written.
 
-## Install version 0.4.0
+## Install version 0.6.3
 
 Close the running reader and run `WindowsEpubReaderSetup.exe`. This is a per-user Squirrel upgrade from earlier versions, including 0.2.3; it keeps the installer identity and the data directory `%LOCALAPPDATA%\Windows EPUB Reader\Data`. Books remain in their original locations. Reading positions, preferences, and downloaded fonts live outside the versioned application directory.
 
@@ -29,6 +29,12 @@ The repository must be public and have published, non-prerelease GitHub Releases
 ## Developer release procedure
 
 For integration, versioning, packaging, publication, and installed-update verification, follow the [release workflow](../workflow/RELEASE-WORKFLOW.md).
+
+## 0.6.3 changes
+
+The Windows translation bubble is wider and keeps its controls together. It prefers the space above all highlighted lines so you can keep reading below. Near the top of the page, it moves beneath the last highlighted line. Long results still offer **Expand**. This release also updates desktop build and test dependencies.
+
+On 2026-12-24, type checking, 571 tests, the production build, isolated Electron proof, and full Windows packaging passed, including all 12 packaged fixtures and the dependency and license checks. Isolated Electron checks at 500 and 1,100 pixels wide used simulated translations to verify placement above and below multiline selections and expansion of long results. Live providers, an installed two-version update, Narrator, and physical display scaling were not tested.
 
 ## 0.4.0 changes and qualification
 
