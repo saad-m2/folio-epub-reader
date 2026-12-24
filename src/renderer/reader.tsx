@@ -1,11 +1,11 @@
-import React, { useCallback, useEffect, useRef, useState } from "react";
+import React, { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { Text } from "@fluentui/react-components";
 import { Button, Icon, ModeSwitch, PageLayoutSwitch, AppearanceControls } from "./ui";
 import { appearanceColors } from "./appearance";
 import { PROVIDER_LABELS, type TranslationProvider, type TranslationProvidersView, type TranslationProgress, type TranslationResult } from "../shared/translation";
 import { ankiJobStatusLabel, isActiveAnkiJob, type AnkiCardJob, type AnkiStatusView } from "../shared/anki";
 import { ankiErrorMessage } from "./anki-settings";
-import { cloudTranslationMessage } from "./translation-ui";
+import { cloudTranslationMessage, selectionPopupLayout } from "./translation-ui";
 import type { FontEntry } from "./settings";
 import type {
   Appearance,
@@ -1047,25 +1047,32 @@ export function Reader({
       setPreferencesBusy(false);
     }
   }
-  const anchor = (translation?.selection ?? selected?.selection)?.rects[0];
+  const popup = useRef<HTMLDivElement>(null);
+  const rects = (translation?.selection ?? selected?.selection)?.rects;
   const hostHeight = host.current?.clientHeight ?? window.innerHeight;
-  const hostWidth = host.current?.clientWidth ?? window.innerWidth;
-  const bubbleAbove =
-    !!anchor && anchor.y > hostHeight - anchor.y - anchor.height;
   const previewTranslation =
     !!translation &&
     translation.phase === "result" &&
     (translation.message.length > 300 || hostHeight < 450);
   const currentCloud = providers?.providers.find(item => item.provider === providers.current);
   const cloudReadiness = currentCloud?.credentialError ? "Credentials need attention" : !currentCloud?.configured ? "Not configured" : currentCloud.availability === "exhausted" ? "Allowance exhausted" : currentCloud.availability === "available" ? "Ready" : "Allowance not confirmed";
-  const bubbleStyle: React.CSSProperties | undefined = anchor
-    ? {
-        left: Math.max(12, Math.min(hostWidth - 300, anchor.x)),
-        top: bubbleAbove
-          ? Math.max(12, anchor.y - (translation ? 210 : 48))
-          : Math.min(hostHeight - 48, anchor.y + anchor.height + 8),
-      }
-    : undefined;
+  useLayoutEffect(() => {
+    const element = popup.current;
+    const reader = host.current;
+    if (!element || !reader || !rects?.length || translation?.expanded) return;
+    const position = () => {
+      // Measure at the current width without any height limit from a previous result.
+      element.style.maxHeight = "";
+      const bounds = element.getBoundingClientRect();
+      const layout = selectionPopupLayout(rects, reader.getBoundingClientRect(), bounds);
+      element.style.left = `${layout.left}px`;
+      element.style.top = `${layout.top}px`;
+      if (layout.maxHeight < bounds.height) element.style.maxHeight = `${layout.maxHeight}px`;
+    };
+    position();
+    window.addEventListener("resize", position);
+    return () => window.removeEventListener("resize", position);
+  }, [rects, translation, previewTranslation]);
   useEffect(() => {
     if (!proof) return;
     const switchForProof = (): void => {
@@ -1531,10 +1538,10 @@ export function Reader({
           <p>Finding your place in the story…</p>
         </div>
       )}
-      {selected && !translation && anchor && (
+      {selected && !translation && !!rects?.length && (
         <div
           className="translation-action"
-          style={bubbleStyle}
+          ref={popup}
           onPointerDown={(event) => event.preventDefault()}
         >
           <div className="reader-selection-actions" role="group" aria-label="Selection actions">
@@ -1570,10 +1577,10 @@ export function Reader({
           {selectionCopyNotice}
         </div>
       )}
-      {translation && anchor && (
+      {translation && !!rects?.length && (
         <div
           className={`translation-bubble ${translation.expanded ? "is-hidden" : ""}`}
-          style={bubbleStyle}
+          ref={popup}
           role="status"
           aria-live="polite"
         >
