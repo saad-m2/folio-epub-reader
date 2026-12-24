@@ -1584,8 +1584,14 @@ export function Reader({
           role="status"
           aria-live="polite"
         >
-          <div className="translation-heading">
-            German <span aria-label="to">→</span> English
+          <div className="translation-header">
+            <div className="translation-heading">
+              German <span aria-label="to">→</span> English
+            </div>
+            <div className="bubble-status">
+              <span className="dot" />
+              {translation.provider === "ollama" ? "On-device translation" : translation.provider ? PROVIDER_LABELS[translation.provider] : "Translation provider unavailable"}
+            </div>
           </div>
           <div
             className={`translation-text ${previewTranslation ? "is-preview" : ""}`}
@@ -1593,42 +1599,34 @@ export function Reader({
             {translation.phase === "loading" && <span className="spinner" />}
             {translation.message}
           </div>
-          {translation.phase === "result" && (
-            <div className="translation-actions">
+          <div className="translation-actions">
+            {translation.phase === "result" && (
               <Button onClick={() => void copyTranslation()}>
                 <Icon name="copy" size={14} />
                 Copy
               </Button>
-              {previewTranslation && (
-                <Button
-                  onClick={() =>
-                    showTranslation({ ...translation, expanded: true })
-                  }
-                >
-                  <Icon name="expand" size={14} />
-                  Expand
-                </Button>
-              )}
-            </div>
-          )}
-          {translation.phase === "error" && translation.retry && (
-            <Button
-              onClick={() =>
-                void requestTranslation({
-                  selection: translation.selection,
-                  selectionId: translation.selectionId,
-                })
-              }
-            >
-              Retry
+            )}
+            {previewTranslation && (
+              <Button onClick={() => showTranslation({ ...translation, expanded: true })}>
+                <Icon name="expand" size={14} />
+                Expand
+              </Button>
+            )}
+            {translation.phase === "error" && translation.retry && (
+              <Button
+                onClick={() =>
+                  void requestTranslation({
+                    selection: translation.selection,
+                    selectionId: translation.selectionId,
+                  })
+                }
+              >
+                Retry
+              </Button>
+            )}
+            <Button appearance="subtle" onClick={dismissTranslation}>
+              Dismiss
             </Button>
-          )}
-          <Button appearance="subtle" onClick={dismissTranslation}>
-            Dismiss
-          </Button>
-          <div className="bubble-status">
-            <span className="dot" />
-            {translation.provider === "ollama" ? "On-device translation" : translation.provider ? PROVIDER_LABELS[translation.provider] : "Translation provider unavailable"}
           </div>
         </div>
       )}

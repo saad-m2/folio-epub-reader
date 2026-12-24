@@ -256,6 +256,7 @@
   z-index: 5;
 }
 .translation-action {
+  width: max-content;
   filter: drop-shadow(0 3px 8px #0004);
 }
 .translation-bubble {
@@ -265,12 +266,11 @@
   box-shadow: 0 15px 45px #0003;
   color: var(--text);
   display: grid;
-  gap: 12px;
-  max-height: min(290px, 50vh);
-  max-width: min(340px, calc(100vw - 24px));
+  gap: 10px;
+  max-height: 240px;
   overflow: auto;
-  padding: 20px;
-  width: 330px;
+  padding: 14px 18px;
+  width: min(560px, calc(100% - 24px));
   top: auto;
   right: auto;
 }
@@ -279,6 +279,13 @@
 }
 .translation-bubble.is-hidden {
   display: none;
+}
+.translation-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 6px;
 }
 .translation-heading {
   color: var(--sage);
@@ -310,6 +317,9 @@
 }
 .translation-actions .btn {
   font-size: 11px;
+}
+.translation-bubble .translation-actions .btn:last-child {
+  margin-left: auto;
 }
 .bubble-status {
   font-size: var(--font-help);
