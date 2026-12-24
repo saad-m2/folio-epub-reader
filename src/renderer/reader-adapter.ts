@@ -835,8 +835,11 @@ export class ReaderAdapter {
     const scaleX = frame.clientWidth ? frameRect.width / frame.clientWidth : 1;
     const scaleY = frame.clientHeight ? frameRect.height / frame.clientHeight : 1;
     const range = selection.getRangeAt(0);
-    const sourceRects = Array.from(range.getClientRects()).slice(0, MAX_SELECTION_RECTS);
-    if (!sourceRects.length) sourceRects.push(range.getBoundingClientRect());
+    const fragments = range.getClientRects();
+    // Keep the entire desktop highlight in bounds even when inline markup exceeds the IPC limit.
+    const sourceRects = !fragments.length || (!this.touchNavigation && fragments.length > MAX_SELECTION_RECTS)
+      ? [range.getBoundingClientRect()]
+      : Array.from(fragments).slice(0, MAX_SELECTION_RECTS);
     const rects = sourceRects.map(rect => ({
       x: frameRect.left - hostRect.left + rect.left * scaleX,
       y: frameRect.top - hostRect.top + rect.top * scaleY,
