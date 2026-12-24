@@ -1,3 +1,29 @@
+import type { ReaderRect } from "./reader-adapter";
+
+export function selectionPopupLayout(
+  rects: ReaderRect[],
+  host: { width: number; height: number },
+  popup: { width: number; height: number },
+) {
+  const inset = 12;
+  const gap = 8;
+  const top = Math.min(...rects.map(rect => rect.y));
+  const bottom = Math.max(...rects.map(rect => rect.y + rect.height));
+  const left = Math.min(...rects.map(rect => rect.x));
+  const right = Math.max(...rects.map(rect => rect.x + rect.width));
+  const above = top - gap - inset;
+  const below = host.height - bottom - gap - inset;
+  const placeAbove = above >= popup.height || (below < popup.height && above >= below);
+  // When neither side fits, scroll on the roomier side. Keep at least one
+  // usable row even if the highlight fills the entire reading area.
+  const height = Math.min(popup.height, Math.max(72, placeAbove ? above : below), host.height - 2 * inset);
+  return {
+    left: Math.max(inset, Math.min((left + right - popup.width) / 2, host.width - popup.width - inset)),
+    top: Math.max(inset, Math.min(placeAbove ? top - gap - height : bottom + gap, host.height - height - inset)),
+    maxHeight: height,
+  };
+}
+
 export function cloudTranslationMessage(code: string): string {
   switch (code) {
     case "MODEL_TIMEOUT":
