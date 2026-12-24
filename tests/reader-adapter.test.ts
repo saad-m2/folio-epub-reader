@@ -518,7 +518,8 @@ describe("ReaderAdapter", () => {
     vi.spyOn(frame, "getBoundingClientRect").mockReturnValue({ left: 30, top: 50, width: 200, height: 100 } as DOMRect);
     const range = frameDoc.createRange();
     range.selectNodeContents(frameDoc.querySelector("p")!);
-    Object.defineProperty(range, "getClientRects", { value: () => [{ left: 5, top: 6, width: 80, height: 14 }] });
+    const fragments = [{ left: 5, top: 6, width: 80, height: 14 }];
+    Object.defineProperty(range, "getClientRects", { value: () => fragments });
     const selection = frame.contentWindow!.getSelection()!;
     selection.removeAllRanges();
     selection.addRange(range);
@@ -528,6 +529,10 @@ describe("ReaderAdapter", () => {
     adapter.subscribeSelection(listener);
     frameDoc.dispatchEvent(new Event("selectionchange"));
     expect(adapter.getSelection()).toMatchObject({ text: "Ein langer deutscher Satz.", cfi: "epubcfi(/6/4!/4/2)", rects: [{ x: 25, y: 36, width: 80, height: 14 }] });
+    fragments.push(...Array(40).fill({ left: 5, top: 66, width: 80, height: 14 }));
+    Object.defineProperty(range, "getBoundingClientRect", { value: () => ({ left: 5, top: 6, width: 80, height: 74 }) });
+    frameDoc.dispatchEvent(new Event("selectionchange"));
+    expect(adapter.getSelection()?.rects).toEqual([{ x: 25, y: 36, width: 80, height: 74 }]);
     contents.cfiFromRange.mockReturnValue("x".repeat(4_001));
     frameDoc.dispatchEvent(new Event("selectionchange"));
     expect(adapter.getSelection()?.cfi).toBeUndefined();
