@@ -36,6 +36,8 @@ In the Windows reader, clicking blank space with a selection or translation open
 
 On 2026-12-25, type checking, 574 tests, the production build, isolated Electron proof, and full Windows packaging passed, including all 12 packaged fixtures and dependency and license checks. Eight isolated Electron checks verified first-click dismissal and second-click toolbar activation inside the book and on the outer reader surface in both modes. Translation responses were simulated. Live providers, an installed two-version update, Narrator, and physical display scaling were not tested.
 
+Follow-up checks that day compared the installed 0.6.3 and published 0.6.4 renderer bundles in isolated Electron windows with a fixture book and simulated translations. In all eight combinations of left or right margin, selection or translation, and single- or two-page layout, 0.6.3 turned the page on the first click. In 0.6.4 the first click dismissed the selection or translation and the second turned the page in the expected direction. The expanded regression suite passed all 578 tests.
+
 ## 0.6.3 changes
 
 The Windows translation bubble is wider and keeps its controls together. It prefers the space above all highlighted lines so you can keep reading below. Near the top of the page, it moves beneath the last highlighted line. Long results still offer **Expand**. This release also updates desktop build and test dependencies.
