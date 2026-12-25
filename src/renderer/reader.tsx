@@ -634,6 +634,9 @@ export function Reader({
     if (!translation) return;
     const onPointerDown = (event: PointerEvent): void => {
       const target = event.target as Element | null;
+      // The reader handles this click as a dismissal. Clearing here would
+      // remove the selection before its mousedown handler can see it.
+      if (event.button === 0 && host.current?.contains(target)) return;
       if (!target?.closest(".translation-bubble, .translation-expanded"))
         dismissTranslation();
     };
