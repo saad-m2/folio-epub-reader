@@ -615,11 +615,14 @@ describe("ReaderAdapter", () => {
     text.dispatchEvent(new MouseEvent("click", { bubbles: true, clientX: 990, clientY: 60 }));
     expect(interactions).not.toHaveBeenCalled();
     expect(selection.isCollapsed).toBe(false);
-    // A separate blank-area click must work even if a selection was active.
+    // The first margin click dismisses only. The next click turns the page.
+    text.dispatchEvent(new MouseEvent("mousedown", { bubbles: true, clientX: 990, clientY: 60 }));
+    text.dispatchEvent(new MouseEvent("click", { bubbles: true, clientX: 990, clientY: 60 }));
+    expect(interactions).not.toHaveBeenCalled();
+    expect(selection.isCollapsed).toBe(true);
     text.dispatchEvent(new MouseEvent("mousedown", { bubbles: true, clientX: 990, clientY: 60 }));
     text.dispatchEvent(new MouseEvent("click", { bubbles: true, clientX: 990, clientY: 60 }));
     expect(interactions).toHaveBeenCalledExactlyOnceWith({ kind: "reader-click", zone: "right" });
-    expect(selection.isCollapsed).toBe(true);
     interactions.mockClear();
     // Outer epub.js containers are outside the publication iframe.
     const surface = document.createElement("div");
@@ -632,6 +635,50 @@ describe("ReaderAdapter", () => {
     interactions.mockClear();
     host.dispatchEvent(new MouseEvent("click", { bubbles: true, clientX: 990 }));
     expect(interactions).not.toHaveBeenCalled();
+  });
+
+  it.each(["paginated", "continuous"] as const)("uses a center click only to dismiss a selection in %s mode", async mode => {
+    const mockBook = createMockBook();
+    vi.doMock("epubjs", () => ({ default: vi.fn().mockReturnValue(mockBook) }));
+    const { ReaderAdapter } = await import("../src/renderer/reader-adapter");
+    const adapter = new ReaderAdapter(host);
+    await adapter.open({ archiveBytes: new ArrayBuffer(0), mode, appearance: { theme: "light", fontSize: 16, margin: 40, lineHeight: 1.5, paragraphSpacing: 0, fontFamily: "Georgia" } });
+    const frame = document.createElement("iframe");
+    host.appendChild(frame);
+    const doc = frame.contentDocument!;
+    doc.body.innerHTML = "<p>A selected passage</p>";
+    mockBook.renderTo().hooks.content.register.mock.calls[0][0]({ document: doc, window: frame.contentWindow! });
+    for (const element of [host, frame]) {
+      vi.spyOn(element, "getBoundingClientRect").mockReturnValue({ left: 0, top: 0, width: 1000, height: 800 } as DOMRect);
+    }
+    const interactions = vi.fn();
+    adapter.subscribeInteraction(interactions);
+    const selection = frame.contentWindow!.getSelection()!;
+    const range = doc.createRange();
+    range.selectNodeContents(doc.querySelector("p")!);
+    Object.defineProperty(range, "getClientRects", { value: () => [{ left: 20, top: 20, width: 90, height: 20 }] });
+    for (const target of [doc.body, host]) {
+      const send = (type: string) => target.dispatchEvent(new MouseEvent(type, { bubbles: true, cancelable: true, clientX: 500, clientY: 400 }));
+      for (const collapseBeforeClick of [false, true]) {
+        interactions.mockClear();
+        selection.addRange(range);
+        doc.dispatchEvent(new Event("selectionchange"));
+        expect(adapter.getSelection()).toBeDefined();
+        send("mousedown");
+        if (collapseBeforeClick) {
+          selection.removeAllRanges();
+          doc.dispatchEvent(new Event("selectionchange"));
+        }
+        send("click");
+        expect(adapter.getSelection()).toBeUndefined();
+        expect(selection.isCollapsed).toBe(true);
+        expect(interactions).not.toHaveBeenCalled();
+        send("mousedown");
+        send("click");
+        expect(interactions).toHaveBeenCalledExactlyOnceWith({ kind: "reader-click", zone: "center" });
+      }
+    }
+    await adapter.close();
   });
 
   it("intercepts external links and emits frame navigation input", async () => {
