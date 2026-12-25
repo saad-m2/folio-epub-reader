@@ -4,7 +4,7 @@
 
 The app is named **Leaf**. The frontend, window title, About screen, Windows product metadata, and installer display title use Leaf. The internal npm/package name, executable and Squirrel IDs, `WindowsEpubReaderSetup.exe` filename, existing data directory, and configured `saad-m2/folio-epub-reader` release repository remain stable so existing installs retain their library and upgrade path. The GitHub repository has not been renamed. Historical documentation retains the names used when it was written.
 
-## Install version 0.6.3
+## Install version 0.6.4
 
 Close the running reader and run `WindowsEpubReaderSetup.exe`. This is a per-user Squirrel upgrade from earlier versions, including 0.2.3; it keeps the installer identity and the data directory `%LOCALAPPDATA%\Windows EPUB Reader\Data`. Books remain in their original locations. Reading positions, preferences, and downloaded fonts live outside the versioned application directory.
 
@@ -29,6 +29,12 @@ The repository must be public and have published, non-prerelease GitHub Releases
 ## Developer release procedure
 
 For integration, versioning, packaging, publication, and installed-update verification, follow the [release workflow](../workflow/RELEASE-WORKFLOW.md).
+
+## 0.6.4 changes
+
+In the Windows reader, clicking blank space with a selection or translation open now dismisses it without opening the toolbar or turning a page. The next click works immediately in both scrolling and paginated modes.
+
+On 2026-12-25, type checking, 574 tests, the production build, isolated Electron proof, and full Windows packaging passed, including all 12 packaged fixtures and dependency and license checks. Eight isolated Electron checks verified first-click dismissal and second-click toolbar activation inside the book and on the outer reader surface in both modes. Translation responses were simulated. Live providers, an installed two-version update, Narrator, and physical display scaling were not tested.
 
 ## 0.6.3 changes
 
