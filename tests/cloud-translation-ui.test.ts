@@ -398,6 +398,20 @@ describe("cloud provider controls", () => {
     expect(container.textContent).toContain("Use Load translation model");
   });
 
+  it("leaves a reader press for the adapter to dismiss without opening the toolbar", async () => {
+    await reader(); await select();
+    await act(async () => button("Translate").click());
+    await act(async () => translateResult({ ok: true, value: { text: "Result", provider: "deepl" } }));
+    await act(async () => {
+      container.querySelector(".reader-host")!.dispatchEvent(new MouseEvent("pointerdown", { bubbles: true }));
+    });
+    expect(container.querySelector(".translation-bubble")).not.toBeNull();
+    expect(adapter.selection).toBeDefined();
+    await act(async () => adapter.listener?.(undefined));
+    expect(container.querySelector(".translation-bubble")).toBeNull();
+    expect(container.querySelector(".reader-toolbar.is-visible")).toBeNull();
+  });
+
   it("discards late cloud results after dismissal and stops request polling", async () => {
     await reader(); await select();
     await act(async () => button("Translate").click());
