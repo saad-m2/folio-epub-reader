@@ -637,7 +637,14 @@ describe("ReaderAdapter", () => {
     expect(interactions).not.toHaveBeenCalled();
   });
 
-  it.each(["paginated", "continuous"] as const)("uses a center click only to dismiss a selection in %s mode", async mode => {
+  it.each([
+    ["paginated", "left", 10],
+    ["paginated", "center", 500],
+    ["paginated", "right", 990],
+    ["continuous", "left", 10],
+    ["continuous", "center", 500],
+    ["continuous", "right", 990],
+  ] as const)("dismisses a selection before handling a %s reader click in the %s zone", async (mode, zone, clientX) => {
     const mockBook = createMockBook();
     vi.doMock("epubjs", () => ({ default: vi.fn().mockReturnValue(mockBook) }));
     const { ReaderAdapter } = await import("../src/renderer/reader-adapter");
@@ -658,7 +665,7 @@ describe("ReaderAdapter", () => {
     range.selectNodeContents(doc.querySelector("p")!);
     Object.defineProperty(range, "getClientRects", { value: () => [{ left: 20, top: 20, width: 90, height: 20 }] });
     for (const target of [doc.body, host]) {
-      const send = (type: string) => target.dispatchEvent(new MouseEvent(type, { bubbles: true, cancelable: true, clientX: 500, clientY: 400 }));
+      const send = (type: string) => target.dispatchEvent(new MouseEvent(type, { bubbles: true, cancelable: true, clientX, clientY: 400 }));
       for (const collapseBeforeClick of [false, true]) {
         interactions.mockClear();
         selection.addRange(range);
@@ -675,7 +682,7 @@ describe("ReaderAdapter", () => {
         expect(interactions).not.toHaveBeenCalled();
         send("mousedown");
         send("click");
-        expect(interactions).toHaveBeenCalledExactlyOnceWith({ kind: "reader-click", zone: "center" });
+        expect(interactions).toHaveBeenCalledExactlyOnceWith({ kind: "reader-click", zone });
       }
     }
     await adapter.close();
