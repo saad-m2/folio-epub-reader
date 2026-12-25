@@ -295,15 +295,20 @@ export class ReaderAdapter {
   private viewportGuardCleanup: (() => void) | undefined;
   private restorePaginatedScroll: (() => void) | undefined;
   private hostTouchStart: { x: number; y: number; time: number } | undefined;
+  private hostSelectionAtPress = false;
   private readonly onHostMouseDown = (event: MouseEvent): void => {
-    if (!this.book || !this.touchNavigation || event.button !== 0) return;
-    if (this.hasActiveSelection()) {
+    if (!this.book || event.button !== 0) return;
+    if (!this.touchNavigation) {
+      this.hostSelectionAtPress = this.hasActiveSelection();
+    } else if (this.hasActiveSelection()) {
       this.selectionAtPressUntil = Date.now() + 750;
     }
   };
   private readonly onHostClick = (event: MouseEvent): void => {
     if (!this.book || event.button !== 0 || Date.now() < this.recentSwipeUntil) return;
-    if (this.consumeSelectionDismissClick()) return;
+    const hadSelection = this.hostSelectionAtPress;
+    this.hostSelectionAtPress = false;
+    if (this.consumeSelectionDismissClick(hadSelection)) return;
     this.clearSelection();
     this.emitReaderClick(event.clientX);
   };
@@ -376,7 +381,7 @@ export class ReaderAdapter {
     this.clearSelectionState(true, true);
   }
 
-  private clearSelectionState(removeDomRanges: boolean, resetPressGuard: boolean): void {
+  private clearSelectionState(removeDomRanges: boolean, resetPressGuard: boolean, allFrames = this.touchNavigation): void {
     const hadSelection = Boolean(this.selection);
     const doc = this.selectionDocument;
     this.selection = undefined;
@@ -391,7 +396,8 @@ export class ReaderAdapter {
       try {
         const docs = new Set<Document>();
         if (doc) docs.add(doc);
-        if (this.touchNavigation) {
+        // A live DOM range can precede the selectionchange notification.
+        if (allFrames) {
           for (const frameDoc of this.frameCleanups.keys()) docs.add(frameDoc);
         }
         for (const targetDoc of docs) {
@@ -429,22 +435,22 @@ export class ReaderAdapter {
     return false;
   }
 
-  private consumeSelectionDismissClick(document?: Document): boolean {
-    if (!this.touchNavigation) return false;
+  private consumeSelectionDismissClick(hadSelection: boolean, document?: Document): boolean {
     const now = Date.now();
-    const shouldSuppress = this.hasActiveSelection(document)
-      || now < this.selectionAtPressUntil
-      || (this.lastBrowserSelectionClearAt > 0 && now - this.lastBrowserSelectionClearAt < 450);
-    if (!shouldSuppress) return false;
-    this.clearSelectionState(true, true);
+    const recentTouchSelection = this.touchNavigation && (
+      now < this.selectionAtPressUntil ||
+      (this.lastBrowserSelectionClearAt > 0 && now - this.lastBrowserSelectionClearAt < 450)
+    );
+    if (!hadSelection && !recentTouchSelection && !this.hasActiveSelection(document)) return false;
+    this.clearSelectionState(true, true, true);
     return true;
   }
 
   async open(input: { archiveBytes: ArrayBuffer; mode: ReaderMode; pageLayout?: PageLayout; appearance: Appearance; initialLocation?: ReaderLocation }): Promise<ReaderSnapshot> {
     await this.close();
     this.host.addEventListener("click", this.onHostClick);
+    this.host.addEventListener("mousedown", this.onHostMouseDown, true);
     if (this.touchNavigation) {
-      this.host.addEventListener("mousedown", this.onHostMouseDown, true);
       this.host.addEventListener("touchstart", this.onHostTouchStart, { passive: true });
       this.host.addEventListener("touchend", this.onHostTouchEnd, { passive: true });
       this.host.addEventListener("touchcancel", this.onHostTouchCancel, { passive: true });
@@ -580,6 +586,7 @@ export class ReaderAdapter {
 
   async close(): Promise<void> {
     this.host.removeEventListener("click", this.onHostClick);
+    this.hostSelectionAtPress = false;
     this.host.removeEventListener("mousedown", this.onHostMouseDown, true);
     this.host.removeEventListener("touchstart", this.onHostTouchStart);
     this.host.removeEventListener("touchend", this.onHostTouchEnd);
@@ -864,19 +871,21 @@ export class ReaderAdapter {
     const document = contents.document;
     if (!document || operation !== this.operation) return;
     this.frameCleanups.get(document)?.();
-    let press: { x: number; y: number } | undefined;
+    let press: { x: number; y: number; hadSelection: boolean } | undefined;
     let touchStart: { x: number; y: number; time: number } | undefined;
     const onMouseDown = (event: MouseEvent): void => {
       if (operation !== this.operation) return;
-      press = event.button === 0 ? { x: event.clientX, y: event.clientY } : undefined;
-      if (this.touchNavigation && event.button === 0 && this.hasActiveSelection(document)) {
+      press = event.button === 0
+        ? { x: event.clientX, y: event.clientY, hadSelection: this.hasActiveSelection(document) }
+        : undefined;
+      if (this.touchNavigation && press?.hadSelection) {
         this.selectionAtPressUntil = Date.now() + 750;
       }
       const target = event.target as Element | null;
       if (!this.touchNavigation && event.button === 0 && !target?.closest?.("a[href]") &&
           !isTextAtPoint(document, event.clientX, event.clientY)) {
         // Chromium can select nearby words/paragraphs on repeated margin presses.
-        // Cancel selection at its start; the subsequent click still navigates.
+        // Cancel selection at its start and handle the click separately.
         event.preventDefault();
       }
     };
@@ -945,10 +954,11 @@ export class ReaderAdapter {
       const selection = contents.window?.getSelection() ?? document.getSelection();
       const dragThreshold = this.touchNavigation ? 10 : 4;
       const dragged = press && Math.hypot(event.clientX - press.x, event.clientY - press.y) > dragThreshold;
+      const hadSelection = !this.touchNavigation && !!press?.hadSelection;
       press = undefined;
       if (selection && !selection.isCollapsed && dragged) return;
-      if (this.consumeSelectionDismissClick(document)) return;
       if (!this.touchNavigation && isTextAtPoint(document, event.clientX, event.clientY)) return;
+      if (this.consumeSelectionDismissClick(hadSelection, document)) return;
       selection?.removeAllRanges();
       this.clearSelection();
       const frameRect = frame.getBoundingClientRect();
