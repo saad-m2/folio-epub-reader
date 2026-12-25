@@ -198,7 +198,7 @@ Reader controls are normally hidden to preserve a distraction-free reading surfa
 
 They appear when:
 
-- The user clicks the central reading area.
+- The user clicks blank space in the central reading area with no selection or translation open.
 - The pointer enters the screen region where the controls live.
 
 The initial reader toolbar contains:
@@ -237,6 +237,7 @@ Clicking the central reading area reveals or hides reader controls rather than t
 
 - Users can select text in the book.
 - Clicking directly on book text leaves native text selection available, including double-clicking a word, without turning pages or toggling controls. Reader click zones apply to blank space around the text.
+- With text selected or a translation open, the first click on blank reading space only clears the highlight and dismisses its popup. The next click can immediately toggle the toolbar or turn a page.
 - Standard Windows keyboard shortcuts should work where applicable.
 - Right-clicking selected text exposes the normal Windows text-selection actions.
 - AI-specific actions do not replace the standard right-click behavior.
